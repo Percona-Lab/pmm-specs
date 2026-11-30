@@ -2,7 +2,7 @@
 
 - **Epic:** [PMM-15976](https://perconadev.atlassian.net/browse/PMM-15976). It follows the spike [PMM-15696](https://perconadev.atlassian.net/browse/PMM-15696), and belongs with [PMM-15254](https://perconadev.atlassian.net/browse/PMM-15254), "PMM Extensions (GA)".
 - **Status:** design in review. [ADR-01](adr/ADR-01-pmm-agent-replaces-nomad.md) is accepted: pmm-agent replaces Nomad as the way PMM Extensions runs tasks on PMM Client hosts. [ADR-02](adr/ADR-02-job-type-on-the-jobs-channel.md) to [ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md) are proposed. Nothing is implemented.
-- **Target:** PMM 3.12.0 for script runs, with Nomad deprecated; the release after it for the removal of Nomad.
+- **Target:** PMM 3.14.0 for script runs, with Nomad deprecated; the release after it for the removal of Nomad.
 - **Prototype:** branch `PMM-15696-proto` in percona/pmm ([percona/pmm#6414](https://github.com/percona/pmm/pull/6414)). A reference only; it is not merged.
 - **Repos touched:** percona/pmm (pmm-agent, pmm-managed, the API, packaging, documentation), percona/pmm-extensions, percona/pmm-qa.
 
@@ -15,7 +15,7 @@
 | [05 Switch-over and deprecation](plans/05-switch-over.md) | [PMM-15981](https://perconadev.atlassian.net/browse/PMM-15981) | — |
 | [06 Verification and release gate](plans/06-verification.md) | [PMM-15982](https://perconadev.atlassian.net/browse/PMM-15982) | — |
 | [07 Remove Nomad](plans/07-remove-nomad.md) | [PMM-15983](https://perconadev.atlassian.net/browse/PMM-15983) | — |
-| Follow-up of [07](plans/07-remove-nomad.md), in 3.14.0: delete the flags and settings that 3.13.0 still accepts | [PMM-15984](https://perconadev.atlassian.net/browse/PMM-15984) | — |
+| Follow-up of [07](plans/07-remove-nomad.md), in 3.16.0: delete the flags and settings that 3.15.0 still accepts | [PMM-15984](https://perconadev.atlassian.net/browse/PMM-15984) | — |
 
 | Path | Content |
 |---|---|

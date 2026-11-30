@@ -57,7 +57,7 @@
   | T7 | The script is stopped after the reconnect; new work starts | PMM Extensions | measured, [Task 3](#task-3-delivery-at-most-once-and-the-host-list-t1-t2-t3-t6-t7-t14-t20-t22) | none |
   | T8 | No run is lost or repeated; output is complete; a new run starts within 60 s of the change | `/v1/scripts`, with `PMM_EXTENSIONS_TOKEN` set to one value on every replica | percona/pmm-qa HA suite if it can be scripted there, else measured; [Task 7](#task-7-ha-leader-change-t8) | Runs that print for at least 15 minutes, plus 40 queued: long enough to cross the change and the reconnect |
   | T9 | The same | PMM Extensions | measured, [Task 5](#task-5-upgrades-t9-t24-t25) | none |
-  | T10 | The host list says too old; a run for it is `not_started` | PMM Extensions | percona/pmm-qa, [Tasks 2](#task-2-automated-tests) and [8](#task-8-mixed-versions-the-fallback-and-stored-nomad-tasks-t10-t25-t26) | PMM Client 3.11.0: the release before the gate |
+  | T10 | The host list says too old; a run for it is `not_started` | PMM Extensions | percona/pmm-qa, [Tasks 2](#task-2-automated-tests) and [8](#task-8-mixed-versions-the-fallback-and-stored-nomad-tasks-t10-t25-t26) | PMM Client 3.13.0: the release before the gate |
   | T11 | The same, with its reason | PMM Extensions | percona/pmm-qa, [Task 2](#task-2-automated-tests) | none |
   | T12 | 403 | `/v1/scripts` | `api-tests/scripts/` ([plan 02](02-managed-runs-api.md)), [Task 2](#task-2-automated-tests) | none |
   | T13 | Not found in the record, the logs of either side, the process list, or PostgreSQL | `/v1/scripts` | percona/pmm-qa, [Task 2](#task-2-automated-tests) | none |
@@ -99,7 +99,7 @@
   - `TestRunUnreadableSecret`: on a server started with `PMM_ENABLE_EXTENSIONS` whose secret file cannot be read, every `/v1/scripts` route answers as an unknown path does, and pmm-managed's log has the error. The test skips unless a flag names such a server.
   - Read the result from `go test` or `make api-test`, not `make test`, which exits 0 on failure (`api-tests/AGENTS.md:66`) [V].
 - **In percona/pmm-qa**, against a Feature Build with real database hosts:
-  - **T10:** a host with PMM Client 3.11.0.
+  - **T10:** a host with PMM Client 3.13.0.
   - **T11:** `scripts.disabled: true` in a host's `pmm-agent.yaml`; then switched off again, a run succeeds.
   - **T13:** a secret on `stdin` and in a file marked sensitive; the record, both sides' logs, the process list during the run, and a dump of `script_runs` and `script_run_logs` are searched for it.
   - **T16:** each of the four kinds on both hosts; on a host without Python's `venv` module the two Python kinds read as not launchable, with the reason, until the module is installed, and then succeed.
@@ -148,8 +148,8 @@
 
 **Steps:**
 - Run **T9**: PMM Server upgraded from one Feature Build of the integration branch to a later one that adds a database migration, with a run in flight on each host. The spike tested a restart and a kill of pmm-managed, never an upgrade with a schema migration [V, [spec §4.5](../spec.md#45-what-the-spike-left-open-for-the-pmm-agent-job)].
-- Run **T24**: upgrade the `pmm-client` package on the rpm host and on the deb host from 3.11.0 to the Feature Build, with exporters running. Read the unit's settings (`systemctl show pmm-agent`), the exporters' state, and the gap in each exporter's series in VictoriaMetrics.
-- Run **T25**'s upgrade half: PMM Server 3.11.0 with PMM Extensions and Nomad as documented today, a task in flight through Nomad, then the upgrade to the Feature Build with Nomad left enabled. The Nomad executor follows the run to a final state; the next run of the same task goes through pmm-agent. Its fallback half is in [Task 8](#task-8-mixed-versions-the-fallback-and-stored-nomad-tasks-t10-t25-t26).
+- Run **T24**: upgrade the `pmm-client` package on the rpm host and on the deb host from 3.13.0 to the Feature Build, with exporters running. Read the unit's settings (`systemctl show pmm-agent`), the exporters' state, and the gap in each exporter's series in VictoriaMetrics.
+- Run **T25**'s upgrade half: PMM Server 3.13.0 with PMM Extensions and Nomad as documented today, a task in flight through Nomad, then the upgrade to the Feature Build with Nomad left enabled. The Nomad executor follows the run to a final state; the next run of the same task goes through pmm-agent. Its fallback half is in [Task 8](#task-8-mixed-versions-the-fallback-and-stored-nomad-tasks-t10-t25-t26).
 
 ### Task 6: Memory and timing against the spike (T15, T17, the memory gate)
 
@@ -194,14 +194,14 @@
 **Interfaces:** none.
 
 **Steps:**
-- Run the 3.12.0 rows of [spec §10.3](../spec.md#103-old-and-new-together); the spike tested no mix of versions ([spec §4.5](../spec.md#45-what-the-spike-left-open-for-the-pmm-agent-job)) [V]:
+- Run the 3.14.0 rows of [spec §10.3](../spec.md#103-old-and-new-together); the spike tested no mix of versions ([spec §4.5](../spec.md#45-what-the-spike-left-open-for-the-pmm-agent-job)) [V]:
 
   | Server | Hosts | Expected |
   |---|---|---|
-  | Feature Build, the bundle's default | one host on the Feature Build, one on PMM Client 3.11.0 | The new host runs tasks; the old one is "too old" in the host list and its runs are `not_started` (T10) |
+  | Feature Build, the bundle's default | one host on the Feature Build, one on PMM Client 3.13.0 | The new host runs tasks; the old one is "too old" in the host list and its runs are `not_started` (T10) |
   | Feature Build with the fallback: `TASKS__DEFAULT_BACKEND=nomad`, `PMM_ENABLE_NOMAD=1`, a public address, port 4647 published | the same two | Both hosts run tasks through Nomad (T25) |
-  | Feature Build, the fallback removed again | the same two | The 3.11.0 host's Nomad client stops (`agent/agents/supervisor/supervisor.go:574-611`) [V]; monitoring on both hosts is unaffected |
-  | PMM Server 3.11.0 | one host on the Feature Build | Monitoring works; with Nomad enabled on the server the Feature Build's pmm-agent runs the Nomad client as before, since it still carries Nomad in 3.12.0 |
+  | Feature Build, the fallback removed again | the same two | The 3.13.0 host's Nomad client stops (`agent/agents/supervisor/supervisor.go:574-611`) [V]; monitoring on both hosts is unaffected |
+  | PMM Server 3.13.0 | one host on the Feature Build | Monitoring works; with Nomad enabled on the server the Feature Build's pmm-agent runs the Nomad client as before, since it still carries Nomad in 3.14.0 |
 - PMM's upgrade order is server first [I, [spec §10.3](../spec.md#103-old-and-new-together)]; the last row is the case where it was not followed.
 - Run **T26**: a stored task that is a Nomad job, on the bundle's default (refused: 400 on the execute route, a FAILED history with the message on a periodic run) and with the fallback (runs through Nomad).
 

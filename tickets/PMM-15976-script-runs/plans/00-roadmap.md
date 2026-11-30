@@ -38,7 +38,7 @@
 | [05 Switch-over and deprecation](05-switch-over.md) | [PMM-15981](https://perconadev.atlassian.net/browse/PMM-15981) | both, and the docs | [plans 01](01-agent-run-script.md) to [04](04-extensions-executor.md); [ADR-14](../adr/ADR-14-mixed-versions-and-nomad-removal.md). Its last task, the merge into `main`, waits for [plan 06](06-verification.md)'s gate | Task-level |
 | [06 Verification and release gate](06-verification.md) | [PMM-15982](https://perconadev.atlassian.net/browse/PMM-15982) | percona/pmm-qa, Feature Builds | [plans 01](01-agent-run-script.md) to [05](05-switch-over.md); [ADR-13](../adr/ADR-13-high-availability.md) | Task-level |
 | [07 Remove Nomad](07-remove-nomad.md) | [PMM-15983](https://perconadev.atlassian.net/browse/PMM-15983) | both, and the docs | the release that ships [plans 01](01-agent-run-script.md) to [06](06-verification.md); [ADR-14](../adr/ADR-14-mixed-versions-and-nomad-removal.md) | Task-level |
-| No plan of its own: the follow-up of 07 that deletes the flags and settings 3.13.0 still accepts | [PMM-15984](https://perconadev.atlassian.net/browse/PMM-15984) | both | 3.13.0 shipped | — |
+| No plan of its own: the follow-up of 07 that deletes the flags and settings 3.15.0 still accepts | [PMM-15984](https://perconadev.atlassian.net/browse/PMM-15984) | both | 3.15.0 shipped | — |
 
 Order:
 - [Plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds) (the protocol) first. [Plan 02 Task 1](02-managed-runs-api.md#task-1-the-api-definition-scriptsv1beta1scriptsservice) (the API definition) can be written beside it.
@@ -52,13 +52,13 @@ Order:
 
 **percona/pmm.**
 - One integration branch, `PMM-15976-script-runs`, cut from `main`. [Plans 01](01-agent-run-script.md) to [03](03-containment.md) and the pmm part of [plan 05](05-switch-over.md) open their PRs into it. It merges into `main` once, for the release that ships script runs, after [plan 06](06-verification.md)'s gate.
-- The reason: `main` is released every eight to twelve weeks, and a half-built job type or API must not ship in between.
+- The reason: `main` is released every three to six weeks, and a half-built job type or API must not ship in between.
 - Keep the branch current: merge `main` into it at least weekly. Generated files are regenerated, never hand-merged.
 - Default: one plan = one branch `PMM-<ticket>-<short-name>` = one PR. Titles are `PMM-<ticket> Short summary`, at most 50 characters. Sign off every commit (`git commit -s`). Review fixes are new commits.
 - After a protocol, model or mock change: `make gen`. Before a PR: `make prepare-pr`.
 
 **percona/pmm-extensions.**
-- [Plan 04](04-extensions-executor.md) lands on `main`. It is safe there: the new executor is used only when the backend setting names it, and the code default stays `nomad` in 3.12.0: [plan 05](05-switch-over.md) changes only the bundle's profile.
+- [Plan 04](04-extensions-executor.md) lands on `main`. It is safe there: the new executor is used only when the backend setting names it, and the code default stays `nomad` in 3.14.0: [plan 05](05-switch-over.md) changes only the bundle's profile.
 - Follow that repository's own rules for branches, commits and changelog fragments.
 
 **Docs.** In the same PRs as the code they describe. User docs under `documentation/docs/` are published from the release branch, so they stay private until the release.

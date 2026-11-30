@@ -34,7 +34,7 @@
 - **A host where groups cannot be used** (the Docker image, EL8, a unit without the settings). Expected: runs still work, `contained: false`, one log line at start-up says which check failed, and the start-up sweep by the mark runs (T18).
 - **`run_as`.** Expected: on a pmm-agent that is not root, pmm-managed records `not_started` from the host facts, and pmm-agent refuses the run itself if one arrives; an unknown user ends `prepare_failed`; a known user runs with its uid, gid, supplementary groups and home directory, from a `TempDir` that pmm-agent first created with mode 0700.
 - **`scripts.disabled` (T11).** Expected: every `StartJobRequest{run_script}` refused with the reason; `ListRunsResponse.disabled` true; no message from the server can change it.
-- **An upgrade from a 3.11 package.** Expected: the new unit is in force after the package's own restart, and pmm-agent reports `contained: true`.
+- **An upgrade from a 3.13 package.** Expected: the new unit is in force after the package's own restart, and pmm-agent reports `contained: true`.
 
 ---
 
@@ -232,5 +232,5 @@ func runAs(name string) (*runAsUser, error)
 - **The host switch:** how to set `scripts.disabled` in `pmm-agent.yaml`, that a restart of pmm-agent applies it, and that PMM Server cannot change it.
 - **The release note:** one bullet under `## 📈 Improvements` in `next.md`, opening with the linked ticket key, as `documentation/AGENTS.md:173-197` asks: the unit change, why, and that it touches every host.
 - **`agent/AGENTS.md`:** the package table entry of `runner/scripts` ([plan 01 Task 10](01-agent-run-script.md#task-10-the-guide-for-agents)) gains the control groups, `run_as` and the host switch.
-- On a Feature Build, as [PMM-15979](https://perconadev.atlassian.net/browse/PMM-15979)'s own check before the PR (the release runs are [plan 06](06-verification.md)'s): an upgrade from the 3.11 package → `contained: true`; T5, 16 takes per test host (8 with `memory_max` 300 MiB, 8 without), the unit's `MainPID` unchanged and the exporters and the database alive after each; T4 with a session-leaving child that clears its environment; T11 with `scripts.disabled: true`; T18 on the Docker image. Record the numbers in the PR.
+- On a Feature Build, as [PMM-15979](https://perconadev.atlassian.net/browse/PMM-15979)'s own check before the PR (the release runs are [plan 06](06-verification.md)'s): an upgrade from the 3.13 package → `contained: true`; T5, 16 takes per test host (8 with `memory_max` 300 MiB, 8 without), the unit's `MainPID` unchanged and the exporters and the database alive after each; T4 with a session-leaving child that clears its environment; T11 with `scripts.disabled: true`; T18 on the Docker image. Record the numbers in the PR.
 - Commit `PMM-15979 Document script containment`. Then the PR `PMM-15979 Contain script runs` into the integration branch.

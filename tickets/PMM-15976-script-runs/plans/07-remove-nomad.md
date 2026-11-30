@@ -1,12 +1,12 @@
 # Plan 07: Remove Nomad (task level)
 
-> Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, and the expansion is reviewed in a pmm-specs PR, before it starts. It belongs to PMM 3.13.0, the release after 3.12.0, which ships [plans 01](01-agent-run-script.md) to [06](06-verification.md).
+> Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, and the expansion is reviewed in a pmm-specs PR, before it starts. It belongs to PMM 3.15.0, the release after 3.14.0, which ships [plans 01](01-agent-run-script.md) to [06](06-verification.md).
 
 **Goal:** Nomad is gone from PMM Server, PMM Client, PMM Extensions and the docs: no Nomad process, binary, port, endpoint, setting or inventory row, while every old client, server, compose file, side-car setting and API client that still names Nomad keeps working or fails with a clear message.
 
 **Architecture:** Removal only, in two repositories. The rules that shape it ([spec §10.3](../spec.md#103-old-and-new-together), [ADR-14](../adr/ADR-14-mixed-versions-and-nomad-removal.md)):
 - The `v1` API takes additions only, so the `nomad-agent` type stays in the protocol, marked deprecated, and is never returned.
-- pmm-managed deletes the `nomad-agent` rows at every start, and every path that reads agents skips the type instead of panicking: in a rolling HA upgrade a replica still on 3.12.0 creates the rows again.
+- pmm-managed deletes the `nomad-agent` rows at every start, and every path that reads agents skips the type instead of panicking: in a rolling HA upgrade a replica still on 3.14.0 creates the rows again.
 - An old pmm-managed may still ask a new pmm-agent for a Nomad client, so pmm-agent keeps a stub that answers and logs.
 - `PMM_ENABLE_NOMAD` and `PMM_NOMAD_GC_*` in a compose file, pmm-agent's two Nomad flags, and the side-car's fallback values are accepted and ignored, with a warning where the spec gives one, for this release.
 - In PMM Extensions `nomad` stays as a retired backend value: stored tasks still load, and running one is refused with a message.
@@ -18,24 +18,24 @@
 
 ## Global Constraints
 
-- **Needs:** PMM 3.12.0, which ships [plans 01](01-agent-run-script.md) to [06](06-verification.md), is out; [ADR-14](../adr/ADR-14-mixed-versions-and-nomad-removal.md) is Accepted, with [O4](../spec.md#13-risks-and-open-questions) answered ([spec §13](../spec.md#13-risks-and-open-questions)).
+- **Needs:** PMM 3.14.0, which ships [plans 01](01-agent-run-script.md) to [06](06-verification.md), is out; [ADR-14](../adr/ADR-14-mixed-versions-and-nomad-removal.md) is Accepted, with [O4](../spec.md#13-risks-and-open-questions) answered ([spec §13](../spec.md#13-risks-and-open-questions)).
 - **Code base:** percona/pmm `main` at `122590fc6` and percona/pmm-extensions `main` at `285f3c96dc`. Line numbers refer to those commits; the expansion re-checks them on the `main` it starts from, which by then carries [plans 01](01-agent-run-script.md) to [05](05-switch-over.md).
 - **Paths:** a bare path is in percona/pmm, except in [Task 15](#task-15-pmm-extensions), whose paths are all in percona/pmm-extensions.
 - **Scope:** Nomad is named in 146 files of percona/pmm (`git grep -il nomad` at `122590fc6`) [V]. Generated files are regenerated, never edited:
   - `*.pb.go`, `*.pb.validate.go`, `api/**/json/**`, `api/swagger/*.json` and `api/descriptor.bin` by `make gen`;
   - `ui/packages/extensions/api/specs/*.json` and `ui/packages/extensions/api/src/generated/*` in two steps (`ui/packages/extensions/api/README.md:144-153`) [V]: after [Task 15](#task-15-pmm-extensions)'s PR is merged, `python scripts/dump_openapi.py` in percona/pmm-extensions, the four specs copied into `ui/packages/extensions/api/specs/`, then `pnpm --filter @pmm-extensions/api codegen` and `pnpm --filter @pmm-extensions/api exec oxfmt --write src/generated` in percona/pmm's PR.
 - **Additive-only API:** no enum value, message, field or oneof number is removed or renumbered; `buf breaking` runs inside `make gen` (`api/Makefile:6`) [V]. Released release notes (`documentation/docs/release-notes/3.*.md`) and `CHANGELOG.md` history are not edited.
-- **pmm-agent's flags:** `--paths-nomad` and `--paths-nomad-data-dir` stay accepted in 3.13.0, hidden and ignored, so their users on PMM Server (`build/docker/server/entrypoint.sh:312`, `managed/services/supervisord/pmm_config.go:182`) [V] and any user's automation keep working whatever order they change in. They are deleted in 3.14.0 ([Task 10](#task-10-pathsnomad-pathsnomaddatadir-and-their-flags-hidden-and-ignored)).
+- **pmm-agent's flags:** `--paths-nomad` and `--paths-nomad-data-dir` stay accepted in 3.15.0, hidden and ignored, so their users on PMM Server (`build/docker/server/entrypoint.sh:312`, `managed/services/supervisord/pmm_config.go:182`) [V] and any user's automation keep working whatever order they change in. They are deleted in 3.16.0 ([Task 10](#task-10-pathsnomad-pathsnomaddatadir-and-their-flags-hidden-and-ignored)).
 - **Branches:** percona/pmm `PMM-15983-remove-nomad` from `main`, one PR, or one per task group if the expansion splits it; percona/pmm-extensions under its own rules, with a changelog fragment (percona/pmm-extensions `changelog.d/README.md`).
 
 ## Review Focus
 
 - **The converter panic.** A `nomad-agent` row that an older replica creates again during a rolling HA upgrade reaches `ToAPIAgent`, whose `default:` panics on an unknown type (`managed/services/converters.go:628-629`) [V], and `SetState`, whose `default:` fails the whole request for that pmm-agent (`managed/services/agents/state.go:388-389`) [V]. Expected: both skip the type, and the rows are deleted at every start ([Task 6](#task-6-nomad-agent-rows-no-new-ones-no-state-push-deleted-at-every-start-skipped-everywhere)).
-- **The server's own pmm-agent.** It is started with `--paths-nomad-data-dir` [V]; a deleted flag would stop it on every PMM Server [I: kingpin refuses unknown flags]. Expected: the flag stays accepted and hidden in 3.13.0, and a Feature Build shows `supervisorctl status pmm-agent` RUNNING ([Task 10](#task-10-pathsnomad-pathsnomaddatadir-and-their-flags-hidden-and-ignored)).
+- **The server's own pmm-agent.** It is started with `--paths-nomad-data-dir` [V]; a deleted flag would stop it on every PMM Server [I: kingpin refuses unknown flags]. Expected: the flag stays accepted and hidden in 3.15.0, and a Feature Build shows `supervisorctl status pmm-agent` RUNNING ([Task 10](#task-10-pathsnomad-pathsnomaddatadir-and-their-flags-hidden-and-ignored)).
 - **A new pmm-agent meeting an old server** that still sends the Nomad process. Expected: the stub reports `AGENT_STATUS_DONE`, logs why once, and every other agent process on the host is untouched ([Task 9](#task-9-pmm-agents-supervisor-the-nomad-case-becomes-a-stub)).
 - **Nomad's certificate material on the server volume** (`/srv/nomad/certs/`). Expected: pmm-managed deletes `/srv/nomad` at every start, after the `nomad-agent` rows ([Task 12](#task-12-leftovers-on-disk)).
 - **A compose file that still sets `PMM_ENABLE_NOMAD=1`.** Expected: PMM Server starts, logs one warning naming the variable, and runs no Nomad ([Task 4](#task-4-pmm_enable_nomad-and-pmm_nomad_gc_-read-and-ignored-with-a-warning)).
-- **A side-car that still has the 3.12.0 fallback values.** Expected: it starts, ignores them and logs a warning ([Task 15](#task-15-pmm-extensions)).
+- **A side-car that still has the 3.14.0 fallback values.** Expected: it starts, ignores them and logs a warning ([Task 15](#task-15-pmm-extensions)).
 - **PMM Extensions rows that name the `nomad` backend.** Expected: no row is rewritten; every stored task still loads, lists, reads and deletes; running one is refused with the message, a 400 on the API and a FAILED history on the periodic path ([Task 15](#task-15-pmm-extensions)).
 
 ---
@@ -96,7 +96,7 @@
 - Test: `managed/utils/envvars/parser_test.go`
 
 **Interfaces:**
-- One case for `PMM_ENABLE_NOMAD`, `PMM_NOMAD_GC_INTERVAL`, `PMM_NOMAD_GC_DISK_USAGE_THRESHOLD`, `PMM_NOMAD_GC_INODE_USAGE_THRESHOLD`, `PMM_NOMAD_GC_MAX_ALLOCS` and `PMM_NOMAD_GC_PARALLEL_DESTROYS`, appending one warning per variable to `warns`: the variable has no effect, because Nomad was removed from PMM in 3.13.0.
+- One case for `PMM_ENABLE_NOMAD`, `PMM_NOMAD_GC_INTERVAL`, `PMM_NOMAD_GC_DISK_USAGE_THRESHOLD`, `PMM_NOMAD_GC_INODE_USAGE_THRESHOLD`, `PMM_NOMAD_GC_MAX_ALLOCS` and `PMM_NOMAD_GC_PARALLEL_DESTROYS`, appending one warning per variable to `warns`: the variable has no effect, because Nomad was removed from PMM in 3.15.0.
 - Today the five GC variables already reach the parser's `default:` branch and get `unknown environment variable` (`parser.go:285`, `:359`) [V], because only kingpin reads them. The new case replaces that generic line with one that says why.
 
 **Steps:**
@@ -110,7 +110,7 @@
 - Modify: `managed/services/grafana/auth_server.go` (`"/nomad": admin`, `:127`)
 - Test: `managed/services/grafana/auth_server_test.go`
 
-**Interfaces:** the `/nomad/` endpoint goes. It was documented for admins (`documentation/docs/reference/nomad.md:108-117`) [V] and announced in the release notes of 3.12.0 ([plan 05 Task 7](05-switch-over.md#task-7-release-notes-and-api-docs)). An unmatched prefix falls back to `grafanaAdmin` with a warning (`resolveRule`, `auth_server.go:604-623`) [V].
+**Interfaces:** the `/nomad/` endpoint goes. It was documented for admins (`documentation/docs/reference/nomad.md:108-117`) [V] and announced in the release notes of 3.14.0 ([plan 05 Task 7](05-switch-over.md#task-7-release-notes-and-api-docs)). An unmatched prefix falls back to `grafanaAdmin` with a warning (`resolveRule`, `auth_server.go:604-623`) [V].
 
 **Steps:**
 - Remove both. Record in the test what `/nomad/v1/nodes` answers to an authenticated Admin.
@@ -132,7 +132,7 @@
 - The type's name stays known to pmm-managed as a retired value (`models.NomadAgentType`, `"nomad-agent"`), so that it can be recognized and skipped; nothing creates it.
 - **At every start**, after `migrateDB` (`main.go:988`) and before the agents registry is built (`main.go:1022`) [V]: `DELETE FROM agents WHERE agent_type = 'nomad-agent';`. It names only `agents`: the link tables `agent_nodes` and `agent_services` were dropped long ago (`database.go:269`) [V], and the rows' `pmm_agent_id` points from the row to its pmm-agent, so nothing references them [V].
 - **Skipped everywhere:** `FindAgents` always excludes the type (today's `IgnoreNomad` condition, `agent_helpers.go:343-347`, made unconditional); `FindAgentByID` answers `NotFound` for it, which today it does not (`agent_helpers.go:427-438`) [V]; `ToAPIAgent` recognizes it and returns an error the list paths skip, instead of reaching the panic. So `SetState` never meets the type, and its `default:` (`state.go:388-389`) is never reached for it.
-- **Why every start and not one migration** ([spec §10.3](../spec.md#103-old-and-new-together)): in a rolling HA upgrade a replica still on 3.12.0 creates the row again on every connect (`registry.go:387`) [V].
+- **Why every start and not one migration** ([spec §10.3](../spec.md#103-old-and-new-together)): in a rolling HA upgrade a replica still on 3.14.0 creates the row again on every connect (`registry.go:387`) [V].
 
 **Steps:**
 - Write the failing tests: on `testdb.Open`, a pmm-agent with a `nomad-agent` row; after the start-up deletion `FindAgents` with no filter returns the pmm-agent and nothing of the type. With the row inserted again after start: `FindAgents`, `FindAgentByID`, `ToAPIAgent` over a list, `ListAgents` and `SetState` for that pmm-agent all work and never show it. A pmm-agent of any version that connects creates no row.
@@ -167,7 +167,7 @@
 
 **Interfaces:**
 - `pmm-admin inventory change agent nomad-agent` goes; the `inventory` group is hidden (`admin/cli/cli.go:58`) [V].
-- `pmm-admin list` stops rendering `nomad_agent` entries. Against a 3.12.0 server that still returns them, they are not shown.
+- `pmm-admin list` stops rendering `nomad_agent` entries. Against a 3.14.0 server that still returns them, they are not shown.
 
 **Steps:**
 - Remove the command and the list entry; update `list_test.go`.
@@ -196,14 +196,14 @@
 - Test: `agent/config/config_test.go`, `managed/services/supervisord/pmm_config_test.go`
 
 **Interfaces:**
-- `--paths-nomad` (`PMM_AGENT_PATHS_NOMAD`) and `--paths-nomad-data-dir` (`PMM_AGENT_PATHS_NOMAD_DATA_DIR`) stay accepted in 3.13.0, marked with kingpin's `Hidden()` (`github.com/alecthomas/kingpin/v2`, `FlagClause.Hidden`, v2.4.0) [V], and bound to nothing. They are deleted in 3.14.0.
+- `--paths-nomad` (`PMM_AGENT_PATHS_NOMAD`) and `--paths-nomad-data-dir` (`PMM_AGENT_PATHS_NOMAD_DATA_DIR`) stay accepted in 3.15.0, marked with kingpin's `Hidden()` (`github.com/alecthomas/kingpin/v2`, `FlagClause.Hidden`, v2.4.0) [V], and bound to nothing. They are deleted in 3.16.0.
 - `Paths.Nomad` and `Paths.NomadDataDir` leave the config struct. An existing `pmm-agent.yaml` with `nomad:` and `nomad_data_dir:` still loads: `config.go:684` uses `yaml.Unmarshal` (`gopkg.in/yaml.v3`), which ignores unknown keys [I: library default]. That covers the server's own `pmm-agent.yaml`, which the entrypoint writes only once (`entrypoint.sh:305`) [V].
 
 **Steps:**
 - Write the failing tests: `pmm-agent setup --paths-nomad-data-dir=/x`, and pmm-agent started with `PMM_AGENT_PATHS_NOMAD=/y`, both succeed; neither flag appears in `--help`; nothing is written for them to `pmm-agent.yaml`; a `pmm-agent.yaml` with both old keys loads.
 - Drop the flag from `entrypoint.sh:312` and `pmm_config.go:182`, with its testdata. Because pmm-agent still accepts it, the order of these changes does not matter.
-- Link [PMM-15984](https://perconadev.atlassian.net/browse/PMM-15984), the follow-up for 3.14.0 that deletes the two flags, from [PMM-15983](https://perconadev.atlassian.net/browse/PMM-15983).
-- Check on the Feature Build that `supervisorctl status pmm-agent` reads RUNNING on a fresh server and on one upgraded from 3.12.0.
+- Link [PMM-15984](https://perconadev.atlassian.net/browse/PMM-15984), the follow-up for 3.16.0 that deletes the two flags, from [PMM-15983](https://perconadev.atlassian.net/browse/PMM-15983).
+- Check on the Feature Build that `supervisorctl status pmm-agent` reads RUNNING on a fresh server and on one upgraded from 3.14.0.
 
 ### Task 11: Packaging
 
@@ -253,13 +253,13 @@
 ### Task 13: Docs and release notes
 
 **Files:**
-- Modify: `documentation/docs/reference/nomad.md` (to a short page: Nomad was removed in 3.13.0; what PMM deletes and what is left to remove by hand, [Task 12](#task-12-leftovers-on-disk); how PMM Extensions runs tasks now)
+- Modify: `documentation/docs/reference/nomad.md` (to a short page: Nomad was removed in 3.15.0; what PMM deletes and what is left to remove by hand, [Task 12](#task-12-leftovers-on-disk); how PMM Extensions runs tasks now)
 - Modify: `documentation/docs/install-pmm/install-pmm-server/deployment-options/docker/env_var.md` (the GC section, `:237-272`; `PMM_ENABLE_NOMAD` mentions)
-- Modify: `documentation/docs/apps/deploy-pmm-extensions.md` (the 3.12.0 fallback note, [plan 05 Task 6](05-switch-over.md#task-6-user-documentation)), `documentation/docs/reference/index.md` (`:37`, `:64`, `:109`), `documentation/docs/reference/pmm_components_and_versions.md` (`:13`)
+- Modify: `documentation/docs/apps/deploy-pmm-extensions.md` (the 3.14.0 fallback note, [plan 05 Task 6](05-switch-over.md#task-6-user-documentation)), `documentation/docs/reference/index.md` (`:37`, `:64`, `:109`), `documentation/docs/reference/pmm_components_and_versions.md` (`:13`)
 - Modify: `documentation/AGENTS.md` (`:139`, `:189`: example links that point at `nomad.md`), `CONTRIBUTING.md` (`:54`), `agent/AGENTS.md` (`:16`)
-- Modify: `docker-compose.yml`, `.env.example`, `.env.dev.example` (the fallback comments [plan 05 Task 3](05-switch-over.md#task-3-pmm-server-with-and-without-pmm_enable_nomad-in-3120) left)
+- Modify: `docker-compose.yml`, `.env.example`, `.env.dev.example` (the fallback comments [plan 05 Task 3](05-switch-over.md#task-3-pmm-server-with-and-without-pmm_enable_nomad-in-3140) left)
 - Modify: `documentation/api/extensions-tasks/connectivity-check.md` (the `nomad` target goes)
-- Modify: `documentation/docs/release-notes/next.md`; Create: `documentation/api/release-notes/3.13.0.md`, in the form of `documentation/api/release-notes/3.11.0.md`
+- Modify: `documentation/docs/release-notes/next.md`; Create: `documentation/api/release-notes/3.15.0.md`, in the form of `documentation/api/release-notes/3.11.0.md`
 - Modify, while `nomad.md` links Nomad's site: `documentation/.linkspector.yml` (`:14-15`)
 
 **Interfaces:**
@@ -304,10 +304,10 @@ All paths in this task are in percona/pmm-extensions.
 
 **Interfaces:**
 - `TaskBackendEnum` keeps `NOMAD` as a retired value beside `PMM_AGENT`, `PROXY` and `CELERY`. No row of `task` is rewritten: `task.backend` is stored as text (`EnumField(TaskBackendEnum, native_enum=False)`, `app/tasks/models/bases.py:77-79`) [V], and a stored task that names `nomad` still loads, lists, reads and deletes.
-- **Running a `nomad` task is refused**, the same refusal [plan 04](04-extensions-executor.md) gives in 3.12.0 when the default backend is not `nomad`, now unconditional: on the execute route a 400 with the message, raised as [plan 04](04-extensions-executor.md)'s `NomadNotInUseError`; on the periodic and chained paths a history saved FAILED with the message through `_persist_failed_dispatch` (`app/tasks/celery.py:389`) [V], with the task's failure alert. The message says that Nomad is no longer part of PMM.
+- **Running a `nomad` task is refused**, the same refusal [plan 04](04-extensions-executor.md) gives in 3.14.0 when the default backend is not `nomad`, now unconditional: on the execute route a 400 with the message, raised as [plan 04](04-extensions-executor.md)'s `NomadNotInUseError`; on the periodic and chained paths a history saved FAILED with the message through `_persist_failed_dispatch` (`app/tasks/celery.py:389`) [V], with the task's failure alert. The message says that Nomad is no longer part of PMM.
 - New tasks cannot be created or changed to `nomad`: the create and update routes (`app/tasks/routes.py:174`, `:194`) [V] answer 400.
 - The code default of `TASKS.DEFAULT_BACKEND` changes to `pmm_agent`, and the setting accepts `pmm_agent` only. The four seeded kinds are seeded with it at start-up (`app/tasks/db/seed.py:1115`) [V].
-- **A side-car that still has the 3.12.0 fallback values** starts, ignores them and logs one warning per value, for 3.13.0 only: `TASKS__DEFAULT_BACKEND=nomad` is read as `pmm_agent`; a `TASKS.NOMAD` value (from `TASKS__NOMAD__*` or a file) is accepted and ignored; `EXTENSIONS_NOMAD_ENDPOINT` is no longer expanded by `sidecar/settings-env.sh` (`:165-167`) and is reported instead. The acceptance goes in 3.14.0, with pmm-agent's flags ([PMM-15984](https://perconadev.atlassian.net/browse/PMM-15984)).
+- **A side-car that still has the 3.14.0 fallback values** starts, ignores them and logs one warning per value, for 3.15.0 only: `TASKS__DEFAULT_BACKEND=nomad` is read as `pmm_agent`; a `TASKS.NOMAD` value (from `TASKS__NOMAD__*` or a file) is accepted and ignored; `EXTENSIONS_NOMAD_ENDPOINT` is no longer expanded by `sidecar/settings-env.sh` (`:165-167`) and is reported instead. The acceptance goes in 3.16.0, with pmm-agent's flags ([PMM-15984](https://perconadev.atlassian.net/browse/PMM-15984)).
 - **History of Nomad-era runs:** stored rows and stored output in `taskhistory_log` stay readable. Live logs and files of such runs answer 410, as they do today once Nomad has collected them (`TaskDataNotFoundInExecutorError`, `app/tasks/execution/exceptions.py:19`) [V].
 - The certificate-expiry and finishing-probe periodic rows (`tasks__check_nomad_cert_expiry` and the finishing probe's) need no migration: seeding deletes every row with the system prefix that it no longer lists (`init_periodic_tasks_db`, `app/core/celery/utils.py:133-137`, called with `SYSTEM_PERIODIC_TASK_PREFIX = "tasks__"` at `app/tasks/db/seed.py:1112`, `:881`) [V].
 
@@ -327,15 +327,15 @@ All paths in this task are in percona/pmm-extensions.
 
   | Case | Set-up | Bar |
   |---|---|---|
-  | New server, old client | this plan's server; one host on PMM Client 3.11.0 | Monitoring works; the host list says too old; a run for it is `not_started`; no Nomad client runs on the host after the first `SetState` |
+  | New server, old client | this plan's server; one host on PMM Client 3.13.0 | Monitoring works; the host list says too old; a run for it is `not_started`; no Nomad client runs on the host after the first `SetState` |
   | The server stops sending the Nomad client's config | an old pmm-agent that ran a Nomad client before the server upgrade | It stops its Nomad client and removes `<TempDir>/nomad_agent/<agent_id>` (`agent/agents/supervisor/supervisor.go:605-611`) [V]; every other agent process keeps running |
-  | New client, old server | this plan's PMM Client against PMM Server 3.12.0 with `PMM_ENABLE_NOMAD=1` | The Nomad agent reads `DONE`; pmm-agent logs the stub's line once; every exporter runs; nothing retries ([Task 9](#task-9-pmm-agents-supervisor-the-nomad-case-becomes-a-stub)) |
-  | `nomad-agent` rows in the inventory | a server upgraded from 3.12.0 with Nomad enabled and rows present; then a row inserted again while it runs | No `nomad-agent` row after the start; with the row inserted again, `ListAgents`, `GetAgent` of every remaining agent, `SetState`, `pmm-admin list` and the inventory page all work and never show it ([Task 6](#task-6-nomad-agent-rows-no-new-ones-no-state-push-deleted-at-every-start-skipped-everywhere)) |
-  | `AGENT_TYPE_NOMAD_AGENT` and `NomadAgent` | the generated client of 3.12.0 | `ListAgents` parses and returns no `nomad_agent`; `buf breaking` passed ([Task 7](#task-7-the-inventory-api-type-kept-deprecated-never-returned)) |
+  | New client, old server | this plan's PMM Client against PMM Server 3.14.0 with `PMM_ENABLE_NOMAD=1` | The Nomad agent reads `DONE`; pmm-agent logs the stub's line once; every exporter runs; nothing retries ([Task 9](#task-9-pmm-agents-supervisor-the-nomad-case-becomes-a-stub)) |
+  | `nomad-agent` rows in the inventory | a server upgraded from 3.14.0 with Nomad enabled and rows present; then a row inserted again while it runs | No `nomad-agent` row after the start; with the row inserted again, `ListAgents`, `GetAgent` of every remaining agent, `SetState`, `pmm-admin list` and the inventory page all work and never show it ([Task 6](#task-6-nomad-agent-rows-no-new-ones-no-state-push-deleted-at-every-start-skipped-everywhere)) |
+  | `AGENT_TYPE_NOMAD_AGENT` and `NomadAgent` | the generated client of 3.14.0 | `ListAgents` parses and returns no `nomad_agent`; `buf breaking` passed ([Task 7](#task-7-the-inventory-api-type-kept-deprecated-never-returned)) |
   | `PMM_ENABLE_NOMAD` in a compose file | `PMM_ENABLE_NOMAD=1` and `PMM_NOMAD_GC_INTERVAL=5m` set | PMM Server starts; one warning per variable; no Nomad process; nothing listens on 4646 or 4647 ([Task 4](#task-4-pmm_enable_nomad-and-pmm_nomad_gc_-read-and-ignored-with-a-warning)) |
   | `pmm-agent --paths-nomad` and `--paths-nomad-data-dir` | the server's own pmm-agent, fresh and upgraded; `pmm-agent setup --paths-nomad-data-dir=…` on a host | RUNNING under supervisord; `setup` succeeds and ignores the flag, which `--help` does not list ([Task 10](#task-10-pathsnomad-pathsnomaddatadir-and-their-flags-hidden-and-ignored)) |
-  | Leftovers on disk | a server, and an rpm, a deb and a tarball host, upgraded from 3.12.0 with Nomad enabled | No `/srv/nomad` after the first start; no `<base>/data/nomad` and no `tools/nomad` on the hosts ([Task 12](#task-12-leftovers-on-disk)) |
-  | History of runs made under Nomad | a history from 3.12.0's fallback | Its stored output reads; live logs and files answer 410 ([Task 15](#task-15-pmm-extensions)) |
+  | Leftovers on disk | a server, and an rpm, a deb and a tarball host, upgraded from 3.14.0 with Nomad enabled | No `/srv/nomad` after the first start; no `<base>/data/nomad` and no `tools/nomad` on the hosts ([Task 12](#task-12-leftovers-on-disk)) |
+  | History of runs made under Nomad | a history from 3.14.0's fallback | Its stored output reads; live logs and files answer 410 ([Task 15](#task-15-pmm-extensions)) |
   | `pmm-admin inventory change agent nomad-agent` | the new pmm-admin | The command does not exist ([Task 8](#task-8-pmm-admin-the-pmm-ui-and-victoriametrics)) |
-  | A stored task that is a Nomad job | PMM Extensions upgraded from 3.12.0 | It lists, reads and deletes; running it answers 400 with the message, and a periodic run saves a FAILED history with it ([Task 15](#task-15-pmm-extensions)) |
-  | The side-car's fallback values | the side-car upgraded from 3.12.0 with `TASKS__DEFAULT_BACKEND=nomad`, `TASKS__NOMAD__ENDPOINT` and `EXTENSIONS_NOMAD_ENDPOINT` set | It starts, logs one warning per value, and runs tasks through pmm-agent ([Task 15](#task-15-pmm-extensions)) |
+  | A stored task that is a Nomad job | PMM Extensions upgraded from 3.14.0 | It lists, reads and deletes; running it answers 400 with the message, and a periodic run saves a FAILED history with it ([Task 15](#task-15-pmm-extensions)) |
+  | The side-car's fallback values | the side-car upgraded from 3.14.0 with `TASKS__DEFAULT_BACKEND=nomad`, `TASKS__NOMAD__ENDPOINT` and `EXTENSIONS_NOMAD_ENDPOINT` set | It starts, logs one warning per value, and runs tasks through pmm-agent ([Task 15](#task-15-pmm-extensions)) |

@@ -40,7 +40,7 @@ Also looked at, for PMM Extensions alone: **keeping the Nomad executor as an opt
 
 Option 4.
 
-**The release that ships script runs (3.12.0):**
+**The release that ships script runs (3.14.0):**
 - The PMM bundle makes the pmm-agent executor PMM Extensions' default.
 - Nomad still ships, and still starts where `PMM_ENABLE_NOMAD` is set. Falling back takes two settings: PMM Extensions' default backend, and Nomad enabled on PMM Server.
 - A run is followed to its end by the executor that started it, so a task that was running under Nomad at the upgrade finishes there.

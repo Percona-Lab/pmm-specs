@@ -42,7 +42,7 @@
 
 **The version gate and branch builds.** A build's version is `<VERSION>-<branch>-<commit>`, where `VERSION` is the file in Percona-Lab/pmm-submodules that the build checks out; only `main` and `pmm-3.*` builds use the bare `VERSION` (`build/scripts/vars:19-26`) [V]. `version.Parsed` orders the part after `X.Y.Z` as a plain string (`version/parsed.go:90-107`) [V], so a gate `X.Y.Z-0` admits every branch build of `X.Y.Z`. So the gate is set in two steps ([Task 3](#task-3-the-version-gate)):
 - while the integration branch builds as another version, `ScriptRunsSupportVersion` is `<that VERSION>-0`, read from the `VERSION` file of the pmm-submodules branch its Feature Builds use;
-- before the integration branch merges into `main`, it is `3.12.0-0`, the release that ships [plan 01](01-agent-run-script.md).
+- before the integration branch merges into `main`, it is `3.14.0-0`, the release that ships [plan 01](01-agent-run-script.md).
 
 On the integration branch the first value also admits a released pmm-agent of that version, which has no `run_script`; it refuses the job, and the run is `not_started` ([Task 5](#task-5-startrun-and-getrun)). That is acceptable on a branch that does not ship.
 
@@ -529,14 +529,14 @@ func FindScriptRunsOfRemovedAgents(ctx context.Context, q *reform.Querier) ([]*S
 - `ScriptRunsSupportVersion FeatureVersion = MustParse("<V>-0")`, beside `NomadAgentSupportVersion` (`features.go:26`) [V], with a comment above it naming the feature and saying where `<V>` comes from. `IsFeatureSupported` (`features.go:35-37`) [V] is unchanged.
 - `<V>` (Global Constraints, the version gate):
   - **on the integration branch**: the version its builds have, which is the `VERSION` file of the Percona-Lab/pmm-submodules branch that its Feature Builds use (`build/scripts/vars:19-20`) [V]. Read the file there when this task starts, and again whenever that branch's `VERSION` changes;
-  - **before the merge into `main`**: `3.12.0`, the release that ships [plan 01](01-agent-run-script.md) ([00](00-roadmap.md)).
+  - **before the merge into `main`**: `3.14.0`, the release that ships [plan 01](01-agent-run-script.md) ([00](00-roadmap.md)).
 - `version.Parsed.Less` compares the part after `X.Y.Z` as a string (`version/parsed.go:90-107`) [V]: `-0` sorts below `-PMM-…`, `-rc1` and the empty string, so `<V>-0` admits every build of `<V>`.
 
 - [ ] **Step 1: Write the failing test** `TestScriptRunsSupportVersion`, written against the constant's own `Major`, `Minor` and `Patch` so it holds for both values of `<V>`: the version one minor below, and its `.99` patch → false; `<V>-0`, `<V>-PMM-15976-script-runs-abc1234` (a branch build), `<V>-rc1`, `<V>`, and one minor above → true.
 - [ ] **Step 2: Run** `go test ./version/ -run TestScriptRunsSupportVersion` → FAIL: undefined.
 - [ ] **Step 3: Add the constant** with the integration branch's `<V>`. Run again → PASS.
 - [ ] **Step 4: Commit** `PMM-15978 Add the script runs version gate`.
-- [ ] **Step 5: Before the integration branch merges into `main`** (after [plan 06](06-verification.md)'s gate), set `<V>` to `3.12.0`, run the test, and commit `PMM-15978 Gate script runs on 3.12.0`.
+- [ ] **Step 5: Before the integration branch merges into `main`** (after [plan 06](06-verification.md)'s gate), set `<V>` to `3.14.0`, run the test, and commit `PMM-15978 Gate script runs on 3.14.0`.
 
 ---
 

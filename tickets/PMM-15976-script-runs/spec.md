@@ -35,7 +35,7 @@ PMM Extensions runs its tasks (backups, MongoDB operations, diagnostics scripts)
 - A run happens at most once. Today a script can run twice, or be cut short, while its record reads success ([§3.3](#33-what-today-gets-wrong)).
 - A host's owner can switch script runs off on that host, in `pmm-agent.yaml`. The server cannot override it.
 
-**Target release:** PMM 3.12.0, planned for January 2027, with every case T1 to T26 of [§11](#11-tests) passed. Nomad is removed in the release after it ([ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md)).
+**Target release:** PMM 3.14.0, planned for February 2027, with every case T1 to T26 of [§11](#11-tests) passed. Nomad is removed in the release after it ([ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md)).
 
 **Decisions:** [§12](#12-decisions). [ADR-01](adr/ADR-01-pmm-agent-replaces-nomad.md) records the choice made on 2026-11-17. [ADR-02](adr/ADR-02-job-type-on-the-jobs-channel.md) to [ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md) are Proposed and wait for the review of this folder.
 
@@ -503,7 +503,7 @@ With `run_script` [D]:
 - **Artifacts** are fetched by PMM Extensions itself, from the address it gives Nomad today, and sent inline. The tasks service accepts only PMM Extensions' own artifact addresses for this. The host no longer fetches anything. A task whose files exceed the limit is refused before anything is sent.
 - **Steps in the history.** The wrapper marks where a step begins, and the executor stores the output under the step names the UI uses today (`prepare-env`, `run-script`).
 
-**Tasks stored as Nomad jobs.** `POST /` on the tasks API stores any Nomad job [V, `app/tasks/routes.py:174`]. Customer-defined tasks are not a supported use of PMM Extensions, so no such row is expected on an install, and none is migrated. A row that holds one keeps its Nomad backend. In 3.12.0 it runs only on an install that has fallen back to Nomad, and is refused with a message on any other. Nothing can run it once Nomad is gone.
+**Tasks stored as Nomad jobs.** `POST /` on the tasks API stores any Nomad job [V, `app/tasks/routes.py:174`]. Customer-defined tasks are not a supported use of PMM Extensions, so no such row is expected on an install, and none is migrated. A row that holds one keeps its Nomad backend. In 3.14.0 it runs only on an install that has fallen back to Nomad, and is refused with a message on any other. Nothing can run it once Nomad is gone.
 
 ### 8.3 What the payloads assume
 
@@ -617,7 +617,7 @@ Inside PMM itself, Nomad is named in 146 files [V]. The groups: the server lifec
 
 ([ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md)) [D]
 
-**3.12.0: script runs ship, Nomad is deprecated.**
+**3.14.0: script runs ship, Nomad is deprecated.**
 - The PMM bundle sets PMM Extensions' default backend to the new executor.
 - Nomad still ships and still starts where `PMM_ENABLE_NOMAD` is set, so an install can fall back. Falling back takes two settings: PMM Extensions' default backend, and Nomad enabled on PMM Server. Both exist for this release only.
 - pmm-managed logs at start-up that Nomad is deprecated, where `PMM_ENABLE_NOMAD` is set.
@@ -634,7 +634,7 @@ Inside PMM itself, Nomad is named in 146 files [V]. The groups: the server lifec
 
 | Case | What happens |
 |---|---|
-| New server, old client (3.2 to 3.11) | The client cannot run scripts through pmm-agent. In 3.12.0 the install can use Nomad as a whole. After the removal, tasks need a client at or above the gate, and the host list says so |
+| New server, old client (3.2 to 3.13) | The client cannot run scripts through pmm-agent. In 3.14.0 the install can use Nomad as a whole. After the removal, tasks need a client at or above the gate, and the host list says so |
 | The server stops sending the Nomad client's config | An old pmm-agent stops its Nomad client. This is today's "Nomad disabled" path (`managed/services/agents/state.go:225`, `agent/agents/supervisor/supervisor.go:574-611`) [V] |
 | New client, old server | PMM's upgrade order is server first [I]. If it happens: the old server asks for a Nomad client that the new pmm-agent no longer has. pmm-agent keeps a stub for the type that reports it as done and logs why, so nothing retries and nothing else is disturbed [D] |
 | `nomad-agent` rows in the inventory | Deleted at every start of pmm-managed in the removal release, and the conversion skips the type instead of panicking. One migration is not enough: in a rolling HA upgrade a replica still on the old version creates the row again (`managed/services/agents/registry.go:387`). They cannot simply be orphaned: an agent row of an unknown type makes the conversion panic (`managed/services/converters.go:628-629`) [V] |
@@ -699,7 +699,7 @@ Each plan is test-first for its own code. [Plan 06](plans/06-verification.md) re
 | D11 | One execution path; no unrecorded short call | [ADR-11](adr/ADR-11-one-execution-path.md) |
 | D12 | The host list comes from the registry and the existing ping | [ADR-12](adr/ADR-12-host-list.md) |
 | D13 | No run state in a replica's memory | [ADR-13](adr/ADR-13-high-availability.md) |
-| D14 | Deprecate in 3.12.0, remove in the release after | [ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md) |
+| D14 | Deprecate in 3.14.0, remove in the release after | [ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md) |
 
 ---
 
@@ -713,7 +713,7 @@ Each plan is test-first for its own code. [Plan 06](plans/06-verification.md) re
 | O2 | Should a root pmm-agent run scripts as the `pmm-agent` user by default, as [PMM-15567 ADR-08](../PMM-15567-otel/adr/ADR-08-file-read-trust.md) does for the collector? | No: backups and restores need root today. A task can ask for less ([ADR-07](adr/ADR-07-run-as-user.md)) |
 | O3 | The limits of [§6.2](#62-what-a-run-is) and [§6.3](#63-delivery-of-output-and-results) are first values. Which need to be settings from the start? | The two per-host counts |
 | O4 | PMM's two precedents, VMware deployments and upgrades from the UI, gave two releases of notice before a removal. Does Nomad get one or two? | One. Nomad is off by default, the people affected get the replacement in the same release as the notice, and the license is the reason to move |
-| O5 | Script content and the second token travel on PMM Extensions' connection to PMM. [Plan 04](plans/04-extensions-executor.md) adds a CA setting for it. Which certificate does the bundle's default set-up use? | The CA setting ships in 3.12.0; the bundle's certificate is decided in this review |
+| O5 | Script content and the second token travel on PMM Extensions' connection to PMM. [Plan 04](plans/04-extensions-executor.md) adds a CA setting for it. Which certificate does the bundle's default set-up use? | The CA setting ships in 3.14.0; the bundle's certificate is decided in this review |
 | O6 | The 1 GiB bound on stored output is kept by deleting finished runs' output. The output of open runs is never deleted, and PMM Extensions asks for 100 MiB a run ([§6.6](#66-records-and-retention), [§8.5](#85-hosts-logs-files-stop)). Should open runs have a budget of their own, applied when output is stored? | Not in the first release. Each open run is bounded by its own cap, and the total returns under 1 GiB when the runs end |
 
 **Risks.**
@@ -722,7 +722,7 @@ Each plan is test-first for its own code. [Plan 06](plans/06-verification.md) re
 |---|---|
 | The design is larger than the prototype, and the parts marked [D] are untested | [Plans 01](plans/01-agent-run-script.md) to [03](plans/03-containment.md) build them test-first; [plan 06](plans/06-verification.md) repeats every spike bar before release |
 | Script runs make pmm-agent, which is the monitoring agent, the thing that runs customers' scripts. A bad run could take monitoring down | The control group per run, a high `oom_score_adj` on every run, separate slots ([§6.2](#62-what-a-run-is), [§6.5](#65-containment)); T5 and T14 |
-| An install that upgrades the server and not the clients loses tasks on those hosts once Nomad is gone | The fallback setting in 3.12.0; the host list's reason; the deprecation notice one release ahead |
+| An install that upgrades the server and not the clients loses tasks on those hosts once Nomad is gone | The fallback setting in 3.14.0; the host list's reason; the deprecation notice one release ahead |
 | The Docker image of PMM Client has no control group to use | Stated in the host list; the fallback's limits are documented |
 | PMM HA: a demoted leader keeps its agents | Not this design's to fix; stops are held; T8 measures it |
 | The work touches the agent protocol, which every agent version shares | Additions only; the version gate; T10 |
