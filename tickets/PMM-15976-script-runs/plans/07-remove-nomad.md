@@ -1,6 +1,6 @@
 # Plan 07: Remove Nomad (task level)
 
-> Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, and the expansion is reviewed in a pmm-specs PR, before it starts. It belongs to PMM 3.15.0, the release after 3.14.0, which ships [plans 01](01-agent-run-script.md) to [06](06-verification.md).
+> Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, through a pmm-specs PR, before it starts. It belongs to PMM 3.15.0, the release after 3.14.0, which ships [plans 01](01-agent-run-script.md) to [06](06-verification.md).
 
 **Goal:** Nomad is gone from PMM Server, PMM Client, PMM Extensions and the docs: no Nomad process, binary, port, endpoint, setting or inventory row, while every old client, server, compose file, side-car setting and API client that still names Nomad keeps working or fails with a clear message.
 

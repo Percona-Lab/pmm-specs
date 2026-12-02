@@ -11,7 +11,7 @@
 
 - The plans are written for an AI coding agent using the superpowers skills (`writing-plans`, `executing-plans`, `subagent-driven-development`). Engineers can read them as checklists; steps use checkbox (`- [ ]`) syntax.
 - A full-depth plan is executed task by task.
-- A task-level plan is expanded into a full-depth plan, and the expansion is reviewed in a pmm-specs PR, before it starts.
+- A task-level plan is expanded into a full-depth plan before it starts. The expansion is a pmm-specs PR with one named reviewer. It merges on the reviewer's approval, or after two working days in which the reviewer asked for no change, and then the plan may start. For [plan 04](04-extensions-executor.md) the reviewer is a maintainer of percona/pmm-extensions.
 - **Nothing starts before the ADRs it rests on are Accepted.** Each plan names them. [ADR-02](../adr/ADR-02-job-type-on-the-jobs-channel.md) to [ADR-14](../adr/ADR-14-mixed-versions-and-nomad-removal.md) are Proposed when this folder is first merged.
 - **The prototype is a reference, not a base.** Branch `PMM-15696-proto` shows one way that worked. Each task is written again on the integration branch, test first. Copy a piece only where this folder says it is kept ([spec §7](../spec.md#7-what-the-prototype-is-and-what-changes)).
 

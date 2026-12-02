@@ -1,6 +1,6 @@
 # Plan 03: Containment and host-side controls (task level)
 
-> Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, and the expansion is reviewed in a pmm-specs PR, before it starts.
+> Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, through a pmm-specs PR, before it starts.
 
 **Goal:** Each run gets a control group of its own where the packaged unit declares delegation, so that a stop and the end of a run reach every process of the run, a run cannot fork without bound, and a run that fills its memory is killed alone and as a whole. pmm-agent clears the groups a previous life left behind, runs a script as another OS user when asked, refuses every run when the host's owner switches script runs off, and reports what it can do in `ListRunsResponse`.
 

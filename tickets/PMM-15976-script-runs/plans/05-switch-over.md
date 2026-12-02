@@ -1,6 +1,6 @@
 # Plan 05: Switch-over and deprecation (task level)
 
-> Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, and the expansion is reviewed in a pmm-specs PR, before it starts.
+> Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, through a pmm-specs PR, before it starts.
 
 **Goal:** The PMM bundle runs PMM Extensions' tasks through pmm-agent by default, two settings fall back to Nomad for 3.14.0 only, every text that tells a user to enable Nomad says what is true in 3.14.0, the release notes announce Nomad's removal in 3.15.0, and, once [plan 06](06-verification.md)'s gate has passed, the integration branch merges into `main`.
 

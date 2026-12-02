@@ -1,6 +1,6 @@
 # Plan 04: The executor in PMM Extensions (task level)
 
-> Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, reviewed in a pmm-specs PR, before it starts.
+> Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, through a pmm-specs PR, before it starts.
 
 **Goal:** PMM Extensions runs its four seeded task kinds on PMM Client hosts through pmm-managed's `ScriptsService`, with a real `pmm_agent` backend beside the Nomad one, the same history, steps, logs, files and run results as today, and no setting, payload or stored row that only works under Nomad.
 

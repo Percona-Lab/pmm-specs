@@ -1,6 +1,6 @@
 # Plan 06: Verification and release gate (task level)
 
-> Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, and the expansion is reviewed in a pmm-specs PR, before it starts.
+> Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, through a pmm-specs PR, before it starts.
 
 **Goal:** Every case T1 to T26 of [spec §11](../spec.md#11-tests) passes on a Feature Build, against the spec's bar, posted before the run; the cases that can be automated stay as tests; the implementation security review has no open finding; and the roadmap's release gate is checked.
 
