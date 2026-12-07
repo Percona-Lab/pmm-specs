@@ -28,10 +28,10 @@ Checks: `go test ./managed/services/user/... ./managed/models/...`, `bin/golangc
 ## UI
 
 9. **Types** (`ui/apps/pmm/src/types/user.types.ts`): `starredDashboardsOrder: string[]` in `UserInfo` (line 62); in `UpdateUserInfoPayload` (line 71), leave that field out and add `starredDashboardsOrder?: { values: string[] }`.
-10. **Mutation** (`ui/apps/pmm/src/hooks/api/useUser.ts`): `useSaveStarredDashboardsOrder`, next to `useUpdateUserInfo` (line 44), sending only that field, with `scope: { id: 'starred-dashboards-order' }` and the response written to `['user:me']`.
+10. **Mutation** (`ui/apps/pmm/src/hooks/api/useUser.ts`): reuse `useUpdateUserInfo` (line 44), which already writes the response to `['user:me']`, sending only that field with `scope: { id: 'starred-dashboards-order' }`.
 11. **Refetch on star change** (`ui/apps/pmm/src/contexts/grafana/grafana.provider.tsx`): `DASHBOARD_STARS_CHANGED` also invalidates `['user:me']`.
 12. **Order and saving** (next to `ui/apps/pmm/src/hooks/api/useStarredDashboards.ts`): a hook that returns the starred dashboards in the saved order and saves the shown list when it differs, with the guards of spec §3.4. The navigation provider (`ui/apps/pmm/src/contexts/navigation/navigation.provider.tsx`) uses it in place of the plain starred list.
-13. **Section** (`ui/apps/pmm/src/components/sidebar/starred-section/useStarredOrder.ts`): keeps local state for instant moves, calls the save on each move, takes the incoming order when it changes; on a failed save, an error snackbar (`notistack`) and the server's order.
+13. **Section** (`ui/apps/pmm/src/components/sidebar/starred-section/useStarredOrder.ts`): keeps local state for instant moves, calls the save on each move, takes the incoming order when it changes; on a failed save, the API error snackbar every request already gets (`ui/apps/pmm/src/api/api.interceptors.ts`) and the server's order.
 14. **Tests:** spec T4, next to each changed file.
 
 Checks: `cd ui && make test && make lint && make format-check && make check-types`, then spec T6 on a live server.
