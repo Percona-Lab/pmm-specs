@@ -23,19 +23,19 @@ Terms:
 PMM Extensions runs its tasks (backups, MongoDB operations, diagnostics scripts) on PMM Client hosts through HashiCorp Nomad. PMM ships a Nomad server inside PMM Server and a Nomad client beside every pmm-agent. On 2026-11-17 the spike's results were reviewed and the replacement was chosen: **PMM's own pmm-agent runs the scripts, and Nomad leaves PMM** ([ADR-01](adr/ADR-01-pmm-agent-replaces-nomad.md)).
 
 **What gets built.**
-- **pmm-agent** gets a new job type, `run_script`. It starts one process on the host, sends its output and its result to PMM Server over the stream the agent already holds, and stops it on request. Each run gets its own control group where the host allows it.
+- **pmm-agent** gets a new job type, `run_script`. It starts one process on the host, sends its output and its result to PMM Server over the stream the agent already holds, and stops it on request.
 - **pmm-managed** gets a run record, an API under `/v1/scripts` that only PMM Extensions can call, a check of open runs every time an agent reconnects, and retention.
 - **PMM Extensions** gets a new executor that calls that API. Its four task kinds, its schedules and its history keep working.
-- **Nomad** is deprecated in the release that ships the above, and removed in the one after: the server, the client on every host, the binary in PMM Client, the `/nomad/` endpoint, port 4647.
+- **Nomad** is removed in the release that ships the above: the server, the client on every host, the binary in PMM Client, the `/nomad/` endpoint, port 4647. There is no release with both ([ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md)).
 
-**What a database host gains and loses.** It gains nothing: no new process, port, package or runtime [V]. Three lines are added to PMM Client's systemd unit [D]. It loses the Nomad client, which holds 96 to 105 MiB at rest and about 52 to 68 MiB more for each run in flight ([§4](#4-what-the-spike-measured)) [V].
+**What a database host gains and loses.** It gains nothing: no new process, port, package or runtime [V]. One line is added to PMM Client's systemd unit [D]. It loses the Nomad client, which holds 96 to 105 MiB at rest and about 52 to 68 MiB more for each run in flight ([§4](#4-what-the-spike-measured)) [V].
 
 **What changes for people who run PMM.**
 - Tasks no longer need `PMM_ENABLE_NOMAD`, a public address, or port 4647 published.
 - A run happens at most once. Today a script can run twice, or be cut short, while its record reads success ([§3.3](#33-what-today-gets-wrong)).
-- A host's owner can switch script runs off on that host, in `pmm-agent.yaml`. The server cannot override it.
+- A host runs scripts only after its owner has enabled them there, in `pmm-agent.yaml`. The server cannot override it. After the upgrade, tasks run on a host once its client is upgraded and script runs are enabled on it.
 
-**Target release:** PMM 3.14.0, planned for February 2027, with every case T1 to T26 of [§11](#11-tests) passed. Nomad is removed in the release after it ([ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md)).
+**Target release:** PMM 3.14.0, planned for February 2027, with every gate test of [§11](#11-tests) passed. Nomad is removed in the same release ([ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md)).
 
 **Decisions:** [§12](#12-decisions). [ADR-01](adr/ADR-01-pmm-agent-replaces-nomad.md) records the choice made on 2026-11-17. [ADR-02](adr/ADR-02-job-type-on-the-jobs-channel.md) to [ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md) are Proposed and wait for the review of this folder.
 
@@ -199,14 +199,13 @@ flowchart TB
             svc["ScriptsService (scripts.v1beta1)<br/>start, get, list, logs, stop, files, hosts"]
             handler["agents handler"]
         end
-        pg[("PostgreSQL<br/>script_runs, script_run_logs,<br/>script_stop_requests")]
+        pg[("PostgreSQL<br/>script_runs,<br/>script_run_logs")]
     end
     subgraph host["PMM Client host"]
         subgraph agent["pmm-agent (root in packages, uid 1002 in Docker)"]
             subgraph job["runner: one run_script job for each run"]
                 dir["run directory,<br/>mode 0700"]
-                cg["one control group<br/>per run"]
-                proc["script process,<br/>as the chosen user"]
+                proc["script process"]
                 queue["output queue,<br/>bounded"]
             end
             other["exporters, vmagent, ...<br/>unchanged"]
@@ -227,7 +226,7 @@ On the agent stream [D]:
 | pmm-managed to pmm-agent | `StartJobRequest{run_script}`, `StopJobRequest` |
 | pmm-agent to pmm-managed | `JobMessagesRequest{progress, result}`, acknowledged ([§6.3](#63-delivery-of-output-and-results)); `ListRunsResponse` on every connect ([§6.4](#64-reconnect-and-lost-runs)) |
 
-The internal token is in [§9.1](#91-who-can-start-a-run), and the control group in [§6.5](#65-containment).
+The internal token is in [§9.1](#91-who-can-start-a-run).
 
 No new listener anywhere. No new process on the host. Nothing connects into the host.
 
@@ -246,7 +245,7 @@ pmm-agent already has two ways to run something on request [V]:
 | Jobs today [V] | For `run_script` |
 |---|---|
 | `JobResult` and `JobProgress` are sent with id 0, never acknowledged and never re-sent (`agent/client/client.go:409`) | Acknowledged and re-sent ([§6.3](#63-delivery-of-output-and-results)) |
-| A stop only cancels the job's context, which kills the direct child: no process group, no grace (`agent/runner/runner.go:227-235`) | Process group, grace period, control group ([§6.5](#65-containment)) |
+| A stop only cancels the job's context, which kills the direct child: no process group, no grace (`agent/runner/runner.go:227-235`) | Process group and grace period ([§6.5](#65-containment)) |
 | pmm-managed never asks an agent which jobs it still has (`JobStatusRequest` is never sent) | Asked on every connect ([§6.4](#64-reconnect-and-lost-runs)) |
 | A stop reads as an error, and an error can be retried (`managed/services/agents/jobs.go:371-378`) | `stopped` is its own state. Nothing is retried |
 | `jobs` and `job_logs` are never cleaned (`CleanupOldJobs` has no caller) | Own tables with retention ([§6.6](#66-records-and-retention)) |
@@ -259,24 +258,20 @@ One request starts one process. The request holds [D]:
 | Field | Meaning | Limit |
 |---|---|---|
 | `run_id` | The run's id, chosen by the caller. A second request with the same id returns the record of the first and starts nothing | A UUID |
-| `files` | Named files to place in the run directory before the start: the script, and any config or arguments file. Content travels in the request ([ADR-08](adr/ADR-08-script-content-inline.md)) | Text, 1 MiB in total with the names; at most 64 files; names without a path; a mode with owner bits only, 0600 by default. A file can be marked sensitive |
+| `files` | Named files to place in the run directory before the start: the script, and any config or arguments file. Content travels in the request ([ADR-08](adr/ADR-08-script-content-inline.md)) | Text, 1 MiB in total with the names; at most 64 files; names without a path; a mode with owner bits only, 0600 by default. A secret travels as a file |
 | `command` | The program and its arguments, as a list. Never passed through a shell by pmm-agent | The program must resolve on the host. With `env`, 64 KiB |
 | `env` | Extra environment variables | Names starting with `PMM_RUN_` or `LD_`, and `PATH`, are refused. That is hygiene, not a control: the command may be any program |
-| `stdin` | Text written to the process's standard input and then closed. For secrets | Text, 1 MiB |
-| `run_as` | The OS user. Empty means pmm-agent's own user ([ADR-07](adr/ADR-07-run-as-user.md)) | Needs a root pmm-agent; otherwise the run is `not_started` |
 | `timeout` | The longest the process may run | Default 24 h, at most 7 days |
 | `start_within` | The longest the run may wait for a free slot before it is dropped as `expired` | Default 1 h, at most 24 h |
 | `max_output_bytes` | Output kept for this run. More is dropped and counted | Default 16 MiB, at most 100 MiB |
 | `keep_files_for` | How long the run directory's `out/` stays readable after the end | Default 1 h, at most 24 h |
-| `memory_max` | A memory limit for the run's control group, in bytes | Optional; at least 16 MiB. A host that is not contained refuses the run |
 
-pmm-managed also refuses a request that would be above 3 MiB as one message to pmm-agent, whose stream takes messages of up to 4 MiB ([ADR-08](adr/ADR-08-script-content-inline.md)) [D].
+A run is started as pmm-agent's own user; a request cannot name another one in the first release ([ADR-07](adr/ADR-07-run-as-user.md)). pmm-managed also refuses a request that would be above 3 MiB as one message to pmm-agent, whose stream takes messages of up to 4 MiB ([ADR-08](adr/ADR-08-script-content-inline.md)) [D].
 
 pmm-agent starts the process with [V, prototype `run_script_job.go:147-191`, unless marked]:
-- a run directory `<TempDir>/run-script/<run_id>/` with mode 0700, owned by the run's user, as the working directory, with the request's `files` in it and `out/` inside it for results. Its parent directories can be traversed by the run's user. The prototype starts the process in `out/` [D];
+- a run directory `<TempDir>/run-script/<run_id>/` with mode 0700, as the working directory, with the request's `files` in it and `out/` inside it for results. The prototype starts the process in `out/` [D];
 - its own process group, and a kill signal when pmm-agent dies (`Pdeathsig`);
-- the environment `PATH` (a fixed system path), `HOME`, `LANG=C.UTF-8`, the run's id and its output directory, plus the request's `env`. Nothing else of pmm-agent's environment is passed. The names are `PMM_RUN_ID`, `PMM_RUN_DIR` and `PMM_RUN_OUTPUT_DIR` [D]; the prototype's are `PMM_JOB_ID` and `PMM_JOB_OUTPUT_DIR`;
-- its own control group, where the host allows it ([§6.5](#65-containment)) [D];
+- the environment `PATH` (a fixed system path), `HOME`, `LANG=C.UTF-8`, the run's id, the pmm-agent's id and the run's output directory, plus the request's `env`. Nothing else of pmm-agent's environment is passed. `HOME` is the home directory of pmm-agent's user as the host's user database gives it, because the packaged unit sets none [D]. The names are `PMM_RUN_ID`, `PMM_RUN_AGENT_ID`, `PMM_RUN_DIR` and `PMM_RUN_OUTPUT_DIR` [D]; the prototype's are `PMM_JOB_ID` and `PMM_JOB_OUTPUT_DIR`;
 - a high `oom_score_adj`, set before the program's first instruction, so that when the host runs out of memory the kernel takes the run before the database or pmm-agent [D].
 
 **Setup, steps and cleanup (N2, N4).** pmm-agent runs one process and knows no steps. A caller that needs setup before the script sends a wrapper as the script ([§8.2](#82-the-four-task-kinds)). Cleanup that always runs is pmm-agent's part: when a run ends, however it ends, pmm-agent removes the run directory except `out/`, and removes `out/` when `keep_files_for` has passed. After a restart pmm-agent removes every run directory it finds.
@@ -286,38 +281,37 @@ pmm-agent starts the process with [V, prototype `run_script_job.go:147-191`, unl
 ```mermaid
 stateDiagram-v2
     [*] --> pending: StartRun, record created
-    pending --> queued: pmm-agent accepted it
-    queued --> running: the process started
+    pending --> running: the process started
     pending --> not_started
+    pending --> expired
+    pending --> prepare_failed
+    pending --> stopped
     pending --> lost
-    queued --> expired
-    queued --> stopped
-    queued --> prepare_failed
-    queued --> lost
     running --> succeeded
     running --> failed
     running --> stopped
-    running --> timed_out
     running --> lost
 ```
 
 | Final state | From | When |
 |---|---|---|
 | `not_started` | `pending` | The host cannot take the run, or refused it |
-| `lost` | `pending` | The start got no answer, and pmm-agent does not know the run ([§6.4](#64-reconnect-and-lost-runs)) |
-| `expired` | `queued` | No free slot within `start_within` |
-| `prepare_failed` | `queued` | A file could not be written, or the program or the user was not found |
-| `stopped` | `queued`, `running` | A stop, while waiting or while running |
-| `lost` | `queued`, `running` | pmm-agent no longer has the run ([§6.4](#64-reconnect-and-lost-runs)) |
-| `succeeded`, `failed` (with the exit code), `timed_out` | `running` | The process ended, or reached its `timeout` |
+| `expired` | `pending` | No free slot within `start_within` |
+| `prepare_failed` | `pending` | A file could not be written, or the program was not found |
+| `stopped` | `pending`, `running` | A stop, while waiting or while running |
+| `lost` | `pending` | The start got no answer and pmm-agent does not know the run, or pmm-agent no longer has a run it had accepted ([§6.4](#64-reconnect-and-lost-runs)) |
+| `lost` | `running` | pmm-agent no longer has the run ([§6.4](#64-reconnect-and-lost-runs)) |
+| `succeeded`, `failed` | `running` | The process ended. `failed` carries the exit code, or the limit that was reached when the run passed its `timeout` |
 
-Every state in this table is final. A record that reached one never changes again ([ADR-03](adr/ADR-03-at-most-once.md)).
+Nine states, seven of them final. A record that reached a final state never changes again ([ADR-03](adr/ADR-03-at-most-once.md)).
 
-A start that pmm-agent does not answer within 10 s leaves the record `pending`. Once the start's deadline has passed, pmm-managed asks that pmm-agent which runs it knows ([§6.4](#64-reconnect-and-lost-runs)). In the answer, the record follows the run. Not in the answer, it becomes `lost`, because the script may have started. A request whose run id pmm-agent already knows is refused, and nothing starts.
+`pending` covers a run from the creation of its record to the start of its process: first waiting for the host's answer, then for a free slot. The record's `queued_at` holds the moment pmm-agent accepted the run, and the record's reason says what the run waits for. An earlier draft had a state of its own for each half, and one for a run that passed its `timeout`; the only caller folded both back ([§8.5](#85-hosts-logs-files-stop)), and a state can be added later where one that shipped cannot be removed.
 
-The reasons for `not_started` are checked in a fixed order: the pmm-agent is not connected, is too old, has script runs switched off, is not root and the run names a user, or is not contained and the run sets `memory_max`. An unknown pmm-agent is an error and not a record: a record needs a host.
+A start that pmm-agent does not answer within 10 s leaves the record `pending` with no `queued_at`. Once the start's deadline has passed, pmm-managed asks that pmm-agent which runs it knows ([§6.4](#64-reconnect-and-lost-runs)). In the answer, the record follows the run. Not in the answer, it becomes `lost`, because the script may have started. A request whose run id pmm-agent already knows is refused, and nothing starts.
 
-**Limits per host** [D]: 16 runs at once and 256 waiting. A run holds its place until pmm-managed has acknowledged its result, so results that are not acknowledged cannot pile up. A run beyond that is `not_started` with the reason. Script runs have their own count, apart from the runner's slots, 32 by default (`agent/runner/runner.go:43`, `:86-90`), so that a burst of scripts cannot delay the Actions that QAN and Advisors use. Both numbers are flags of pmm-agent.
+The reasons for `not_started` are checked in a fixed order: the pmm-agent is not connected, is too old, or does not have script runs enabled. An unknown pmm-agent is an error and not a record: a record needs a host.
+
+**Limits per host** [D]: 16 runs at once and 64 waiting. A run holds its place until pmm-managed has acknowledged its result, so results that are not acknowledged cannot pile up. A run beyond that is `not_started` with the reason. Script runs have their own count, apart from the runner's slots, 32 by default (`agent/runner/runner.go:43`, `:86-90`), so that a burst of scripts cannot delay the Actions that QAN and Advisors use. Both numbers are constants in the first release: no host has shown that it needs others, and a flag can be added when one does. The waiting line exists because Nomad lets a job wait without a limit today, and without one the 17th task due on a host in the same minute would fail. A waiting run holds its files in pmm-agent's memory, at most 1 MiB each.
 
 ### 6.3 Delivery of output and results
 
@@ -335,9 +329,9 @@ Between host and server [V, prototype `agent/client/client.go:404-431`, unless m
 - **Messages are batched [D].** The prototype sends one message per chunk and waits for each answer, for all runs of a host together. One `JobMessagesRequest` carries up to 256 KiB of chunks and results from any runs.
 - The final result is the last message of a run. A run stays "known" to pmm-agent until its result is acknowledged, which is what makes the check in [§6.4](#64-reconnect-and-lost-runs) exact.
 
-**Shutdown [D].** During the spike pmm-agent's shutdown blocked for about 90 s with a run in flight, until systemd killed it. On shutdown pmm-agent kills every run at once, waits at most 5 s for the acknowledgments, and exits. A run ended this way reports `lost`, with the reason; what was not acknowledged is recorded as lost by the reconnect check. `stopped` is kept for a stop that somebody asked for. Five seconds leaves room inside the 10 s that supervisord gives PMM Server's own pmm-agent.
+**Shutdown [D].** During the spike pmm-agent's shutdown blocked for about 90 s with a run in flight, until systemd killed it. On shutdown pmm-agent kills every run at once, waits at most 5 s for the acknowledgments, and exits. A run ended this way reports `lost`, with the reason; what was not acknowledged is recorded as lost by the reconnect check. `stopped` is kept for a stop that somebody asked for. A run that ends by a signal pmm-agent did not send is held for 1 s before its result is built: a stop of the packaged unit signals pmm-agent and every script in the same millisecond, and such a run is `lost` to the shutdown, not `failed` ([plan 01](plans/01-agent-run-script.md)). Five seconds leaves room inside the 10 s that supervisord gives PMM Server's own pmm-agent.
 
-**Reload [D].** A reload of pmm-agent's configuration, which `pmm-admin config` causes on a running host, ends every job today. Runs survive it: the part of pmm-agent that holds them lives for the whole process. Changed limits apply after a restart.
+**Reload [D].** A reload of pmm-agent's configuration, which `pmm-admin config` causes on a running host, ends every job today. Runs survive it: the part of pmm-agent that holds them lives for the whole process. The host switch is read at start, so a change to it applies after a restart.
 
 ### 6.4 Reconnect and lost runs
 
@@ -347,7 +341,7 @@ Nothing about a run survives a restart of pmm-agent: the process dies with it an
 
 1. pmm-agent first re-sends any message that was not acknowledged.
 2. pmm-managed sends `ListRunsRequest`. pmm-agent answers with every run id it knows: waiting, running, or finished with its result not yet acknowledged.
-3. For each record of that agent that was `queued` or `running` before the question was sent, or is `pending` with its start deadline passed:
+3. For each record of that agent that was accepted (`queued_at` set) or `running` before the question was sent, or is not yet accepted with its start deadline passed:
    - in the answer: the record follows the run's phase, and a stop held for it ([§6.5](#65-containment)) is sent now;
    - not in the answer: the record becomes `lost`, with the reason.
 4. For each id in the answer that has no open record (the record is final, or is gone after a restore of PMM Server): pmm-managed sends a stop. This ends the script that today runs on with no record.
@@ -355,47 +349,59 @@ Nothing about a run survives a restart of pmm-agent: the process dies with it an
 
 Because a result stays in the answer until it is acknowledged, a run is never marked lost while its result is on the way, and no result can arrive after `lost`.
 
-**A host that does not come back.** The record stays `queued` or `running`, and shows that the agent is not connected. PMM does not guess: the 75-minute cut ended with a correct, complete record. The caller can stop the run, and the stop is held. When the agent is removed from the inventory, pmm-managed first stops its runs where it can still reach it, and its open runs become `lost`.
+**A host that does not come back.** The record stays `pending` or `running`, and shows that the agent is not connected. PMM does not guess: the 75-minute cut ended with a correct, complete record. The caller can stop the run, and the stop is held. When the agent is removed from the inventory, pmm-managed first stops its runs where it can still reach it, and its open runs become `lost`.
 
 **pmm-managed restarts.** Records, logs and held stops are in PostgreSQL. Agents reconnect and the check above runs.
 
 ### 6.5 Containment
 
-**Stop** [V, prototype `run_script_job.go:334-342`]: SIGTERM to the process group, a grace period of 5 s, then SIGKILL to the group. A stop needs no free slot and took about 63 ms on a full host. A stop for a host that is cut off is stored in `script_stop_requests` and sent when the host reconnects; it survives a restart of pmm-managed.
+**Stop** [V, prototype `run_script_job.go:334-342`]: SIGTERM to the process group, a grace period of 5 s, then SIGKILL to the group. A stop needs no free slot and took about 63 ms on a full host. A stop for a host that is cut off is stored on the run's record and sent when the host reconnects; it survives a restart of pmm-managed.
 
 **What a process group cannot hold** [V]: a child that starts its own session leaves the group. The prototype finds such children by a mark in their environment, and a child that clears its environment escapes that too. And when the kernel kills a run for memory, the packaged pmm-agent unit, which holds the agent, the exporters and every run in one control group, can stop as a whole: 6 of 15 takes, with pmm-agent as its non-root package user on the 2 GiB Ubuntu host. The same test with a root pmm-agent, or on Rocky, was not taken.
 
-**One control group per run [D]** ([ADR-06](adr/ADR-06-stop-and-containment.md)):
-- PMM Client's unit gains `Delegate=memory pids` and `OOMPolicy=continue`. With the first, pmm-agent may create control groups below its own. With the second, a memory kill inside one of them no longer stops the unit. systemd already defaults to `continue` once `Delegate=` is set; the unit states it so that nobody has to know that.
-- pmm-agent moves itself and its other children into an `agent` group, and starts every run in a group of its own.
-- pmm-agent does this only where the packaged unit says so, through a variable the unit sets beside `Delegate=`. A root pmm-agent can create groups under any unit, and must not take that for delegation.
-- Each run's group has a limit on its number of processes, 4,096 by default.
-- When a run ends, however it ends, everything still in its group is killed. A task that must leave a process running hands it to the service manager.
-- A stop ends with `cgroup.kill` on the run's group, which reaches every process in it, whatever session or environment it has.
-- `memory_max` becomes the group's `memory.max`, and the group sets `memory.oom.group`, so a run that fills its memory is killed alone and as a whole.
-- At start-up pmm-agent kills and removes every run group left by its previous life. This is the sweep the prototype does not have.
+**The first release: process group, mark, sweep and one unit line [D]** ([ADR-06](adr/ADR-06-stop-and-containment.md)):
+- A run has its process group and the mark `PMM_RUN_ID` in its environment, with `PMM_RUN_AGENT_ID` beside it.
+- When a run ends, however it ends, pmm-agent kills what is left of its process group and every process that still carries the run's mark. A task that must leave a process running hands it to the service manager.
+- PMM Client's unit gains one line, `OOMPolicy=continue`, so that a memory kill of one process no longer stops the whole unit. RHEL-compatible 8 ignores the line.
+- Every run has `oom_score_adj` 1000 ([§6.2](#62-what-a-run-is)).
+- At start-up pmm-agent stops the marked processes its previous life left. This is the sweep the prototype does not have.
 
-Measured in the spike on Ubuntu 24.04 (systemd 255, cgroup v2), as the non-root `pmm-agent` user, with `Delegate=memory pids` in a drop-in and the groups made by hand: a kill by the group's own 300 MiB limit stayed inside the group in 2 of 2 takes, with pmm-agent and the exporters untouched. With `OOMPolicy=stop` set beside it, the same kill stopped the whole unit, in one take [V]. A run that fills the host's memory inside a group with no limit was not tried; test T5 covers it. The code in pmm-agent is not written. The spike estimated about 85 lines for creating the groups and setting a limit; the stop, the sweep and the fallback of this design are not in that figure.
+**The sweep touches only this pmm-agent's own runs [D].** Two pmm-agents on one machine do happen: a database host that also runs PMM Server, a containerised PMM Client beside a packaged one, or two tarball installs. A root pmm-agent can read every process's environment, so a sweep by the run mark alone would kill the other agent's runs. The sweep follows the one pmm-agent has for a left-over vmagent (`agent/commands/leftover_vmagent_linux.go` in percona/pmm) [V]:
+- it matches a process only when its mark carries this pmm-agent's id;
+- it stops only processes that started before this pmm-agent did;
+- it holds each process by a pidfd, or checks its start time again before every signal, so that a reused PID is never signaled;
+- the whole sweep has a budget of 15 s, so a stuck process cannot delay start-up without limit.
 
-**Where there is no control group to use** (the Docker image of PMM Client, a host on cgroup v1, a kernel without `cgroup.kill`, a unit without the settings): pmm-agent falls back to the process group and the environment mark, and says so in the host list (`contained: false`). At start-up it kills every process that still carries a run's mark. The limits of that fallback are the two findings above.
+It runs before the first run starts, and on a host where script runs are not enabled too, because the previous life may have had them enabled.
 
-**What containment is not.** A script that runs as pmm-agent's own user can move itself out of its group. The group bounds accidents and ordinary children; it is not a wall against a script that sets out to leave it.
+**No control group per run in the first release [D].** An earlier draft gave every run its own control group. That is left out:
+- It changes every host. pmm-agent has never managed control groups; the packaged unit would delegate its group, and pmm-agent would move itself and the exporters into a child group at start-up, whether or not the host runs scripts.
+- The evidence is thin. The trigger is the 6 of 15 takes above, on a non-root pmm-agent on one host. The groups were tried by hand in 2 takes, and the code is not written.
+- Both paths would be built anyway. PMM Server's own pmm-agent under supervisord, a tarball install, cgroup v1 and RHEL-compatible 8 need the process group and the mark.
+- No caller needs a memory limit per run: PMM Extensions sends none.
+
+What the spike measured for the groups stays on record: on Ubuntu 24.04 (systemd 255, cgroup v2), as the non-root `pmm-agent` user, with `Delegate=memory pids` in a drop-in and the groups made by hand, a kill by the group's own 300 MiB limit stayed inside the group in 2 of 2 takes, with pmm-agent and the exporters untouched. With `OOMPolicy=stop` set beside it, the same kill stopped the whole unit, in one take [V].
+
+**Not measured:** `OOMPolicy=continue` without `Delegate=` was not one of the spike's takes. Test T5 runs on that set-up, with a root pmm-agent too, before [plan 03](plans/03-containment.md) is merged. If a run that fills the host's memory still takes the unit or the database down, the control groups come back with that measurement behind them. Adding them later is additive: a unit line, a host fact and an optional request field.
+
+**How long a whole-unit stop lasts [I].** The unit was down for about 92 s in the 6 takes. That matches systemd's 90 s stop timeout for a process that does not exit, plus the unit's `RestartSec=2s`. With the 5 s shutdown of [§6.3](#63-delivery-of-output-and-results), a whole-unit stop becomes a restart after a few seconds with the open runs recorded as `lost`, which the design already handles. T5 measures it.
+
+**What is accepted.** A child that leaves its session and clears its environment survives a stop. On a packaged host it stays in the unit, and systemd ends it when pmm-agent exits or the unit stops. A script that runs as pmm-agent's own user can also do anything that user can; the process group and the mark bound accidents and ordinary children, and are not a wall against a script that sets out to leave them.
 
 ### 6.6 Records and retention
 
-Three tables, added by one migration ([ADR-05](adr/ADR-05-run-records-and-retention.md)) [D]:
+Two tables, added by one migration ([ADR-05](adr/ADR-05-run-records-and-retention.md)) [D]:
 
 | Table | Holds |
 |---|---|
-| `script_runs` | One row per run: id, agent, node, state, reason, exit code, the request without its secrets (file names, sizes and SHA-256; command; names of the environment variables; user; limits), times of each state, bytes stored and dropped |
+| `script_runs` | One row per run: id, agent, node, state, reason, exit code, the request without its secrets (file names and sizes; command; names of the environment variables; limits), times of each state, the time a stop was asked for (`stop_requested_at`), bytes stored and dropped |
 | `script_run_logs` | `(run_id, chunk_id)`, stream, data, and the bytes dropped just before the chunk. Deleted with the run |
-| `script_stop_requests` | Stops not yet delivered |
 
 The prototype keeps runs in the existing `jobs` and `job_logs` tables and changes how every job type's log is stored [V]. Own tables keep backups untouched.
 
-**Not stored anywhere on PMM Server:** the content of `files`, the values of `env`, and `stdin`. They pass through pmm-managed's memory on the way to the agent. On the agent they are held in memory for the run, and the files are in the run directory, mode 0600. For a file marked sensitive the SHA-256 is not stored either: the hash of a short secret can be guessed.
+**Not stored anywhere on PMM Server:** the content of `files` and the values of `env`. They pass through pmm-managed's memory on the way to the agent. On the agent they are held in memory for the run, and the files are in the run directory, mode 0600. No hash of a file is stored: nothing reads one, and the hash of a short secret can be guessed.
 
-**Retention.** PMM Extensions keeps its own history, without limit, and its own copy of the output for 90 days (`app/tasks/config.py:234-236`, `app/tasks/celery.py:574-582`) [V]. pmm-managed's copy is a relay, so a short life is enough: finished runs and their output are deleted after 7 days, by the leader's cleaner. One run's stored output is capped by `max_output_bytes`. In the spike's first round 2,449 kept runs took 3.4 MB of tables, and a line a second cost 4.2 MB an hour [V].
+**Retention.** PMM Extensions keeps its own history, without limit, and its own copy of the output for 90 days (`app/tasks/config.py:234-236`, `app/tasks/celery.py:574-582`) [V]. pmm-managed's copy is a relay, so a short life is enough: finished runs and their output are deleted after 3 days, by the leader's cleaner. Three days cover a PMM Extensions that is down over a weekend. The cleaner counts from the moment pmm-managed stored the final state (`final_at`), not from the `finished_at` the host reports, so a host whose clock is wrong cannot get its run deleted before the caller has read it. One run's stored output is capped by `max_output_bytes`. In the spike's first round 2,449 kept runs took 3.4 MB of tables, and a line a second cost 4.2 MB an hour [V].
 
 **A total bound [D].** One run may store at most 100 MiB, and 16 MiB by default. All stored output together is held to 1 GiB: beyond that the cleaner deletes the output of the oldest finished runs first. PMM Extensions copies output as it arrives, so it loses nothing. The output of open runs is never deleted, so the total can pass 1 GiB for as long as open runs alone hold more than that; each of them is bounded by its own `max_output_bytes` ([O6](#13-risks-and-open-questions), [§13](#13-risks-and-open-questions)). The bound matters most in PMM HA, where PostgreSQL's volume is 10 GB by default (`documentation/docs/install-pmm/HA-clustered.md:106`) [V].
 
@@ -406,8 +412,8 @@ A beta gRPC service, `scripts.v1beta1.ScriptsService`, served through grpc-gatew
 | RPC | REST | Notes |
 |---|---|---|
 | `StartRun` | `POST /v1/scripts/runs` | Returns the record. A run that cannot start is a record in state `not_started`, not an error |
-| `GetRun` | `GET /v1/scripts/runs/{run_id}` | With `wait`, the call returns when the run is final or the wait (at most 30 s) is over |
-| `ListRuns` | `GET /v1/scripts/runs` | By agent and by final or not; paged. With `final_after` and `wait`, the call returns the runs that reached a final state after that point, at once or when the next one does |
+| `GetRun` | `GET /v1/scripts/runs/{run_id}` | Returns at once |
+| `ListRuns` | `GET /v1/scripts/runs` | By agent, by final or not, and by a list of run ids; paged |
 | `GetRunLogs` | `GET /v1/scripts/runs/{run_id}/logs` | By chunk offset, the shape of `GET /v1/backups/{artifact_id}/logs` (`api/backup/v1/backup.proto:156-165`). A chunk says how many bytes were dropped just before it |
 | `StopRun` | `POST /v1/scripts/runs/{run_id}:stop` | Returns at once. Says whether the stop was sent or is held |
 | `ListRunFiles` | `GET /v1/scripts/runs/{run_id}/files` | Regular files in `out/` |
@@ -416,11 +422,11 @@ A beta gRPC service, `scripts.v1beta1.ScriptsService`, served through grpc-gatew
 
 **The run's id is the caller's [D].** `StartRun` takes a `run_id` that the caller generates. A second call with the same id returns the record of the first and starts nothing, so a caller that lost an answer can ask again safely.
 
-**Hearing of a run's end [D].** Every `ListRuns` answer carries a cursor. A call with `final_after` set to a cursor returns the runs that reached a final state after it, and `from_now` returns only the current cursor. An answer with no runs returns the cursor it was given. A cursor can miss a run whose record is written late; the caller's own periodic check of its open runs covers that.
+**Hearing of a run's end: the caller asks [D].** No call waits, and there is no cursor. The caller asks about the runs it has open, by id, with `GetRun` or with `ListRuns` and its `run_ids` filter. Asking by id is exact on its own, so there is one mechanism and no second one behind it. Nothing else in PMM's public API holds a call open. A cursor and a call that waits are additive to `scripts.v1beta1`, and come when a caller shows that polling is too slow.
 
 **`StopRun` on a run that is already final** returns the record unchanged.
 
-**No second way to run something.** The prototype also has a "short call" that runs a script and returns its output with no record. It is not carried over ([ADR-11](adr/ADR-11-one-execution-path.md)): the normal path takes 0.07 s at the API [V], and the two calls that wait remove the caller's polling delay.
+**No second way to run something.** The prototype also has a "short call" that runs a script and returns its output with no record. It is not carried over ([ADR-11](adr/ADR-11-one-execution-path.md)): the normal path takes 0.07 s at the API [V], and a caller that asks every second hears of a run's end about a second after it ([§8.5](#85-hosts-logs-files-stop)).
 
 **Not in the public API reference.** A beta package is generated into PMM's development OpenAPI document only [V, `api/Makefile`]. That fits an API with one internal caller.
 
@@ -435,8 +441,8 @@ A beta gRPC service, `scripts.v1beta1.ScriptsService`, served through grpc-gatew
 | `node_name`, `node_id`, `pmm_agent_id`, `address` | The inventory. Hosts are named by their PMM node name, which is the name Nomad clients have today (`managed/services/agents/nomad.go:35`, `:163`) [V] |
 | `connected` | The in-memory registry of the replica that answers. It is the lookup a start uses (`managed/services/agents/registry.go:577-585`), so the list and a start agree |
 | `responsive` | Any message received from pmm-agent is proof of life. The server pings every 10 s (`managed/services/agents/handler.go:40`); with nothing received for 30 s the host reads `responsive: false`. A ping that fails because pmm-managed's own loop is busy does not count against the host |
-| `can_run`, `reason` | False with a reason: not connected, not answering, too old (below the version gate), being checked (connected, and its first answer has not arrived), script runs switched off on the host |
-| `user`, `contained`, `capacity`, `queue` | Reported by pmm-agent in its answer to the list of runs, on every connect: the user it runs as, whether runs get their own control group, and its two limits |
+| `can_run`, `reason` | False with a reason: not connected, not answering, too old (below the version gate), being checked (connected, and its first answer has not arrived), script runs not enabled on the host |
+| `user`, `enabled` | Reported by pmm-agent in its answer to the list of runs, on every connect: the user it runs as, and whether script runs are enabled on the host |
 
 The prototype asks every connected agent a question every 2 s, whether or not anyone uses scripts. That loop is not kept.
 
@@ -448,7 +454,7 @@ Why `responsive` matters [V]: in the spike's first round, after a silent network
 
 The prototype answered one question: can pmm-agent do this, and at what cost. It was built to be measured, not to be merged.
 
-**Kept, as built and tested** [V]: the job type on the Jobs path; the process group and the kill on agent death; the fixed environment; secrets on stdin; the output queue that never blocks the script; acknowledged delivery with a chunk number as the key; the stored stop; the outcomes succeeded, failed, stopped, timed out and prepare failed, with their reasons.
+**Kept, as built and tested** [V]: the job type on the Jobs path; the process group and the kill on agent death; the fixed environment; the output queue that never blocks the script; acknowledged delivery with a chunk number as the key; the stored stop; the outcomes succeeded, failed, stopped and prepare failed, with their reasons.
 
 **Changed by this design** [D]:
 
@@ -459,7 +465,9 @@ The prototype answered one question: can pmm-agent do this, and at what cost. It
 | The output queue has no bound | Bounded, with a count of what was dropped ([§6.3](#63-delivery-of-output-and-results)) |
 | Acknowledged even when the store failed | Acknowledged only when stored ([§6.3](#63-delivery-of-output-and-results)) |
 | A run marked lost can turn into succeeded later; a waiting run can be marked lost by mistake | One list per connect; final states stay final ([§6.4](#64-reconnect-and-lost-runs)) |
-| No sweep of leftover processes after a restart | A control group per run, swept at start-up ([§6.5](#65-containment)) |
+| No sweep of leftover processes after a restart | A sweep at start-up, of this pmm-agent's own runs only ([§6.5](#65-containment)) |
+| A secret on `stdin` | Not carried: a secret travels as a file of mode 0600, which is the one way PMM Extensions uses ([§6.2](#62-what-a-run-is)) |
+| An outcome of its own for a run that passed its time limit | `failed`, with the limit as the reason ([§6.2](#62-what-a-run-is)) |
 | Runs in `jobs` and `job_logs`; schema changed at start-up, outside the migration list | Own tables, one migration ([§6.6](#66-records-and-retention)) |
 | Plain HTTP handlers; no validation | A gRPC service with validation ([§6.7](#67-the-api)) |
 | A short call with no record | Not carried ([ADR-11](adr/ADR-11-one-execution-path.md)) |
@@ -479,9 +487,9 @@ The prototype's sizes are a floor, not an estimate: the spike's own note, writte
 PMM Extensions already separates what a task is from what runs it: `BaseExecutor` in `app/tasks/execution/models.py:50`, with a Nomad executor and an in-process one [V]. The work is a third executor and the removal of what assumes Nomad around it.
 
 - A new backend value, `pmm_agent`, with its own settings model. The prototype's executor took the Nomad slot and Nomad's settings; that is not kept.
-- A task row keeps its own backend. A new setting, the default backend, decides how the four seeded kinds are seeded and what a new task gets. `get_executor` (`app/tasks/deps.py:77-105`) and the two request dependencies (`deps.py:107-133`, `:136-162`) stop assuming `NOMAD`.
-- A run is followed to its end by the executor that dispatched it. The default applies to new runs.
-- The executor reaches pmm-managed with PMM Extensions' existing connection to PMM (`settings.PMM`, `app/core/pmm.py`). [Plan 04](plans/04-extensions-executor.md) adds a setting for the certificate authority, so that this connection can verify PMM Server's certificate where the certificate names the address PMM Extensions dials. Which certificate the bundle uses is open question [O5](#13-risks-and-open-questions).
+- A task row keeps its own backend. The four seeded kinds are seeded with `pmm_agent`, and a new task gets it. There is no setting for a default backend: with Nomad gone it would accept one value. `get_executor` (`app/tasks/deps.py:77-105`) and the two request dependencies (`deps.py:107-133`, `:136-162`) stop assuming `NOMAD`.
+- A Nomad run that is in flight at the upgrade cannot finish under Nomad. PMM Extensions closes it as lost, and the upgrade notes say to let tasks finish first.
+- The executor reaches pmm-managed with PMM Extensions' existing connection to PMM (`settings.PMM`, `app/core/pmm.py`), unchanged. PMM Extensions and PMM Server share a host in this release ([§9.1](#91-who-can-start-a-run)), so no setting for a certificate authority is added. It comes with support for a separate host, when both directions of that connection are encrypted together.
 
 ### 8.2 The four task kinds
 
@@ -503,25 +511,25 @@ With `run_script` [D]:
 - **Artifacts** are fetched by PMM Extensions itself, from the address it gives Nomad today, and sent inline. The tasks service accepts only PMM Extensions' own artifact addresses for this. The host no longer fetches anything. A task whose files exceed the limit is refused before anything is sent.
 - **Steps in the history.** The wrapper marks where a step begins, and the executor stores the output under the step names the UI uses today (`prepare-env`, `run-script`).
 
-**Tasks stored as Nomad jobs.** `POST /` on the tasks API stores any Nomad job [V, `app/tasks/routes.py:174`]. Customer-defined tasks are not a supported use of PMM Extensions, so no such row is expected on an install, and none is migrated. A row that holds one keeps its Nomad backend. In 3.14.0 it runs only on an install that has fallen back to Nomad, and is refused with a message on any other. Nothing can run it once Nomad is gone.
+**Tasks stored as Nomad jobs.** `POST /` on the tasks API stores any Nomad job [V, `app/tasks/routes.py:174`]. Customer-defined tasks are not a supported use of PMM Extensions, so no such row is expected on an install, and none is migrated. A row that holds one keeps its Nomad backend and is always refused, with a message. Nothing can run it once Nomad is gone.
 
 ### 8.3 What the payloads assume
 
 Twelve payload files and the module they share read Nomad's environment variables directly: `NOMAD_META_CONFIG`, `NOMAD_META_TARGET`, `NOMAD_TASK_DIR` [V: eleven payloads in `app/extensions/apps/backup_mongo/`, their shared `pbm_creds_common.py`, and `app/extensions/apps/om_inventory/payload/probe.py:106`]. Parts of the MongoDB backup payloads are generated from the shared module; seven of them also read the variables in hand-written code.
 
-- They move to names that do not mention an executor. While both executors exist, a payload reads the neutral name first and the Nomad name second, so one payload runs under either.
-- `NOMAD_META_CONFIG` carries a task's configuration in the environment. Under the new executor it travels on `stdin` or as a file of mode 0600, and never in the environment.
+- They move to names that do not mention an executor, in one step. No payload reads two sets of names.
+- `NOMAD_META_CONFIG` carries a task's configuration in the environment. Under the new executor it travels as a file of mode 0600, and never in the environment.
 
 ### 8.4 Root
 
-Today a task asks for root by putting `sudo` in front of its interpreter (`app/extensions/apps/framework/script_helpers.py:116-119`), and it works because packaged pmm-agent, and so the Nomad client, runs as root [V]. With `run_script` the task runs as pmm-agent's user unless it names another. A task that needs root says nothing on a root pmm-agent; a task that should not have root names a user in `run_as` ([ADR-07](adr/ADR-07-run-as-user.md)). `sudo` in front of an interpreter keeps working where the host has it.
+Today a task asks for root by putting `sudo` in front of its interpreter (`app/extensions/apps/framework/script_helpers.py:116-119`), and it works because packaged pmm-agent, and so the Nomad client, runs as root [V]. With `run_script` the task runs as pmm-agent's user. `sudo` in front of an interpreter keeps working where the host has it.
 
-In the first release PMM Extensions sends no `run_as`: every task runs as it does today. [Plan 04](plans/04-extensions-executor.md) adds a per-task setting for it. A task that does not ask for root is not moved to another user on its own, because such a task may depend on root today without saying so.
+The first release has no `run_as`: every task runs as it does today, and no task would set the field when the release ships. A task that does not ask for root is not moved to another user on its own, because such a task may depend on root today without saying so. Running a task as another user is an additive field, and comes with the first task that needs less than root ([ADR-07](adr/ADR-07-run-as-user.md)).
 
 ### 8.5 Hosts, logs, files, stop
 
 - **Hosts.** `get_hosts` and `get_host_states` read `ListHosts`. Stored targets are node names, and they stay valid: Nomad clients in PMM are named by their PMM node name [V].
-- **Status.** The 30 s sweep stays. The 1 s probe for runs that just ended is replaced by one open `ListRuns` call with `final_after` and `wait`: PMM Extensions hears of every run's end when it happens.
+- **Status.** The 30 s sweep stays, and asks about its open runs by id. The 1 s probe for runs that are finishing stays too, keyed on the run's id where today's is keyed on Nomad's job id. The spike measured a median of 1,004 ms for one call through PMM Extensions with that probe; Nomad takes 2.1 to 2.9 s today [V]. PMM Extensions reads `pending` and `running` as RUNNING, and a run that passed its time limit as FAILED with the limit as the reason.
 - **Time limit.** Tasks have no limit today. PMM Extensions sends one with every run: 7 days, from one setting. A limit per task is not part of the first release.
 - **Output limit.** PMM Extensions sends its own limit for stored output with every run, 100 MiB today, so that a task keeps as much output as it does now.
 - **A start with no answer.** The executor has stored the run's id, so it sends the same start again. If no answer comes, the history stays running and the periodic check settles it: the run is followed if pmm-managed has it, and recorded as never started if it does not.
@@ -551,15 +559,19 @@ A run executes a program on a database host, as root where pmm-agent is root. Th
 3. Where pmm-managed has no internal token (PMM Extensions is not enabled, its secret cannot be read, or its address is configured without a token), the API answers an authenticated caller as an unknown path does.
 4. Which person may run which task stays where it is today: in PMM Extensions.
 
-**What the second token rests on.** The internal token travels on every call pmm-managed makes to PMM Extensions. That connection has to be private or encrypted. Both sides derive the second token when they start, so a change of the secret needs a restart of both.
+**What the second token rests on.** The internal token travels on every call pmm-managed makes to PMM Extensions. That connection has to be private or encrypted. This is why PMM Extensions and PMM Server share a host in this release: traffic between the two containers is not encrypted, and PMM's deployment page lists a separate host under its limitations (`documentation/docs/apps/deploy-pmm-extensions.md:13` in percona/pmm) [V]. Both sides derive the second token when they start, so a change of the secret needs a restart of both.
 
 **What this design does not change.** PMM's agent authentication, and PMM Extensions' own access control. Script runs use both, as backups and tasks do.
 
 **Default state** [D]: off. Script runs work when PMM Extensions is enabled (`PMM_ENABLE_EXTENSIONS`) and on no other install. There is no separate server switch to forget, and no public address to configure.
 
-**On the host** [D]: `pmm-agent.yaml` gains `scripts.disabled` (flag `--scripts-disabled`). When set, pmm-agent refuses every run and reports it in the host list. The server cannot change it. The precedent is the allow-list of [PMM-15567 ADR-08](../PMM-15567-otel/adr/ADR-08-file-read-trust.md).
+**On the host** [D]: off. `pmm-agent.yaml` gains `scripts.enabled` (flag `--scripts-enabled`, variable `PMM_AGENT_SCRIPTS_ENABLED`), false by default. Until its owner sets it, pmm-agent refuses every run and the host list says "script runs are not enabled on this host". The server cannot change it. The precedent is the allow-list of [PMM-15567 ADR-08](../PMM-15567-otel/adr/ADR-08-file-read-trust.md).
+- Why opt-in: database hosts usually belong to another team than PMM Server, and "the monitoring agent executes scripts sent by the server, as root" has to be that team's explicit decision. PMM Extensions is in Tech Preview and few installs use it, so there is nearly nothing to migrate. Going from opt-in to opt-out later breaks nobody; the other direction would.
+- PMM Server's own pmm-agent gets its command line from pmm-managed (`managed/services/supervisord/pmm_config.go:182`) [V]. pmm-managed sets the flag there when it has an internal token, which is the condition that turns the API on: where the API is on, script runs are on for the server's own node.
+- `pmm-admin config` does not pass the flag through in the first release. The YAML key, the flag of pmm-agent and the environment variable are the three ways to set it.
+- Upgrade: an install that runs tasks through Nomad today enables the switch on each host once its client is upgraded, and tasks run there from then on. The release notes say so, and the host list shows which hosts are left.
 
-**Secrets** [V, prototype]: in the first round a secret given on `stdin` was not found in the process list, the environment, the host's disk, either side's logs, the record, the output, or PMM's database. The second round checked the record, its data, its logs and the process's environment again. Log redaction on both sides covers fields that carry the `sensitive` option and are of a string kind (`utils/logger/protobuf.go:120-166`) [V], so `stdin`, the values of `env` and the content of `files` are both.
+**Secrets** [V, prototype]: in the first round a secret given on `stdin` was not found in the process list, the environment, the host's disk, either side's logs, the record, the output, or PMM's database. The second round checked the record, its data, its logs and the process's environment again. This design sends a secret as a file of mode 0600 in the run directory [D]: it is on the host's disk for the life of the run and is removed with the directory, and T13 checks that path. Log redaction on both sides covers fields that carry the `sensitive` option and are of a string kind (`utils/logger/protobuf.go:120-166`) [V], so the values of `env` and the content of `files` are both.
 
 ### 9.2 High availability
 
@@ -568,13 +580,12 @@ In PMM HA all traffic, from the API and from agents, goes to the leader (`docume
 - Records, logs and held stops are in PostgreSQL, which the replicas share.
 - A run lives on its host and does not depend on a replica.
 - After a change of leader, the agents that reach the new leader reconnect to it and re-send what was not acknowledged, and the check of [§6.4](#64-reconnect-and-lost-runs) runs there.
-- A call that waits re-reads the database every second, so it returns whichever replica stored the result.
 - In PMM HA the internal token is set with `PMM_EXTENSIONS_TOKEN`, to the same value on every replica ([§9.1](#91-who-can-start-a-run)). PMM Extensions is not part of the HA set-up today; that work is [PMM-15287](https://perconadev.atlassian.net/browse/PMM-15287).
 - Retention runs on the leader only (`haService.AddLeaderService`, as the existing `cleaner` does, `managed/cmd/pmm-managed/main.go:1366`).
 
 Two limits are PMM's own, and this design does not remove them [V]: a call that needs an agent works only on the replica that holds its stream (`managed/services/agents/registry.go:577-585`), and a demoted leader does not drop its agents (`main.go:1024-1029`, commented out). A stop that cannot reach its agent for either reason is held.
 
-A change of leader with runs in flight was not tested in the spike. It is a release gate in [plan 06](plans/06-verification.md).
+A change of leader with runs in flight was not tested in the spike. Test T8 runs it once on the three-replica chart, and its result is recorded on the ticket ([plan 06](plans/06-verification.md)). It is not a release gate: PMM Extensions cannot be deployed on PMM HA today (`documentation/docs/apps/deploy-pmm-extensions.md:15` in percona/pmm) [V], so no supported set-up reaches that path, and half of the test measures a limit of PMM HA that this design does not own. It becomes a gate in [PMM-15287](https://perconadev.atlassian.net/browse/PMM-15287), when PMM Extensions joins the HA set-up.
 
 ### 9.3 Versions
 
@@ -613,35 +624,41 @@ Every Nomad capability that PMM Extensions calls [V, `app/tasks/execution/execut
 
 Inside PMM itself, Nomad is named in 146 files [V]. The groups: the server lifecycle and its certificates; the supervisord program; the setting and its environment variables; the nginx location and its auth rule; the `nomad-agent` inventory type across the API, pmm-admin and the UI; two VictoriaMetrics scrape configs; pmm-agent's supervisor and config; the build of the binary into every client package; the documentation. [Plan 07](plans/07-remove-nomad.md) lists every item.
 
-### 10.2 Two releases
+### 10.2 One release
 
 ([ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md)) [D]
 
-**3.14.0: script runs ship, Nomad is deprecated.**
-- The PMM bundle sets PMM Extensions' default backend to the new executor.
-- Nomad still ships and still starts where `PMM_ENABLE_NOMAD` is set, so an install can fall back. Falling back takes two settings: PMM Extensions' default backend, and Nomad enabled on PMM Server. Both exist for this release only.
-- pmm-managed logs at start-up that Nomad is deprecated, where `PMM_ENABLE_NOMAD` is set.
-- The release notes announce the removal, and `documentation/docs/reference/nomad.md` is rewritten. That page says today that "Nomad will remain within PMM to provide infrastructure for upcoming enhancements" (line 121) [V].
-
-**The release after: Nomad is removed.**
+**3.14.0: script runs ship, and Nomad is removed.** There is no release that carries both executors.
 - From PMM Server: the service, the supervisord program, the setting, the nginx location, the scrape configs.
-- From PMM Client: the binary, pmm-agent's Nomad code, its two config paths.
+- From PMM Client: the binary and pmm-agent's Nomad code. Its two config paths stay accepted, hidden and ignored.
 - From PMM Extensions: the Nomad executor and its client library. PMM Extensions is supported only as part of PMM, not on its own with another Nomad, so nothing else needs them.
 - From disk: `/srv/nomad` on the server volume, which holds Nomad's state and certificate material, and `<base>/data/nomad` on each host. Nothing removes them today [V].
 - In PMM Extensions `nomad` stays as a retired backend value, so that stored tasks still load. Running one is refused with a message.
+- The release notes announce the removal, and `documentation/docs/reference/nomad.md` is rewritten once. That page says today that "Nomad will remain within PMM to provide infrastructure for upcoming enhancements" (line 121) [V].
+- The upgrade steps in the release notes: PMM Server with PMM Extensions, then the clients, then enable script runs on each host that should run tasks. Let tasks finish before the upgrade.
+
+**3.15.0: the left-overs go.** pmm-agent's two hidden flags are deleted, and so are the two clean-ups that pmm-managed runs at every start in 3.14.0: of the `nomad-agent` rows and of `/srv/nomad`.
+
+**Why one release.** A release with a fallback is the hardest one to test: two executors side by side, a default-backend setting, payloads that read two sets of names, and a rule for which executor finishes which run. PMM Extensions is in Tech Preview and Nomad is off by default, so this is the cheapest moment to switch in one step. And the fallback would lead back to what [§3.3](#33-what-today-gets-wrong) measured.
+
+**What is given up, on record:**
+- A setting that routes around a defect in the new executor. The gate tests are the protection, and a defect found after the release is answered by a patch release.
+- A Nomad run that is in flight at the upgrade cannot finish under Nomad. PMM Extensions closes it as lost.
+- Anyone who scripts against `/nomad/` loses it without a release of notice.
 
 ### 10.3 Old and new together
 
 | Case | What happens |
 |---|---|
-| New server, old client (3.2 to 3.13) | The client cannot run scripts through pmm-agent. In 3.14.0 the install can use Nomad as a whole. After the removal, tasks need a client at or above the gate, and the host list says so |
+| New server, old client (3.2 to 3.13) | The client cannot run scripts, and there is no Nomad to use. Tasks need a client at or above the gate with script runs enabled, and the host list gives the reason for the rest |
 | The server stops sending the Nomad client's config | An old pmm-agent stops its Nomad client. This is today's "Nomad disabled" path (`managed/services/agents/state.go:225`, `agent/agents/supervisor/supervisor.go:574-611`) [V] |
 | New client, old server | PMM's upgrade order is server first [I]. If it happens: the old server asks for a Nomad client that the new pmm-agent no longer has. pmm-agent keeps a stub for the type that reports it as done and logs why, so nothing retries and nothing else is disturbed [D] |
-| `nomad-agent` rows in the inventory | Deleted at every start of pmm-managed in the removal release, and the conversion skips the type instead of panicking. One migration is not enough: in a rolling HA upgrade a replica still on the old version creates the row again (`managed/services/agents/registry.go:387`). They cannot simply be orphaned: an agent row of an unknown type makes the conversion panic (`managed/services/converters.go:628-629`) [V] |
+| `nomad-agent` rows in the inventory | Deleted at every start of pmm-managed in 3.14.0, and hidden where agents are listed and converted for the API. The lookup of one agent by id still finds them, so a forced removal of a node deletes the row like any other. One migration is not enough: in a rolling HA upgrade a replica still on the old version creates the row again when its pmm-agent connects (`managed/services/agents/registry.go`, `addNomadAgentToPMMAgent`). They cannot simply be orphaned: an agent row of an unknown type makes the conversion panic (`managed/services/converters.go:628-629`) [V] |
 | The `AGENT_TYPE_NOMAD_AGENT` value and the `NomadAgent` message | Stay in the API, marked deprecated, and are never returned. PMM's `v1` API takes additions only [V], and no agent type has been retired before |
-| `PMM_ENABLE_NOMAD` in someone's compose file | Read and ignored after the removal, with a warning at start-up |
-| `pmm-agent --paths-nomad` and `--paths-nomad-data-dir` | The server's own pmm-agent is set up and started with the second (`build/docker/server/entrypoint.sh:312`, `managed/services/supervisord/pmm_config.go:182`) [V]. Both flags stay accepted, hidden and ignored, in the removal release, and are deleted one release later |
+| `PMM_ENABLE_NOMAD` in someone's compose file | Read and ignored, with a warning at start-up |
+| `pmm-agent --paths-nomad` and `--paths-nomad-data-dir` | The server's own pmm-agent is set up and started with the second (`build/docker/server/entrypoint.sh:312`, `managed/services/supervisord/pmm_config.go:182`) [V]. Both flags stay accepted, hidden and ignored, in 3.14.0, and are deleted in 3.15.0 |
 | Leftovers on disk | pmm-managed deletes `/srv/nomad` at start-up, after the `nomad-agent` rows are deleted. The rpm and deb scripts delete `<base>/data/nomad` on hosts, and the tarball installer deletes the binary and that directory |
+| A Nomad run in flight at the upgrade | PMM Extensions closes it as lost. The upgrade notes say to let tasks finish first |
 | History of runs made under Nomad | Stored records and output stay readable in PMM Extensions. Live logs and files of such runs answer "gone", as they do today once Nomad has collected them |
 | `pmm-admin inventory change agent nomad-agent` | Removed with the type's handling. The `inventory` group is hidden today |
 
@@ -655,30 +672,32 @@ Each plan is test-first for its own code. [Plan 06](plans/06-verification.md) re
 |---|---|---|
 | T1 | A 20-minute cut, one script ending inside it and one after | Each ran once; every line stored; the record states the true outcome |
 | T2 | A cut longer than an hour, with a script still running at the hour | The same |
-| T3 | `systemctl restart pmm-agent` with 40 runs queued and 16 running | Every record is final and says lost; nothing ran twice; no process is left |
-| T4 | `kill -9` of pmm-agent with a run whose child left its session and cleared its environment | No process of the run is alive 10 s after pmm-agent is back |
-| T5 | A run that fills its memory, with `memory_max` set and without, on a contained host | Only that run is killed: not the database, not pmm-agent. The unit, the exporters and the other runs go on. 16 takes on each test host, 8 with a limit and 8 without |
+| T3 | A restart of pmm-agent with 40 runs waiting and 16 running, on a packaged host and on PMM Server's own pmm-agent | Every record is final and says lost; nothing ran twice. On PMM Server's own pmm-agent, which supervisord signals alone, no process of a run is left. On a packaged host systemd's clean-up of the unit removes them whatever pmm-agent does, and the result says so |
+| T4 | `kill -9` of PMM Server's own pmm-agent with a run whose child left its session, and with a marked process of another pmm-agent on the same machine | No process that carries the run's mark is alive 10 s after pmm-agent is back. The other agent's process is left alone |
+| T5 | A run that fills the host's memory, on a packaged host with `OOMPolicy=continue`, with pmm-agent as root and as its package user | Only that run is killed: not the database, not pmm-agent. The unit, the exporters and the other runs go on. 16 takes on each test host, 8 with each user. If the bar is not met, the control groups per run return ([§6.5](#65-containment)) |
 | T6 | A stop while the host is cut off, across a restart of pmm-managed | The run ends stopped after the reconnect |
 | T7 | A restore of PMM Server from a snapshot taken before a run started | The script is stopped after the reconnect; new work starts |
-| T8 | A change of leader in PMM HA with runs in flight | No run is lost or repeated; output is complete; a new run starts within 60 s of the change |
-| T9 | An upgrade of PMM Server with a run in flight | The same |
+| T8 | A change of leader in PMM HA with runs in flight. Run once and recorded; not a gate ([§9.2](#92-high-availability)) | No run is lost or repeated; output is complete; a new run starts within 60 s of the change |
+| T9 | An upgrade of PMM Server with a run in flight | No run is lost or repeated; output is complete; a new run starts within 60 s of pmm-managed answering the API again |
 | T10 | An agent below the version gate | The host list says too old; a run for it is `not_started` |
-| T11 | `scripts.disabled` on a host | The same, with its reason |
+| T11 | A host where script runs are not enabled, which is the default | The host list says so, and a run for it is `not_started` with that reason. After `scripts.enabled` is set and pmm-agent is restarted, a run works |
 | T12 | A call with an Admin token and without the second token | 403 |
-| T13 | A secret on `stdin` and as a file | Not found in the record, the logs of either side, the process list, or PostgreSQL |
+| T13 | A secret as a file | Not found in the record, the logs of either side, the process list, or PostgreSQL. The file is gone from the host's disk when the run has ended |
 | T14 | A script that prints 1 GiB during a cut | pmm-agent's memory grows by no more than the run's 4 MiB bound and 8 MiB beside it; the record says how much was dropped, and holds the start and the end of the output |
-| T15 | 500 runs on one host; 1,700 over 15 hosts | 500 runs: no more than the prototype's 0.010 MiB a run on the host. 1,700 runs: no more than its 0.023 MiB a run on each host, and pmm-managed grows by no more than the prototype's 15.2 MiB over them. Its level 30 minutes after the last run is recorded; the prototype was not read idle |
+| T15 | 500 runs on one host; 1,700 over 15 hosts | 500 runs: no more than 0.02 MiB a run on the host. 1,700 runs: no more than 0.05 MiB a run on each host, and pmm-managed grows by no more than 30 MiB over them. The prototype read 0.010 MiB, 0.023 MiB and 15.2 MiB, each once, so each bar is about twice its reading. pmm-managed's level 30 minutes after the last run is recorded; the prototype was not read idle |
 | T16 | Each of the four task kinds through PMM Extensions | Succeeds, with the history, the steps and the files as under Nomad. The two Python kinds need Python's `venv` module on the host; on a host without it the run reads as not launchable, with the reason |
-| T17 | One call through PMM Extensions, 20 in a row | At most 0.5 s median. The prototype measured 1.0 s, and 0.3 s with a check on each run, which is another mechanism than the calls that wait |
-| T18 | The Docker image of PMM Client | Runs work; the host list says `contained: false` |
-| T19 | A stop of a run whose child left its session and cleared its environment, on a contained host | No process of the run is alive 10 s after the stop |
+| T17 | One call through PMM Extensions, 20 in a row | At most 1.5 s median. The prototype measured 1.0 s with a check every second; Nomad takes 2.1 to 2.9 s today |
+| T18 | Not in the first release: the Docker image of PMM Client is not a target for tasks ([§14](#14-not-in-scope)) | |
+| T19 | Not in the first release: it needs a control group per run ([§6.5](#65-containment)) | |
 | T20 | A stop of a run that has written 40 lines | PMM Extensions' history shows the 40 lines |
-| T21 | A run with `run_as`, on a root pmm-agent and on one that is not root | The first has that user's uid, gid and groups; the second is `not_started`, with the reason |
+| T21 | Not in the first release: there is no `run_as` ([§8.4](#84-root)) | |
 | T22 | A host whose network is cut silently | The host list says not answering within 30 s |
-| T23 | Retention | A finished run and its output are gone 7 days after its end, and not before |
-| T24 | An upgrade of the rpm and of the deb with exporters running | The unit has the three lines; the exporters keep running; monitoring has no gap longer than the restart |
-| T25 | The fallback to Nomad, and an upgrade from the release before with a Nomad run in flight | With the two settings tasks run through Nomad; the run in flight reaches a final state under the Nomad executor |
-| T26 | A stored task that is a Nomad job | It runs on an install that has fallen back to Nomad, and is refused with the documented error on any other |
+| T23 | Retention | A finished run and its output are gone 3 days after pmm-managed stored its final state, and not before. A run from a host whose clock is a week behind is kept as long |
+| T24 | An upgrade of the rpm and of the deb with exporters running | The unit has the new line; the exporters keep running; no metric has a gap longer than 30 s |
+| T25 | An upgrade from 3.13.0 with a Nomad run in flight | PMM Extensions closes the run as lost. A new task runs through pmm-agent once the client is upgraded and script runs are enabled on the host |
+| T26 | A stored task that is a Nomad job | Refused with the documented error |
+
+**The release gate** is every row above except T8, which is run once and recorded, and T18, T19 and T21, which belong to parts that left the first release. Their numbers are kept so that references to the other tests stay valid.
 
 ---
 
@@ -690,30 +709,30 @@ Each plan is test-first for its own code. [Plan 06](plans/06-verification.md) re
 | D2 | A `run_script` job type on the Jobs path, with its own rules | [ADR-02](adr/ADR-02-job-type-on-the-jobs-channel.md) |
 | D3 | At most once. Final states stay final. Nothing is retried | [ADR-03](adr/ADR-03-at-most-once.md) |
 | D4 | Acknowledged delivery, a bounded queue, the script never blocks | [ADR-04](adr/ADR-04-acknowledged-delivery.md) |
-| D5 | Own tables; 7 days of retention on PMM Server | [ADR-05](adr/ADR-05-run-records-and-retention.md) |
-| D6 | One control group per run; three lines in PMM Client's unit | [ADR-06](adr/ADR-06-stop-and-containment.md) |
-| D7 | A run uses pmm-agent's user unless it names another | [ADR-07](adr/ADR-07-run-as-user.md) |
+| D5 | Own tables; 3 days of retention on PMM Server | [ADR-05](adr/ADR-05-run-records-and-retention.md) |
+| D6 | Process group, mark and a sweep of the agent's own runs; one line in PMM Client's unit; no control group per run in the first release | [ADR-06](adr/ADR-06-stop-and-containment.md) |
+| D7 | A run uses pmm-agent's user; another user is a later addition | [ADR-07](adr/ADR-07-run-as-user.md) |
 | D8 | Script content travels inline; the host fetches nothing | [ADR-08](adr/ADR-08-script-content-inline.md) |
-| D9 | Only PMM Extensions can call the API; off unless PMM Extensions is enabled; a switch on the host | [ADR-09](adr/ADR-09-who-may-start-a-run.md) |
+| D9 | Only PMM Extensions can call the API; off unless PMM Extensions is enabled; off on a host until its owner enables it | [ADR-09](adr/ADR-09-who-may-start-a-run.md) |
 | D10 | A beta gRPC service behind grpc-gateway | [ADR-10](adr/ADR-10-api-shape.md) |
-| D11 | One execution path; no unrecorded short call | [ADR-11](adr/ADR-11-one-execution-path.md) |
+| D11 | One execution path; no unrecorded short call; the caller polls | [ADR-11](adr/ADR-11-one-execution-path.md) |
 | D12 | The host list comes from the registry and the existing ping | [ADR-12](adr/ADR-12-host-list.md) |
 | D13 | No run state in a replica's memory | [ADR-13](adr/ADR-13-high-availability.md) |
-| D14 | Deprecate in 3.14.0, remove in the release after | [ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md) |
+| D14 | Remove Nomad in the release that ships script runs | [ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md) |
 
 ---
 
 ## 13. Risks and open questions
 
-**Open questions.** Each needs an answer in the review of this folder.
+**Open questions, with the answer each got in the review of this folder.**
 
-| # | Question | Default if nobody objects |
+| # | Question | Answer |
 |---|---|---|
-| O1 | Are three lines (`Delegate=memory pids`, `OOMPolicy=continue`, and a variable that tells pmm-agent its group is delegated) acceptable in PMM Client's packaged unit? | Yes. Without them a memory kill inside the unit can stop pmm-agent |
-| O2 | Should a root pmm-agent run scripts as the `pmm-agent` user by default, as [PMM-15567 ADR-08](../PMM-15567-otel/adr/ADR-08-file-read-trust.md) does for the collector? | No: backups and restores need root today. A task can ask for less ([ADR-07](adr/ADR-07-run-as-user.md)) |
-| O3 | The limits of [§6.2](#62-what-a-run-is) and [§6.3](#63-delivery-of-output-and-results) are first values. Which need to be settings from the start? | The two per-host counts |
-| O4 | PMM's two precedents, VMware deployments and upgrades from the UI, gave two releases of notice before a removal. Does Nomad get one or two? | One. Nomad is off by default, the people affected get the replacement in the same release as the notice, and the license is the reason to move |
-| O5 | Script content and the second token travel on PMM Extensions' connection to PMM. [Plan 04](plans/04-extensions-executor.md) adds a CA setting for it. Which certificate does the bundle's default set-up use? | The CA setting ships in 3.14.0; the bundle's certificate is decided in this review |
+| O1 | Are three lines (`Delegate=memory pids`, `OOMPolicy=continue`, and a variable that tells pmm-agent its group is delegated) acceptable in PMM Client's packaged unit? | One line, `OOMPolicy=continue`. No control group per run in the first release; the groups return if T5 is not met ([§6.5](#65-containment)) |
+| O2 | Should a root pmm-agent run scripts as the `pmm-agent` user by default, as [PMM-15567 ADR-08](../PMM-15567-otel/adr/ADR-08-file-read-trust.md) does for the collector? | No: backups and restores need root today. A task cannot ask for less yet: `run_as` comes with the first task that needs it ([ADR-07](adr/ADR-07-run-as-user.md)) |
+| O3 | The limits of [§6.2](#62-what-a-run-is) and [§6.3](#63-delivery-of-output-and-results) are first values. Which need to be settings from the start? | None. The two per-host counts are constants, 16 and 64 |
+| O4 | PMM's two precedents, VMware deployments and upgrades from the UI, gave two releases of notice before a removal. Does Nomad get one or two? | Neither. Nomad is removed in the release that ships script runs ([§10.2](#102-one-release)) |
+| O5 | Script content and the second token travel on PMM Extensions' connection to PMM. Which certificate does the bundle's default set-up use to verify it? | None in the first release, and no CA setting. The two share a host ([§9.1](#91-who-can-start-a-run)); the setting comes with support for a separate host |
 | O6 | The 1 GiB bound on stored output is kept by deleting finished runs' output. The output of open runs is never deleted, and PMM Extensions asks for 100 MiB a run ([§6.6](#66-records-and-retention), [§8.5](#85-hosts-logs-files-stop)). Should open runs have a budget of their own, applied when output is stored? | Not in the first release. Each open run is bounded by its own cap, and the total returns under 1 GiB when the runs end |
 
 **Risks.**
@@ -721,9 +740,11 @@ Each plan is test-first for its own code. [Plan 06](plans/06-verification.md) re
 | Risk | Mitigation |
 |---|---|
 | The design is larger than the prototype, and the parts marked [D] are untested | [Plans 01](plans/01-agent-run-script.md) to [03](plans/03-containment.md) build them test-first; [plan 06](plans/06-verification.md) repeats every spike bar before release |
-| Script runs make pmm-agent, which is the monitoring agent, the thing that runs customers' scripts. A bad run could take monitoring down | The control group per run, a high `oom_score_adj` on every run, separate slots ([§6.2](#62-what-a-run-is), [§6.5](#65-containment)); T5 and T14 |
-| An install that upgrades the server and not the clients loses tasks on those hosts once Nomad is gone | The fallback setting in 3.14.0; the host list's reason; the deprecation notice one release ahead |
-| The Docker image of PMM Client has no control group to use | Stated in the host list; the fallback's limits are documented |
+| Script runs make pmm-agent, which is the monitoring agent, the thing that runs customers' scripts. A bad run could take monitoring down | A high `oom_score_adj` on every run, `OOMPolicy=continue` in the unit, separate slots ([§6.2](#62-what-a-run-is), [§6.5](#65-containment)); T5 and T14. If T5 is not met, the control groups per run return |
+| An install that upgrades the server and not the clients loses tasks on those hosts | The host list's reason; the upgrade order in the release notes. Accepted with the single release ([§10.2](#102-one-release)) |
+| After the upgrade no task runs on a host until script runs are enabled there | The release notes; the host list shows which hosts are left; a task sent to such a host fails with that reason |
+| There is no Nomad to fall back to if the new executor has a defect | The gate tests; a patch release, which a Tech Preview feature can afford |
+| A child that leaves its session and clears its environment survives a stop | Accepted for the first release ([§6.5](#65-containment)); on a packaged host systemd ends it with the unit |
 | PMM HA: a demoted leader keeps its agents | Not this design's to fix; stops are held; T8 measures it |
 | The work touches the agent protocol, which every agent version shares | Additions only; the version gate; T10 |
 
@@ -740,5 +761,10 @@ Each plan is test-first for its own code. [Plan 06](plans/06-verification.md) re
 - Running scripts on PMM Server itself other than through its own pmm-agent.
 - Scheduling in pmm-managed. PMM Extensions schedules, as today.
 - Changes to PMM's role model and to PMM's agent authentication.
-- A sandbox for scripts beyond the control group: namespaces, seccomp, a read-only file system.
+- A sandbox for scripts beyond the process group: namespaces, seccomp, a read-only file system.
+- The Docker image of PMM Client as a host for tasks. Tasks do not run there today ([§13](#13-risks-and-open-questions)); the image has no `python3` and no `sudo`, and runs as a non-root user (`build/docker/client/Dockerfile.el9` in percona/pmm) [V]. Script runs are not enabled there by default, and enabling them is not supported. It is its own piece of work: it needs a decision about what the image carries and which user a task gets.
+- Parts that are additive and wait for a measurement or a caller: a control group per run and `memory_max` ([§6.5](#65-containment)), `run_as` ([§8.4](#84-root)), a cursor and calls that wait ([§6.7](#67-the-api)), flags for the per-host limits and `stdin` ([§6.2](#62-what-a-run-is)).
+- A separate host for PMM Extensions, and with it a CA setting for its connection to PMM ([§9.1](#91-who-can-start-a-run)).
+- `pmm-admin config` passing the host switch through to `pmm-agent setup`.
+- Telemetry on script runs. One entry with the number of rows in `script_runs` can follow in a later release; the table needs no change for it.
 - Windows or macOS hosts.
