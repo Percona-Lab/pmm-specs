@@ -45,7 +45,7 @@ The numbers are in [the roadmap's limits](../plans/00-roadmap.md#limits).
 
 ## Consequences
 
-- Complete output across the cuts the spike tested, with pmm-agent's memory bounded whatever scripts print: 32 MiB of queued output and the kept ends, 49 MiB above its base at the default limits.
+- Complete output across the cuts the spike tested, with pmm-agent's memory bounded whatever scripts print: 32 MiB of queued output and the kept ends, 37 MiB above its base at the first release's limits.
 - Output can be lost when a script prints more than 4 MiB while its host is cut off. The record says how much. Before this, the choice was between losing it silently and growing without limit.
 - A slow PostgreSQL slows delivery but loses nothing: pmm-agent re-sends what was not answered.
 - Output is text. Bytes that are not valid UTF-8, and NUL bytes, are replaced.

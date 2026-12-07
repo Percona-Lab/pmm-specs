@@ -34,12 +34,12 @@ The header gives the status, the date, the Jira tickets involved, and the plans 
 | [03](ADR-03-at-most-once.md) | A run happens at most once, and a final state is final | Proposed | [Plans 01](../plans/01-agent-run-script.md), [02](../plans/02-managed-runs-api.md) |
 | [04](ADR-04-acknowledged-delivery.md) | Acknowledged delivery with a bounded queue | Proposed | [Plans 01](../plans/01-agent-run-script.md), [02](../plans/02-managed-runs-api.md) |
 | [05](ADR-05-run-records-and-retention.md) | Run records in their own tables, with retention | Proposed | [Plan 02](../plans/02-managed-runs-api.md) |
-| [06](ADR-06-stop-and-containment.md) | Stop and containment: one control group per run | Proposed | [Plans 01](../plans/01-agent-run-script.md), [03](../plans/03-containment.md) |
-| [07](ADR-07-run-as-user.md) | Which OS user a script runs as | Proposed | [Plans 03](../plans/03-containment.md), [04](../plans/04-extensions-executor.md) |
+| [06](ADR-06-stop-and-containment.md) | Stop and containment: process group, mark and sweep | Proposed | [Plans 01](../plans/01-agent-run-script.md), [03](../plans/03-containment.md) |
+| [07](ADR-07-run-as-user.md) | Which OS user a script runs as | Proposed | [Plan 01](../plans/01-agent-run-script.md) |
 | [08](ADR-08-script-content-inline.md) | Script content travels inline; the host fetches nothing | Proposed | [Plans 01](../plans/01-agent-run-script.md), [04](../plans/04-extensions-executor.md) |
 | [09](ADR-09-who-may-start-a-run.md) | Who may start a run, and the default state | Proposed | [Plans 02](../plans/02-managed-runs-api.md), [03](../plans/03-containment.md), [04](../plans/04-extensions-executor.md) |
 | [10](ADR-10-api-shape.md) | A beta gRPC service behind grpc-gateway | Proposed | [Plan 02](../plans/02-managed-runs-api.md) |
 | [11](ADR-11-one-execution-path.md) | One execution path; no unrecorded short call | Proposed | [Plans 01](../plans/01-agent-run-script.md), [04](../plans/04-extensions-executor.md) |
 | [12](ADR-12-host-list.md) | The host list comes from the registry and the existing ping | Proposed | [Plans 02](../plans/02-managed-runs-api.md), [03](../plans/03-containment.md) |
 | [13](ADR-13-high-availability.md) | No run state in a replica's memory | Proposed | [Plans 02](../plans/02-managed-runs-api.md), [06](../plans/06-verification.md) |
-| [14](ADR-14-mixed-versions-and-nomad-removal.md) | Mixed versions, and the removal of Nomad in two releases | Proposed | [Plans 05](../plans/05-switch-over.md), [07](../plans/07-remove-nomad.md) |
+| [14](ADR-14-mixed-versions-and-nomad-removal.md) | Mixed versions, and the removal of Nomad in one release | Proposed | [Plans 05](../plans/05-switch-over.md), [07](../plans/07-remove-nomad.md) |

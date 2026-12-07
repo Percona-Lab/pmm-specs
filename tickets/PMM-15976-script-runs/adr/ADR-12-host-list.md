@@ -33,8 +33,8 @@ Option 3. `ListHosts` returns one entry per pmm-agent:
 | `node_name`, `node_id`, `pmm_agent_id`, `address` | The inventory |
 | `connected` | The in-memory registry of the replica that answers: the lookup a start uses, so the list and a start agree |
 | `responsive` | Any message received from pmm-agent is proof of life. pmm-managed pings every 10 s; with nothing received for 30 s the host reads as not answering. A ping that fails because pmm-managed's own loop is busy does not count against the host |
-| `can_run`, `reason` | False with a reason: not connected, not answering, too old, being checked, script runs switched off on the host |
-| `user`, `contained`, the two limits | Reported by pmm-agent in its answer to the list of runs that pmm-managed asks for on every connect ([ADR-03](ADR-03-at-most-once.md)) |
+| `can_run`, `reason` | False with a reason: not connected, not answering, too old, being checked, script runs not enabled on the host |
+| `user`, `enabled` | Reported by pmm-agent in its answer to the list of runs that pmm-managed asks for on every connect ([ADR-03](ADR-03-at-most-once.md)): the user it runs as, and whether script runs are enabled on the host |
 
 A host is named by its PMM node name.
 
@@ -42,7 +42,7 @@ A host is named by its PMM node name.
 
 - No new traffic. A silently cut host shows as not answering within about 30 s.
 - The names PMM Extensions has stored keep working.
-- A caller sees why a host cannot run a task, including the two reasons Nomad could not give: the host's owner switched it off, and the client is too old.
-- `contained: false` tells a caller that a host has the fallback's limits ([ADR-06](ADR-06-stop-and-containment.md)).
+- A caller sees why a host cannot run a task, including the two reasons Nomad could not give: the host's owner has not enabled script runs, and the client is too old.
+- The two per-host limits are not in the list: they are constants in the first release, the same on every host ([spec §6.2](../spec.md#62-what-a-run-is)). There is no `contained` fact either, because no host has a control group per run ([ADR-06](ADR-06-stop-and-containment.md)). Each can be added when it starts to differ between hosts.
 - pmm-managed records when it last heard from each pmm-agent. It still does not drop a connection on a failed ping: that stays as it is.
 - In HA the registry is the leader's, and calls go to the leader. A host whose stream is held by another replica reads as not connected; that limit is PMM's own ([ADR-13](ADR-13-high-availability.md)).

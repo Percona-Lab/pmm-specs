@@ -37,9 +37,10 @@ Option 3: package `scripts.v1beta1`, service `ScriptsService`, REST under `/v1/s
 | `ReadRunFile` | `GET /v1/scripts/runs/{run_id}/files/{name}` |
 | `ListHosts` | `GET /v1/scripts/hosts` |
 
-- `StartRun` names the host by its pmm-agent id, takes the run's id from the caller, and returns the record. A second call with the same id returns the first's record and starts nothing. A run that cannot start is a record in `not_started` with its reason, not an error; only an unknown pmm-agent is an error, because a record needs a host.
-- `GetRun` takes an optional `wait` of at most 30 s. The call returns when the run reaches a final state or the wait ends.
-- `ListRuns` takes `final_after` and `wait`. It returns the runs that reached a final state after that point: at once if there are any, otherwise when one does or the wait ends. One open call tells a caller of every run's end. Every answer carries a cursor, and a caller can ask for the current cursor alone. A cursor can miss a run whose record is written late; the caller's own periodic check of its open runs covers that.
+- `StartRun` names the host by its pmm-agent id, takes the run's id from the caller, and returns the record. A second call with the same id returns the first's record and starts nothing. A run that cannot start is a record in `not_started` with its reason, not an error; only an unknown pmm-agent is an error, because a record needs a host. This departs from PMM's convention, where an agent that is not connected or a backup that cannot start answers `FailedPrecondition`. The reason: the record is stored before the host is asked, so that a run can never start twice. A refusal therefore already has a record, and that record needs a final state. The caller gets one path for every outcome, and a repeated `StartRun` for the same id returns that record. Validation errors and unknown ids stay errors.
+- `GetRun` returns at once.
+- `ListRuns` filters by agent, by final or not, and by a list of run ids. It is paged.
+- **No call waits, and there is no cursor.** A caller hears of a run's end by asking about the runs it has open, by id. That is exact on its own. A cursor would need a sequence and a lock on every final transition to keep its order, waiters in each replica's memory, and handlers held open for up to 30 s; and the caller would keep its periodic check behind it anyway. Nothing else in PMM's public API holds a call open. Both are additive to `scripts.v1beta1`, and come when a caller shows that polling is too slow.
 - `GetRunLogs` reads by chunk offset, in the shape of the backup logs.
 - `ReadRunFile` reads by offset and length, at most 2 MiB a call. The bytes are relayed from the host and never stored.
 - `StopRun` returns at once and says whether the stop was sent or is held. On a run that is already final it returns the record unchanged.
@@ -49,6 +50,6 @@ Option 3: package `scripts.v1beta1`, service `ScriptsService`, REST under `/v1/s
 
 - The API gets validation, an OpenAPI document, a generated client and API tests for the cost of a definition.
 - It can change until it moves to `v1`. PMM Extensions ships in the same release as PMM Server, so the two change together.
-- A caller polls for logs. With the two calls that wait, it does not poll for results. The spike measured 1.0 s for a call through PMM Extensions, and 0.3 s with a check on each run, which is another mechanism than this one [V].
+- A caller polls for logs and for results. The spike measured a median of 1.0 s for a call through PMM Extensions with a check every second, and 0.3 s with a check on each run, which helps only a task sent in the API request itself [V]. Nomad takes 2.1 to 2.9 s today.
 - A file is read in pieces by the caller. A task that produces a directory packs it itself.
 - No public API reference is published for it: a beta package is generated into the development OpenAPI document only. That fits an API with one internal caller.

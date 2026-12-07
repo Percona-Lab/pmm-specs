@@ -29,14 +29,14 @@ Option 4.
 - PMM never starts a run a second time. There is no retry in pmm-agent, pmm-managed or the protocol. A caller that wants another attempt starts a new run.
 - The caller chooses the run's id. A second start with the same id returns the first's record and starts nothing, so a caller that lost an answer can ask again.
 - A run that could not start is a record, in `not_started` or `expired`, with its reason.
-- **A final state never changes.** The final states are `succeeded`, `failed`, `stopped`, `timed_out`, `expired`, `prepare_failed`, `not_started` and `lost`.
+- **A final state never changes.** The final states are `succeeded`, `failed`, `stopped`, `expired`, `prepare_failed`, `not_started` and `lost`. There are seven, and two states that are not final, `pending` and `running`. Each final state is a rule to keep for as long as the API lives, so the set is the smallest the caller needs: a run that passed its time limit is `failed` with the limit as its reason, and a run that waits for a slot is `pending` with `queued_at` set ([spec §6.2](../spec.md#62-what-a-run-is)). A state can be added later; one that shipped cannot be removed.
 - **On every connect** pmm-agent first re-sends what was not acknowledged. pmm-managed then asks once for every run id pmm-agent knows: waiting, running, or finished with its result not yet acknowledged.
-  - A record that is `queued` or `running` and is not in the answer becomes `lost`.
+  - A record that pmm-agent had accepted (`queued_at` set), or that is `running`, and is not in the answer becomes `lost`.
   - A run in the answer that has no open record is stopped.
   - A question that gets no answer within its deadline is asked again on the same stream until it is answered.
   - A record whose start is still in flight is not judged. A start that got no answer within its deadline stays `pending` until the first check after that deadline, which pmm-managed runs without waiting for a reconnect, and then becomes `lost` if pmm-agent does not know it: the script may have started.
 - A run stays in pmm-agent's answer until its result is acknowledged. So no run is marked lost while its result is on the way, and no result arrives after `lost`.
-- A host that does not come back leaves its runs `queued` or `running`, shown as not connected. PMM does not guess an outcome. The record becomes `lost` when the agent is removed from the inventory.
+- A host that does not come back leaves its runs `pending` or `running`, shown as not connected. PMM does not guess an outcome. The record becomes `lost` when the agent is removed from the inventory.
 
 ## Consequences
 

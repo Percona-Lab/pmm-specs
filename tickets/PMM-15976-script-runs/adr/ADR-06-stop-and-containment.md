@@ -1,4 +1,4 @@
-# ADR-06: Stop and containment: one control group per run
+# ADR-06: Stop and containment: process group, mark and sweep
 
 - Status: Proposed
 - Date: 2026-11-18
@@ -26,47 +26,48 @@ Nomad gives each run a control group on hosts where its client is root, and HTCo
 
 ## Options
 
-1. **Process group and environment mark only** (the prototype). Rejected as the only mechanism: the two escapes and the 6-of-15 finding stay.
+1. **Process group and environment mark** (the prototype), with a sweep at start-up, a kill by the mark at the end of every run, and one unit line.
 2. **A launcher on the host that reparents and tracks children**, as the spike's 110-line Python launcher does. Rejected: it needs Python 3.9 on every host, and it is one more process per run (6 to 8 MiB each in the spike).
 3. **A transient systemd scope per run.** Rejected: it needs a privilege pmm-agent does not have when it is not root, and it ties the mechanism to systemd's D-Bus API.
-4. **A control group per run, below pmm-agent's own, by delegation.**
+4. **A control group per run, below pmm-agent's own, by delegation.** Not in the first release:
+   - It changes every host. pmm-agent has never managed control groups. The packaged unit would delegate its group, and pmm-agent would move itself and the exporters into a child group at start-up, whether or not the host runs scripts.
+   - The evidence is thin: 6 of 15 takes on a non-root pmm-agent on one 2 GiB host, the fix tried by hand in 2 takes, and no code.
+   - Option 1 has to be built anyway, for PMM Server's own pmm-agent under supervisord, a tarball install, cgroup v1 and RHEL-compatible 8. With option 4 there would be two containment paths to write, test and document.
+   - No caller needs a memory limit per run, which the groups partly exist to serve: PMM Extensions sends none.
 
 ## Decision
 
-Option 4, with option 1 as the fallback where a host offers no control group to use.
+Option 1 for the first release. Option 4 returns if test T5 shows that it is needed.
 
-**PMM Client's unit** gains three lines:
+**PMM Client's unit** gains one line:
 
 ```
-Delegate=memory pids
 OOMPolicy=continue
-Environment=PMM_AGENT_RUN_GROUPS=1
 ```
 
-The third line tells pmm-agent that its group is delegated. A root pmm-agent can create groups under any unit, so it must not conclude delegation from that.
+systemd's default is to stop a unit when the kernel kills something in it for memory; with this line the unit goes on. RHEL-compatible 8 ignores it.
 
-**pmm-agent**, when the unit says its control group is delegated:
-- moves itself and its other children into a group named `agent`, and enables the memory and pids controllers for the groups beside it;
-- starts each run in a group of its own, named by the run id, with a limit on its number of processes;
-- sets the group's `memory.max` from the run's `memory_max`, when given, and `memory.oom.group`, so that a memory kill takes the whole run;
-- ends a stop with `cgroup.kill` on the group, after the grace period, and removes the group;
-- when a run ends, however it ends, kills everything still in its group and removes the group;
-- at start-up kills and removes every run group it finds.
+**Every run:**
+- starts in its own process group, with the mark `PMM_RUN_ID` and the pmm-agent's id, `PMM_RUN_AGENT_ID`, in its environment;
+- gets `oom_score_adj` 1000: when the host itself runs out of memory, the kernel takes the run before the database or pmm-agent. A launcher sets it before the program's first instruction, so no child of a run is born without it;
+- is stopped with SIGTERM to the process group, 5 s, then SIGKILL. A stop needs no free slot;
+- when it ends, however it ends, has what is left of its process group killed, and every process that still carries its mark.
 
-**Every run**, contained or not, gets a high `oom_score_adj`: when the host itself runs out of memory, the kernel takes the run before the database or pmm-agent. A launcher sets it before the program's first instruction, so no child of a run is born without it.
-
-**Where that is not possible** (the Docker image of PMM Client, cgroup v1, a unit without the settings, a kernel without `cgroup.kill`), pmm-agent uses the process group and the environment mark, and reports `contained: false` for the host ([ADR-12](ADR-12-host-list.md)). At start-up it kills every process that still carries a run's mark. A run that asks for `memory_max` on such a host is not started: a limit that cannot be enforced is not silently dropped.
-
-A stop itself is the same in both cases: SIGTERM to the process group, 5 s, then the kill. A stop needs no free slot.
+**At start-up** pmm-agent stops the marked processes that its previous life left, and only those. Two pmm-agents on one machine do happen (a database host that also runs PMM Server, a containerised PMM Client beside a packaged one, two tarball installs), and a root pmm-agent can read every process's environment. The sweep follows the one pmm-agent has for a left-over vmagent (`agent/commands/leftover_vmagent_linux.go` in percona/pmm) [V]:
+- it matches a process only when its mark carries this pmm-agent's id;
+- it stops only processes that started before this pmm-agent did;
+- it holds each process by a pidfd, or checks its start time again before every signal;
+- the whole sweep has a budget of 15 s.
 
 ## Consequences
 
-- A stop reaches every process of a run, whatever session or environment it has.
-- A run cannot leave a process behind. A task that must start a long-lived process hands it to the service manager.
-- A run that fills its memory is killed alone, and pmm-agent, the exporters and the other runs go on. This needs the unit settings. The spike showed it for a kill by the run's own limit; test T5 runs 16 takes on each test host, 8 with a limit and 8 without.
-- Leftovers of a pmm-agent that was killed are gone when it starts again.
-- PMM Client's unit changes, for every install, on upgrade. `Delegate=` changes who owns the unit's control group and nothing else that a host's owner would see. It is the one change in this epic that touches every host whether or not it runs scripts; open question [O1](../spec.md#13-risks-and-open-questions) of the spec asks for agreement.
-- Hosts that are not contained keep the prototype's limits, and say so.
-- The group is not a wall. A script that runs as pmm-agent's own user can move itself out of its group; one that runs as another user ([ADR-07](ADR-07-run-as-user.md)) cannot. Containment bounds accidents and ordinary children.
-- `cgroup.kill` needs Linux 5.14 or later, and `OOMPolicy=` systemd 243 or later [I]. Rocky 9 and Ubuntu 24.04 have both. RHEL-compatible 8 has neither and gets the fallback; [plan 03](../plans/03-containment.md) lists what each supported distribution has.
-- The code is not written. The spike estimated about 85 lines for creating the groups and setting a limit, across pmm-agent, pmm-managed and the executor. The stop, the sweep and the fallback are not in that figure; [plan 03](../plans/03-containment.md) is the plan.
+- An ordinary child, and a grandchild in its own session, are ended by a stop, as the prototype showed.
+- **Accepted:** a child that leaves its session and clears its environment survives a stop. On a packaged host it stays in the unit, and systemd ends it when pmm-agent exits or the unit stops. Test T19, which needs option 4, is not part of the first release.
+- A task that must start a long-lived process hands it to the service manager.
+- Leftovers of a pmm-agent that was killed are gone when it starts again, and another pmm-agent's runs on the same machine are not touched.
+- **Not measured:** `OOMPolicy=continue` without `Delegate=` was not one of the spike's takes. Test T5 runs it, 16 takes on each test host, 8 with a root pmm-agent and 8 with its package user, before [plan 03](../plans/03-containment.md) is merged. If a run that fills the host's memory still takes the unit or the database down, option 4 comes back with that measurement behind it. It is additive then: a unit line, a host fact and an optional request field.
+- **How long a whole-unit stop lasts [I].** The about 92 s of the 6 takes match systemd's 90 s stop timeout for a process that does not exit, plus the unit's `RestartSec=2s`. With the 5 s shutdown of [spec §6.3](../spec.md#63-delivery-of-output-and-results), a whole-unit stop becomes a restart after a few seconds, with the open runs recorded as `lost`. T5 measures it.
+- PMM Client's unit changes by one line, for every install, on upgrade. pmm-agent's own place in the control-group tree does not change, so a host that does not enable script runs runs as it does today.
+- There is no `memory_max` and no `contained` fact in the first release ([ADR-12](ADR-12-host-list.md)).
+- Nothing here is a wall. A script that runs as pmm-agent's own user can do what that user can. The process group and the mark bound accidents and ordinary children.
+- `OOMPolicy=` needs systemd 243 or later [I]. Rocky 9 and Ubuntu 24.04 have it; [plan 03](../plans/03-containment.md) lists what each supported distribution has.

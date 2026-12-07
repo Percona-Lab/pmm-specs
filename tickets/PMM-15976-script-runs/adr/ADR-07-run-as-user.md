@@ -3,7 +3,7 @@
 - Status: Proposed
 - Date: 2026-11-18
 - Tickets: [PMM-15976](https://perconadev.atlassian.net/browse/PMM-15976)
-- Planned in: [plan 03](../plans/03-containment.md); [plan 01 Task 7](../plans/01-agent-run-script.md#task-7-readrunfile-confined) for the file read; [plan 04](../plans/04-extensions-executor.md) for PMM Extensions
+- Planned in: [plan 01](../plans/01-agent-run-script.md), with [Task 7](../plans/01-agent-run-script.md#task-7-readrunfile-confined) for the file read
 
 ## Context
 
@@ -15,28 +15,26 @@
 
 ## Options
 
-1. **Always pmm-agent's own user.** Parity with Nomad. Rejected as the only choice: on a packaged install every script would be root, including the many that need less.
+1. **Always pmm-agent's own user.** Parity with Nomad. On a packaged install every script is root, including the many that need less.
 2. **Always the non-root `pmm-agent` user**, as the collector. Rejected: restores and installs stop working on every host until its owner adds sudo rules, and a sudo rule wide enough for those tasks gives little.
-3. **pmm-agent's own user by default; a run may name another user.**
+3. **pmm-agent's own user by default; a run may name another user.** Where this goes when a task needs less than root. Not in the first release: PMM Extensions would send no `run_as` when the release ships, so pmm-agent would look up users, hand over run directories and switch uid, gid and groups for a field that no task sets.
 4. **A list of allowed users in `pmm-agent.yaml`.** Rejected for now: a root pmm-agent that may run a script as root gains nothing from being forbidden to run one as `mysql`. Naming a user is meant to lower a run's privileges.
 
 ## Decision
 
-Option 3.
+Option 1 for the first release. Option 3 comes with the first task that needs less than root; the field is additive.
 
-- With `run_as` empty, a script runs as the user pmm-agent runs as.
-- With `run_as` set, pmm-agent must be root. It looks the user up, gives the run directory to that user, and starts the script with that user's uid, gid, supplementary groups and home directory. The run directory's parents can be traversed by that user. An unknown user ends the run as `prepare_failed`, with the reason.
-- A pmm-agent that is not root does not get such a run: pmm-managed knows which user each pmm-agent runs as, and records the run as `not_started`.
-- The lookup reads the host's own user files. A user that exists only in a directory service is not found [I].
+- A script runs as the user pmm-agent runs as. A request cannot name another user.
+- `HOME` is that user's home directory as the host's user database gives it. The packaged unit has no `User=`, and systemd sets `HOME` only for units that have one, so pmm-agent's own environment has none there.
 - pmm-agent reports the user it runs as when it connects, and the host list shows it.
-- The file read for a run opens files without following links and reads only regular files with a link count of 1, so that a script running as a lesser user cannot make pmm-agent read a file for it ([spec §6.7](../spec.md#67-the-api)).
+- The file read for a run opens files without following links and reads only regular files with a link count of 1 ([spec §6.7](../spec.md#67-the-api)).
 - No launcher and no sudo rule ships with PMM Client. A host whose owner runs pmm-agent as another user gets scripts as that user; root work there is the owner's to allow.
 
 ## Consequences
 
 - Tasks that need root keep working on packaged installs, with nothing to configure. This is today's behavior.
-- How much less than root a named user is depends on the host. That is its owner's knowledge, and the reason the choice is per task.
-- PMM Extensions can ask for less than root, task by task. In the first release it does not: every task runs as it does today, and [plan 04](../plans/04-extensions-executor.md) adds the per-task setting. A task that does not ask for root is not moved to another user on its own, because it may depend on root today without saying so.
-- On a packaged install, whoever can start a run can run a program as root on that host. [ADR-09](ADR-09-who-may-start-a-run.md) is what limits who that is, and `scripts.disabled` lets a host's owner refuse it.
-- A script is not sandboxed beyond its user and its control group: it sees the host's file system and network as that user does. [Spec §14](../spec.md#14-not-in-scope) lists this as out of scope.
-- Open question [O2](../spec.md#13-risks-and-open-questions) of the spec asks whether the default should be the non-root user instead.
+- A task cannot ask for less than root yet. Every task runs as it does today, and a task that does not ask for root is not moved to another user on its own, because it may depend on root today without saying so.
+- On a packaged install, whoever can start a run can run a program as root on that host. [ADR-09](ADR-09-who-may-start-a-run.md) is what limits who that is, and a host runs scripts only after its owner has enabled them there.
+- When option 3 is taken up, it needs: a root pmm-agent for such a run, a lookup of the user in the host's own user files, the run directory handed to that user, and a `not_started` reason for a pmm-agent that is not root. The spike's prototype has the field, in about 30 lines [V].
+- A script is not sandboxed beyond its user and its process group: it sees the host's file system and network as that user does. [Spec §14](../spec.md#14-not-in-scope) lists this as out of scope.
+- Open question [O2](../spec.md#13-risks-and-open-questions) of the spec asked whether the default should be the non-root user instead. The answer is no.

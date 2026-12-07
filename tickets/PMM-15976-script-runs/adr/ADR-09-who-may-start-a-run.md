@@ -25,8 +25,8 @@ The prototype's rule is `/v1/scripts`: Admin, and nothing else.
 ## Options
 
 1. **The Admin role alone.** Rejected: a role is not an identity. Running programs on database hosts should need proof of which service is calling, and not only a role.
-2. **A new permission in PMM**, such as an Access Role that grants "may run scripts". Rejected for now: PMM has no permission model to add it to. [PMM-15791](https://perconadev.atlassian.net/browse/PMM-15791) plans one for another feature; this decision can move onto it when it exists.
-3. **An endpoint that is not reachable from outside PMM Server**: its own port, outside nginx. Rejected: PMM Extensions runs in its own container and may run on another host, so the port would have to be reachable anyway, with its own TLS and its own credential.
+2. **A new permission in PMM**, such as an Access Role that grants "may run scripts". Rejected for now: PMM has no permission model to add it to. [PMM-15791](https://perconadev.atlassian.net/browse/PMM-15791) plans one for another feature; this decision can move onto it when it exists. Option 4's second token is the stopgap until then.
+3. **An endpoint that is not reachable from outside PMM Server**: its own port, outside nginx. Rejected: PMM Extensions runs in its own container, so the port would have to be reachable from it anyway, with its own credential, and it would be a second way into pmm-managed beside nginx.
 4. **The Admin role, and proof that the caller is PMM Extensions.**
 
 ## Decision
@@ -35,13 +35,15 @@ Option 4.
 
 **On the server:**
 - `/v1/scripts` needs the Admin role at nginx's `auth_request`. The service's gRPC name is not reachable through nginx; it gets the same rule as a safeguard.
-- Every call must also carry a second token in a header. It is derived under a label of its own from the internal token the two already share: the one pmm-managed presents when it calls PMM Extensions as itself. pmm-managed gets that token from the side-car's `SECRET_KEY`, or from `PMM_EXTENSIONS_TOKEN` where PMM Extensions runs elsewhere; PMM Extensions knows it as `EXTENSIONS_INTERNAL_TOKEN`. pmm-managed compares the header in constant time and answers 403 without it.
+- Every call must also carry a second token in a header. It is derived under a label of its own from the internal token the two already share: the one pmm-managed presents when it calls PMM Extensions as itself. pmm-managed gets that token from the side-car's `SECRET_KEY`, or from `PMM_EXTENSIONS_TOKEN` where the secret is not shared; PMM Extensions knows it as `EXTENSIONS_INTERNAL_TOKEN`. pmm-managed compares the header in constant time and answers 403 without it.
 - Where pmm-managed has no internal token (PMM Extensions is not enabled, its secret cannot be read, or its address is configured without a token), the API answers an authenticated caller as an unknown path does. An empty token never becomes a key.
 - There is no other switch. Script runs are **off** on an install without PMM Extensions and **on** with it.
 - Which person may run which task stays in PMM Extensions.
 
 **On the host:**
-- `pmm-agent.yaml` gains `scripts.disabled`, with a flag and an environment variable. When it is set, pmm-agent refuses every run and reports it; the host list shows the reason. The server cannot change it.
+- Script runs are **off** on a host until its owner enables them. `pmm-agent.yaml` gains `scripts.enabled`, with the flag `--scripts-enabled` and the variable `PMM_AGENT_SCRIPTS_ENABLED`, false by default. Until it is set, pmm-agent refuses every run and reports it; the host list shows the reason. The server cannot change it.
+- Why opt-in. Once the server enables PMM Extensions, every host at the version gate would otherwise execute scripts, as root on a packaged install, unless its owner opted out. Database hosts usually belong to another team than PMM Server, and that team's consent has to be explicit. PMM Extensions is in Tech Preview with few installs, so opt-in costs little now; going from opt-out to opt-in after a release would be a breaking change, and the other direction is not.
+- PMM Server's own pmm-agent gets its command line from pmm-managed. pmm-managed sets the flag there when it has an internal token: where the API is on, script runs are on for the server's own node.
 
 **In the protocol:**
 - pmm-managed sends a run only to an agent at or above the version gate, and accepts a run's messages only from that agent ([ADR-04](ADR-04-acknowledged-delivery.md)).
@@ -49,12 +51,15 @@ Option 4.
 ## Consequences
 
 - The Admin role alone cannot start a run.
-- Whoever holds the internal token can. It travels on every call pmm-managed makes to PMM Extensions, so that connection has to be private or encrypted. The trust is the one PMM Extensions already has: it holds the tasks, their inputs and the credentials they use.
+- Whoever holds the internal token can. It travels on every call pmm-managed makes to PMM Extensions, so that connection has to be private or encrypted. This is why the two must share a host in this release: traffic between the two containers is not encrypted, and PMM's deployment page lists a separate host under its limitations (`documentation/docs/apps/deploy-pmm-extensions.md:13` in percona/pmm) [V]. The trust is the one PMM Extensions already has: it holds the tasks, their inputs and the credentials they use.
 - In PMM HA the same `PMM_EXTENSIONS_TOKEN` has to be set on every replica.
 - This decision does not change PMM's agent authentication or PMM Extensions' own access control.
-- No public address, extra port or second switch is needed for tasks, which removes one of the costs of Nomad ([spec §3.1](../spec.md#31-nomad-in-pmm-today)).
-- An operator who wants script runs off turns PMM Extensions off, or sets `scripts.disabled` on the hosts that must never run one.
+- No public address and no extra port is needed for tasks, which removes one of the costs of Nomad ([spec §3.1](../spec.md#31-nomad-in-pmm-today)). There is a second switch, on the host: it is one line of configuration, and it is the host owner's consent.
+- An operator who wants tasks on a host enables script runs there. An install that runs tasks through Nomad today does so on each host once its client is upgraded; the release notes say so, and the host list shows which hosts are left.
+- `pmm-admin config` does not pass the flag through in the first release.
 - The API is PMM Extensions' only. A person with the Admin role cannot call it with `curl`, by design. A user interface or a public API for running scripts would need its own decision.
 - The second token changes when the secret does. Both sides derive it at start-up, so a rotation needs a restart of both.
-- The token travels on PMM Extensions' connection to PMM, which can verify PMM Server's certificate through a setting; open question [O5](../spec.md#13-risks-and-open-questions) of the spec.
+- No setting for a certificate authority is added to PMM Extensions' connection to PMM. Verifying PMM Server's certificate there would protect nothing yet: the other direction is plain HTTP in the bundled set-up (`managed/services/om/extensions_connection.go:54-55` in percona/pmm) [V], and whoever reads that traffic can compute the second token. The setting comes with support for a separate host, when both directions are encrypted together and the bundle has a certificate to ship. This closes open question [O5](../spec.md#13-risks-and-open-questions) of the spec.
+- **The second gate is recorded where people look for access rules:** in `managed/AGENTS.md`, and in a comment at the `/v1/scripts` rule in `managed/services/grafana/auth_server.go`, so that someone who reads the role table learns that it is not the whole check.
+- **The end state.** The second token is a stopgap until PMM has its own permissions (option 2). The API carries no acting user today, so that move needs three things: the person passed in `StartRun` and stored on the record; a decision on whether PMM Extensions or PMM is the authority for who may run what; and label filtering for `ListHosts`. All three are additive, and none is built now.
 - This decision waits for the security design review before [plan 02](../plans/02-managed-runs-api.md) builds it ([roadmap](../plans/00-roadmap.md#plans-and-order)).
