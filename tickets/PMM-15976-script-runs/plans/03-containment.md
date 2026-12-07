@@ -1,44 +1,41 @@
-# Plan 03: Containment and host-side controls (task level)
+# Plan 03: Host-side controls (task level)
 
 > Execution: see [00](00-roadmap.md#how-to-execute-these-plans). This plan is expanded into a full-depth plan, through a pmm-specs PR, before it starts.
 
-**Goal:** Each run gets a control group of its own where the packaged unit declares delegation, so that a stop and the end of a run reach every process of the run, a run cannot fork without bound, and a run that fills its memory is killed alone and as a whole. pmm-agent clears the groups a previous life left behind, runs a script as another OS user when asked, refuses every run when the host's owner switches script runs off, and reports what it can do in `ListRunsResponse`.
+**Goal:** A host runs scripts only after its owner has enabled them there. A memory kill of one run no longer stops the whole pmm-agent unit. pmm-agent ends what a run leaves behind when the run ends, clears the left-overs of its own previous life at start-up without touching another pmm-agent's runs, and reports the user it runs as and whether script runs are enabled in `ListRunsResponse`.
 
-**Architecture:** Three lines in PMM Client's systemd unit delegate pmm-agent's control group to it, say so to pmm-agent through a variable, and keep the unit running through a memory kill. At start-up, before any exporter or run starts, pmm-agent checks the variable and that its group can be used, moves itself into a child group `agent`, enables the `memory` and `pids` controllers, and kills and removes every other child group. Each run then starts directly inside a group of its own, with a process limit; [plan 01](01-agent-run-script.md)'s stop and end of a run gain `cgroup.kill`. Where no group can be used, pmm-agent keeps [plan 01](01-agent-run-script.md)'s process group, adds the environment mark, and says `contained: false`. `run_as` and `scripts.disabled` are checks in the `Manager` of [plan 01](01-agent-run-script.md) (`agent/runner/scripts`). `oom_score_adj` 1000 is set on every run by [plan 01 Task 4](01-agent-run-script.md#task-4-the-run-directory-the-process-and-the-stop), where the process is started, contained or not; this plan does not repeat it. Nothing changes in pmm-managed: [plan 02](02-managed-runs-api.md) stores and shows what `ListRunsResponse` carries, and refuses `run_as` for a pmm-agent that is not root.
+**Architecture:** One line in PMM Client's systemd unit, `OOMPolicy=continue`, keeps the unit running through a memory kill. pmm-agent's place in the control-group tree does not change, and no run gets a control group of its own in the first release ([ADR-06](../adr/ADR-06-stop-and-containment.md)). Every run carries the mark `PMM_RUN_ID` and this pmm-agent's id, `PMM_RUN_AGENT_ID`, in its environment ([plan 01](01-agent-run-script.md)). At the end of a run pmm-agent kills every process that still carries the run's mark. At start-up, before the first run, it stops the marked processes of its own previous life: matched by its own id, older than itself, held by a pidfd, within a budget of 15 s. `scripts.enabled` is a check in the `Manager` of [plan 01](01-agent-run-script.md) (`agent/runner/scripts`). `oom_score_adj` 1000 is set on every run by [plan 01 Task 4](01-agent-run-script.md#task-4-the-run-directory-the-process-and-the-stop); this plan does not repeat it. In pmm-managed one thing changes: the command line of PMM Server's own pmm-agent gets the switch where the scripts API is on.
 
-**Tech Stack:** Go 1.27, `golang.org/x/sys/unix`, `syscall.SysProcAttr` (`UseCgroupFD`, `Credential`), cgroup v2, systemd unit settings, rpm and deb packaging.
+**Tech Stack:** Go 1.27, `golang.org/x/sys/unix` (`PidfdOpen`, `PidfdSendSignal`), `github.com/prometheus/procfs`, systemd unit settings, rpm and deb packaging.
 
-**Spec:** [spec §6.5](../spec.md#65-containment), [§6.2](../spec.md#62-what-a-run-is) (`run_as`, `memory_max`, the run directory), [§6.8](../spec.md#68-the-host-list) (`user`, `contained`, `capacity`, `queue`), [§9.1](../spec.md#91-who-can-start-a-run) (the host switch), [§11](../spec.md#11-tests) T4, T5, T11, T18; [ADR-06](../adr/ADR-06-stop-and-containment.md), [ADR-07](../adr/ADR-07-run-as-user.md), [ADR-09](../adr/ADR-09-who-may-start-a-run.md), [ADR-12](../adr/ADR-12-host-list.md); open questions [O1](../spec.md#13-risks-and-open-questions) and [O2](../spec.md#13-risks-and-open-questions) in [spec §13](../spec.md#13-risks-and-open-questions). Ticket [PMM-15979](https://perconadev.atlassian.net/browse/PMM-15979).
+**Spec:** [spec §6.5](../spec.md#65-containment), [§6.8](../spec.md#68-the-host-list) (`user`, `enabled`), [§9.1](../spec.md#91-who-can-start-a-run) (the host switch), [§11](../spec.md#11-tests) T3, T4, T5, T11, T24; [ADR-06](../adr/ADR-06-stop-and-containment.md), [ADR-09](../adr/ADR-09-who-may-start-a-run.md), [ADR-12](../adr/ADR-12-host-list.md). Ticket [PMM-15979](https://perconadev.atlassian.net/browse/PMM-15979).
 
 ## Global Constraints
 
-- Starts after [plan 01](01-agent-run-script.md)'s second PR is merged into `PMM-15976-script-runs`. Branch `PMM-15979-containment` from it; one PR into it ([00](00-roadmap.md#branch-and-pr-rules)).
-- The security design review reads this folder before this plan starts ([00](00-roadmap.md#plans-and-order)). [ADR-06](../adr/ADR-06-stop-and-containment.md), [ADR-07](../adr/ADR-07-run-as-user.md), [ADR-09](../adr/ADR-09-who-may-start-a-run.md) and [ADR-12](../adr/ADR-12-host-list.md) are Accepted first, and [O1](../spec.md#13-risks-and-open-questions) (the unit settings) is answered.
-- **Delegation is declared, not guessed.** pmm-agent uses run groups only when the variable `PMM_AGENT_RUN_GROUPS=1` is in its environment, set by the unit beside `Delegate=`, **and** its group files can be written. A root pmm-agent can create groups under any unit, and must not take that for delegation ([ADR-06](../adr/ADR-06-stop-and-containment.md)).
-- **cgroup v2 only.** A host on cgroup v1, or in hybrid mode, is not contained. pmm-agent never mounts, and never writes outside its own group.
-- **The unit change reaches every PMM Client host on upgrade, whether it runs scripts or not** ([ADR-06](../adr/ADR-06-stop-and-containment.md)). It is the only change of this epic that does.
-- **What containment promises.** It bounds accidents and ordinary children: a run that fills its memory, a child that leaves its session, a fork that does not stop. A script that runs as pmm-agent's own user owns the delegated groups and can move itself out of its group; one that runs as another user cannot write the group files. It is not a wall against a script that sets out to leave it ([spec §6.5](../spec.md#65-containment)).
-- The names and settings come from the [shared contract](00-roadmap.md#shared-contract): `--scripts-disabled`, `PMM_AGENT_SCRIPTS_DISABLED`, `scripts.disabled`, default false; `PMM_RUN_ID` as the environment mark; the reasons of `not_started`, word for word; the host facts of `ListRunsResponse` as [plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds) defines them; `RunScriptPidsMax` from `api/agent/v1/scripts.go`.
-- Tests that need a delegated cgroup, or root, skip themselves when the environment does not offer one, and say why. The expansion names how CI provides them: the agent job runs on an Ubuntu host (`.github/workflows/agent.yml:34`) where a delegated scope can be made with `systemd-run` [I]. They stay within the agent's 80 s per package (`agent/Makefile:64`).
-- Every task ends with its own commit, `PMM-15979 Short summary` (at most 50 characters), signed off. `make gen` after any generated change, `make prepare-pr` before the PR. The sketches follow the repository's rules: no named results, no comment beside a line.
+- Starts after [plan 01](01-agent-run-script.md)'s second PR is merged into `PMM-15976-script-runs`. Branch `PMM-15979-host-controls` from it; one PR into it ([00](00-roadmap.md#branch-and-pr-rules)).
+- The security design review reads this folder before this plan starts ([00](00-roadmap.md#plans-and-order)). [ADR-06](../adr/ADR-06-stop-and-containment.md), [ADR-09](../adr/ADR-09-who-may-start-a-run.md) and [ADR-12](../adr/ADR-12-host-list.md) are Accepted first.
+- **No control group per run, no `Delegate=`, no `memory_max`, no `run_as`.** Each is additive and waits for a measurement or a caller ([spec §14](../spec.md#14-not-in-scope)). pmm-agent never writes to a control group.
+- **A host that does not enable script runs runs as it does today.** The one thing that reaches every PMM Client host on upgrade is the unit line of [Task 1](#task-1-the-unit-line-and-the-measurement-behind-it).
+- **The sweep touches only this pmm-agent's own runs.** Two pmm-agents on one machine do happen, and a root pmm-agent can read every process's environment ([spec §6.5](../spec.md#65-containment)).
+- **What this plan promises.** It bounds accidents and ordinary children. A child that leaves its session and clears its environment survives a stop; on a packaged host systemd ends it with the unit. That is accepted for the first release ([ADR-06](../adr/ADR-06-stop-and-containment.md)).
+- The names and settings come from the [shared contract](00-roadmap.md#shared-contract): `--scripts-enabled`, `PMM_AGENT_SCRIPTS_ENABLED`, `scripts.enabled`, default false; `PMM_RUN_ID` and `PMM_RUN_AGENT_ID` as the mark; the reasons of `not_started`, word for word; the host facts of `ListRunsResponse` as [plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds) defines them.
+- Tests that need root, or a second pmm-agent's processes, skip themselves when the environment does not offer them, and say why. They stay within the agent's 80 s per package (`agent/Makefile:64`).
+- Every task ends with its own commit, `PMM-15979 Short summary` (at most 50 characters), signed off. `make gen` and `make check` after any generated change; before the PR, the checks of percona/pmm's `AGENTS.md`, "Verifying a change" ([00](00-roadmap.md#branch-and-pr-rules)). The sketches follow the repository's rules: no named results, no comment beside a line.
 
 ## Review Focus
 
-- **A run fills the host's memory, with `memory_max` and without (T5: 16 takes per test host, 8 with a limit and 8 without).** Expected: the run is killed, and not the database or pmm-agent; the unit, the exporters and the other runs go on. With a limit the run's own group triggers the kill and `memory.oom.group` takes the whole run; without one, `oom_score_adj` 1000 ([plan 01](01-agent-run-script.md)) makes the kernel pick the run first. The record's reason says the kill was for memory when the group's `memory.events` counted one.
-- **`memory_max` on a host that is not contained.** Expected: the run is refused, and pmm-managed records `not_started` with the reason; it never runs without the limit it asked for.
-- **A child that leaves its session and clears its environment (T4, the stop, the end of a run).** Expected: a stop and the end of the run end it through `cgroup.kill`; after `kill -9` of pmm-agent, no process of the run is alive 10 s after pmm-agent is back.
-- **A fork bomb in a run.** Expected: it stops at 4,096 processes in the run's group; pmm-agent and the exporters can still fork.
-- **Leftover run groups at start-up.** Expected: killed and removed before the first run starts; the `agent` group and pmm-agent itself untouched.
-- **An exporter started after the move.** Expected: it is born in `agent`, never in a run's group, and survives every run's `cgroup.kill`.
-- **A root pmm-agent under a unit that does not declare delegation** (a tarball install's own unit, an owner's replaced unit, a root container with a writable group). Expected: `contained: false`, although every group file could be written, and the log line says the variable is missing.
-- **A host where groups cannot be used** (the Docker image, EL8, a unit without the settings). Expected: runs still work, `contained: false`, one log line at start-up says which check failed, and the start-up sweep by the mark runs (T18).
-- **`run_as`.** Expected: on a pmm-agent that is not root, pmm-managed records `not_started` from the host facts, and pmm-agent refuses the run itself if one arrives; an unknown user ends `prepare_failed`; a known user runs with its uid, gid, supplementary groups and home directory, from a `TempDir` that pmm-agent first created with mode 0700.
-- **`scripts.disabled` (T11).** Expected: every `StartJobRequest{run_script}` refused with the reason; `ListRunsResponse.disabled` true; no message from the server can change it.
-- **An upgrade from a 3.13 package.** Expected: the new unit is in force after the package's own restart, and pmm-agent reports `contained: true`.
+- **A run fills the host's memory (T5: 16 takes per test host, 8 with a root pmm-agent and 8 with its package user).** Expected: the run is killed, and not the database or pmm-agent; the unit, the exporters and the other runs go on. `oom_score_adj` 1000 ([plan 01](01-agent-run-script.md)) makes the kernel pick the run first, and `OOMPolicy=continue` keeps the unit running. This was not measured in the spike; [Task 1](#task-1-the-unit-line-and-the-measurement-behind-it) measures it before anything else is built.
+- **A marked process of another pmm-agent on the same machine.** Expected: the start-up sweep leaves it alone, also when this pmm-agent is root and the other one runs in a container.
+- **A run whose child left its session (T4), after `kill -9` of pmm-agent.** Expected: no process that carries the run's mark is alive 10 s after pmm-agent is back.
+- **A PID that was reused between the scan and the signal.** Expected: never signaled.
+- **A stuck left-over.** Expected: start-up goes on after 15 s, and the log says what was left.
+- **A host where script runs are not enabled, which is the default (T11).** Expected: every `StartJobRequest{run_script}` is refused with the reason; `ListRunsResponse.enabled` is false; no message from the server can change it; the sweep still runs.
+- **PMM Server's own pmm-agent.** Expected: script runs are enabled there exactly when pmm-managed has an internal token.
+- **An upgrade from a 3.13 package (T24).** Expected: the new unit is in force after the package's own restart, and script runs are not enabled until the owner sets the switch.
 
 ---
 
-### Task 1: The unit settings
+### Task 1: The unit line, and the measurement behind it
 
 **Files:**
 - Modify: `build/packages/config/pmm-agent.service` (today `[Service]` holds `Type=simple`, `ExecStart`, `Restart=always`, `RestartSec=2s`) [V]
@@ -48,173 +45,104 @@
 
 ```
 [Service]
-Delegate=memory pids
-Environment=PMM_AGENT_RUN_GROUPS=1
 OOMPolicy=continue
 ```
 
 **Steps:**
-- Add the three lines. systemd already reports `OOMPolicy=continue` once `Delegate=` is set (measured on Ubuntu 24.04, systemd 255) [V]; the unit states it so that nobody has to know that ([spec §6.5](../spec.md#65-containment)).
-- `OOMPolicy=` needs systemd 243 or later, and `cgroup.kill` Linux 5.14 or later [I]. On a Feature Build, for each distribution the packages support (`documentation/docs/install-pmm/install-pmm-client/package_manager.md:25-28`: RHEL-compatible 8, 9, 10; Debian 12, 13; Ubuntu 22.04, 24.04, 26.04; Amazon Linux 2023), record in the expansion's PR: `systemctl show pmm-agent -p Delegate -p DelegateControllers -p OOMPolicy -p Environment`, `systemctl --version`, `uname -r`, `stat -fc %T /sys/fs/cgroup`, and whether `cgroup.kill` exists in pmm-agent's group.
-- Expected [I, not measured]: RHEL-compatible 8 has systemd 239, a 4.18 kernel without `cgroup.kill`, and cgroup v1 by default. It gets the fallback (`contained: false`), and its systemd logs a warning for the unknown `OOMPolicy=` line and ignores it. The others are expected to be contained.
-- Check that both packages put the new unit in force on upgrade: rpm runs `daemon-reload` and starts the unit in `%post` (:163-166), deb restarts it after upgrade. A host whose owner edited the packaged unit: rpm treats it as `%config` (without `noreplace`), so the package's unit replaces it and the edited copy is kept as `.rpmsave` [I, rpm behavior]. Write that in the upgrade notes ([Task 7](#task-7-packaging-upgrade-notes-and-docs)).
-- Commit `PMM-15979 Delegate pmm-agent's control group`.
+- **Measure first.** `OOMPolicy=continue` without `Delegate=` was not one of the spike's takes ([spec §6.5](../spec.md#65-containment)). On a Feature Build of [plan 01](01-agent-run-script.md) with the line added as a drop-in, run T5: a run that fills the host's memory, 16 takes on each test host, 8 with pmm-agent as root and 8 with its package user. After each take record whether the unit's `MainPID` changed, whether the exporters and the database are alive, and how long any stop of the unit lasted. Record the numbers in the expansion's PR.
+- **If the bar is not met,** stop here and say so on the ticket: the control groups per run come back with that measurement behind them ([ADR-06](../adr/ADR-06-stop-and-containment.md)), and this plan is expanded again.
+- The same takes answer the question of how long a whole-unit stop lasts. The spike's 92 s match systemd's 90 s stop timeout plus `RestartSec=2s` [I]; with the 5 s shutdown of [plan 01 Task 9](01-agent-run-script.md#task-9-shutdown-reload-and-temporary-files) it should be a restart after a few seconds.
+- Add the line. `OOMPolicy=` needs systemd 243 or later [I]. On a Feature Build, for each distribution the packages support (`documentation/docs/install-pmm/install-pmm-client/package_manager.md:25-28`: RHEL-compatible 8, 9, 10; Debian 12, 13; Ubuntu 22.04, 24.04, 26.04; Amazon Linux 2023), record in the expansion's PR: `systemctl show pmm-agent -p OOMPolicy` and `systemctl --version`.
+- Expected [I, not measured]: RHEL-compatible 8 has systemd 239. Its systemd logs a warning for the unknown `OOMPolicy=` line and ignores it, so a memory kill can still stop the unit there. The docs say so ([Task 6](#task-6-packaging-upgrade-notes-and-docs)).
+- Check that both packages put the new unit in force on upgrade: rpm runs `daemon-reload` and starts the unit in `%post` (:163-166), deb restarts it after upgrade. A host whose owner edited the packaged unit: rpm treats it as `%config` (without `noreplace`), so the package's unit replaces it and the edited copy is kept as `.rpmsave` [I, rpm behavior]. Write that in the upgrade notes ([Task 6](#task-6-packaging-upgrade-notes-and-docs)).
+- Commit `PMM-15979 Keep the unit up through a memory kill`.
 
-### Task 2: Detect a declared, usable group; set up `agent`; sweep at start-up
+### Task 2: The start-up sweep, of this pmm-agent's own runs
 
 **Files:**
-- Create: `agent/runner/scripts/cgroup_linux.go`, `agent/runner/scripts/cgroup_other.go` (`//go:build !linux`), test `agent/runner/scripts/cgroup_linux_test.go`
-- Modify: `agent/commands/run.go` (once per process, before the loop at :65, so before the supervisor starts any exporter and before `scripts.New`); `agent/runner/scripts/manager.go` (`Config` gains the result)
+- Create: `agent/runner/scripts/sweep_linux.go`, `agent/runner/scripts/sweep_other.go` (`//go:build !linux`), test `agent/runner/scripts/sweep_linux_test.go`
+- Read first: `agent/commands/leftover_vmagent_linux.go` on `main` of percona/pmm, the sweep pmm-agent already has for a left-over vmagent [V]. This task follows it.
+- Modify: `agent/commands/run.go` (once per process, before `scripts.New`)
 
 **Interfaces:**
 
 ```go
-// cgroups is pmm-agent's delegated group. A nil *cgroups means runs are not contained.
-type cgroups struct {
-	base string
-}
-
-// setupCgroups checks that delegation is declared and the host can use it, moves every process of
-// pmm-agent's group into base/agent, enables memory and pids for the groups beside it, and kills
-// and removes every other child group. When a check fails it returns nil and the reason, which
-// pmm-agent logs once.
-func setupCgroups(procSelfCgroup, cgroupRoot string, declared bool) (*cgroups, string, error)
-
-// sweepMarked kills every process whose environment carries a PMM_RUN_ID entry. It is the start-up
-// sweep where runs are not contained.
-func sweepMarked(procRoot string) (int, error)
+// sweepMarked stops the processes that a previous life of this pmm-agent left: those whose
+// environment carries PMM_RUN_ID and a PMM_RUN_AGENT_ID equal to agentID, and that started before
+// startedBefore. It returns how many it stopped and how many were still alive when the budget ended.
+func sweepMarked(ctx context.Context, procRoot, agentID string, startedBefore uint64, l *logrus.Entry) (int, int)
 ```
 
 **Steps:**
-- `declared` is `os.Getenv("PMM_AGENT_RUN_GROUPS") == "1"`. The checks, in order, each with its own reason text: the variable is set; `/proc/self/cgroup` has a single `0::<path>` line (cgroup v2); the file system at `cgroupRoot` (`/sys/fs/cgroup`) is `cgroup2`; `<cgroupRoot><path>` is writable by pmm-agent (`mkdir agent` succeeds or `agent` exists); its `cgroup.controllers` lists `memory` and `pids`; `agent/cgroup.kill` exists.
-- Move each pid of `<base>/cgroup.procs` into `<base>/agent/cgroup.procs`, then write `+memory +pids` to `<base>/cgroup.subtree_control`. The order is forced: a group with processes of its own cannot enable controllers for its children [I, kernel cgroup v2 rules]. The spike did the same steps by hand, as the non-root `pmm-agent` user, with `Delegate=memory pids` in a drop-in (cgroup probe on Ubuntu 24.04, 2026-11-14) [V].
-- If pmm-agent's own path already ends in `/agent` (pmm-agent started again inside the group it set up), `base` is its parent [I].
-- The sweep where contained: every child of `base` other than `agent` is a run group of a previous life. Write `1` to its `cgroup.kill`, wait until its `cgroup.events` reads `populated 0`, `rmdir` it. When systemd restarts the unit, the unit's groups are already gone (seen in the spike when the unit restarted after a memory kill) [V]; the sweep covers the rest.
-- The sweep where not contained: `sweepMarked` kills every process whose `/proc/<pid>/environ` carries a `PMM_RUN_ID=` entry, before the first run ([spec §6.5](../spec.md#65-containment)). A non-root pmm-agent can read only its own user's `environ`, so that is all it finds there.
+- **Only its own.** A process matches when its `/proc/<pid>/environ` has a `PMM_RUN_ID=` entry **and** a `PMM_RUN_AGENT_ID=` entry equal to this pmm-agent's id. A marked process with another id, or with none, is left alone. The run directory's path is not used for the match: a packaged pmm-agent and a containerised one use the same path in two mount namespaces.
+- **Only older processes.** A process is stopped only when its start time (field 22 of `/proc/<pid>/stat`) is before this pmm-agent's own, so a sweep that runs late cannot hit a run of the current life.
+- **No PID reuse.** Each process is held by a pidfd from the moment it is matched, and signals go through the pidfd. Where `pidfd_open` is missing (Linux before 5.3), the start time is read again before every signal.
+- **A time budget.** SIGTERM, then SIGKILL after the stop grace period, and the whole sweep ends after 15 s (`RunScriptSweepBudget`). What is still alive then is logged with its PID and run id, and start-up goes on.
+- It runs before the first run, and on a host where script runs are not enabled too: the previous life may have had them enabled.
+- A non-root pmm-agent can read only its own user's `environ`, so that is all it finds there.
+- A pmm-agent that has no id yet (it is not registered) has left no run behind, and sweeps nothing.
 - Tests:
-  - on a delegated group given by an environment variable named in the expansion (skip otherwise): a pre-made child `old-run` with a `sleep` in it → killed and removed; `agent` holds the test process afterward;
-  - `declared` false on the same writable group → nil, reason names the variable, and nothing in the group changed;
-  - each other failed check gives its reason, using a fake `procSelfCgroup` file and a `cgroupRoot` on `tmpfs`;
-  - `sweepMarked` on the test's own processes: a `sh -c 'exec sleep 300'` started with `PMM_RUN_ID=x` in its environment is gone; one without the mark is left alone.
-- Commit `PMM-15979 Set up run groups at start-up`.
+  - a `sh -c 'exec sleep 300'` started with both entries and this id is gone; one with another id is left alone; one with `PMM_RUN_ID` and no agent id is left alone; one without the mark is left alone;
+  - a matching process that started after `startedBefore` is left alone;
+  - with a fake `pidfdOpen` that fails, the start-time check is used and a process whose start time changed is not signaled;
+  - a process that ignores SIGTERM is killed; with the budget set to 1 s and a process that cannot be killed (a fake), the sweep returns and reports it.
+- Commit `PMM-15979 Sweep this agent's left-over runs`.
 
-### Task 3: A group per run; the stop; the end of a run; `memory_max`
+### Task 3: The end of a run
 
 **Files:**
 - Modify: `agent/runner/scripts/process_linux.go`, `agent/runner/scripts/manager.go`
-- Test: `agent/runner/scripts/process_linux_test.go`, `agent/runner/scripts/cgroup_linux_test.go`
+- Test: `agent/runner/scripts/process_linux_test.go`
 
-**Interfaces:**
-
-```go
-// runGroup is one run's control group.
-type runGroup struct {
-	path string
-	fd   int
-}
-
-// newRunGroup creates base/run-<job_id> with pids.max and memory.oom.group set, and memory.max when
-// memoryMax > 0.
-func (g *cgroups) newRunGroup(jobID string, memoryMax int64) (*runGroup, error)
-
-// kill writes 1 to cgroup.kill and waits for "populated 0" in cgroup.events.
-func (r *runGroup) kill(ctx context.Context) error
-
-// remove closes the directory descriptor and removes the group.
-func (r *runGroup) remove() error
-
-// oomKills reads oom_kill from memory.events.
-func (r *runGroup) oomKills() (uint64, error)
-```
+**Interfaces:** none new.
 
 **Steps:**
-- The group is named `run-<job_id>`, so that no job id can be `agent`.
-- The group's limits: `pids.max` = `RunScriptPidsMax` (4,096); `memory.oom.group` = 1, so that a memory kill takes the whole run, not one process of it; `memory.max` = `memory_max` when given.
-- The process starts inside its group: `SysProcAttr.UseCgroupFD = true`, `CgroupFD = runGroup.fd` (clone into the group, Linux 5.7 or later [I]). It is never in `agent`, not even for an instant, so nothing it forks can be born outside the run's group. The spike moved a started process by writing `cgroup.procs` [V]; that leaves a window this avoids. `oom_score_adj` stays as [plan 01 Task 4](01-agent-run-script.md#task-4-the-run-directory-the-process-and-the-stop) sets it: its launcher is what starts in the group, and the program replaces it there.
-- The stop of [plan 01](01-agent-run-script.md) becomes: SIGTERM to the process group, the grace period, then `cgroup.kill` on the run's group ([spec §6.5](../spec.md#65-containment)).
-- **The end of a run, however it ends:** everything still in the run's group is killed with `cgroup.kill`, and the group is removed, before the output readers' last 2 s. A task that must leave a process running hands it to the service manager ([Task 7](#task-7-packaging-upgrade-notes-and-docs) documents it).
-- Shutdown ([plan 01 Task 9](01-agent-run-script.md#task-9-shutdown-reload-and-temporary-files)) kills at once; on a contained host that kill is `cgroup.kill`.
-- `memory_max` on a host that is not contained: `Start` refuses the run with `memory_max needs a host where runs are contained`, which pmm-managed records as `not_started` (it also checks first, from the host facts). [Plan 01](01-agent-run-script.md) refuses every `memory_max`; this task limits the refusal to hosts where [Task 2](#task-2-detect-a-declared-usable-group-set-up-agent-sweep-at-start-up) found no usable group.
-- A run whose group counted an `oom_kill` and did not exit 0 gets the reason `killed for memory (memory_max)`, or `killed for memory` when no limit was set.
-- The group is created by pmm-agent and keeps pmm-agent's ownership; it is never given to the run's user ([Task 5](#task-5-run_as)), so a script running as another user cannot raise its own limits or leave its group.
-- **Not contained:** no group; [plan 01](01-agent-run-script.md)'s stop, and at the end of each run a kill of every process whose environment carries the run's `PMM_RUN_ID`, as the prototype's `KillLeftovers` does (`agent/runner/jobs/run_script_job.go:347-373` on `PMM-15696-proto`) [V].
-- Tests (delegated group):
-  - a stop reaches `setsid sh -c 'exec env -i sleep 300' &`; so does the end of a run that exits 0 with that child still running;
-  - a `sleep` in `agent` survives a run's `cgroup.kill`;
-  - a loop that forks `sleep` without end stops at `pids.max`, and the run is then stopped cleanly;
-  - a memory hog that forks a second hog, with `memory_max` 64 MiB → `failed`, the memory reason, both hogs gone, and a second run alongside still running; `memory.oom.group` reads 1;
-  - the group is gone after every outcome;
-  - on a host that is not contained (a fake `procSelfCgroup`), a run with `memory_max` is refused with the reason, and a run that leaves a marked child behind loses it at its end.
-- Commit `PMM-15979 Run each script in its own group`.
+- **The end of a run, however it ends:** after [plan 01](01-agent-run-script.md)'s kill of the process group, pmm-agent kills every process whose environment still carries the run's `PMM_RUN_ID` and this pmm-agent's id, before the output readers' last 2 s. This is what the prototype's `KillLeftovers` does (`agent/runner/jobs/run_script_job.go:347-373` on `PMM-15696-proto`) [V], with the agent's id added to the match and the pidfd rule of [Task 2](#task-2-the-start-up-sweep-of-this-pmm-agents-own-runs).
+- A stop does the same after its grace period.
+- A task that must leave a process running hands it to the service manager ([Task 6](#task-6-packaging-upgrade-notes-and-docs) documents it).
+- Tests:
+  - a stop reaches `setsid sleep 300 &`, and so does the end of a run that exits 0 with that child still running;
+  - a marked process that carries another agent's id survives both;
+  - `setsid sh -c 'exec env -i sleep 300' &` survives, and the test says that this is the accepted limit.
+- Commit `PMM-15979 End what a run leaves behind`.
 
 ### Task 4: Report what the host can do
 
 **Files:**
-- Modify: `agent/runner/scripts/manager.go` (`ListRuns`), `agent/commands/run.go` (passes the user and the result of [Task 2](#task-2-detect-a-declared-usable-group-set-up-agent-sweep-at-start-up))
+- Modify: `agent/runner/scripts/manager.go` (`ListRuns`), `agent/commands/run.go` (passes the user)
 - Test: `agent/runner/scripts/manager_linux_test.go`
 
-**Interfaces:** `ListRunsResponse.user`, `contained`, `disabled`, `capacity`, `queue` from [plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds); [plan 01](01-agent-run-script.md) leaves them at zero.
+**Interfaces:** `ListRunsResponse.user` and `enabled` from [plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds). [Plan 01](01-agent-run-script.md) reports `enabled` as true and leaves `user` empty.
 
 **Steps:**
-- `user`: the name of pmm-agent's effective user (`os/user.LookupId(strconv.Itoa(os.Geteuid()))`), or the number when it has no name. pmm-managed decides from it whether a `run_as` run can be sent (`not_started` otherwise).
-- `contained`: [Task 2](#task-2-detect-a-declared-usable-group-set-up-agent-sweep-at-start-up)'s result, fixed for the life of the process.
-- `disabled`: [Task 6](#task-6-the-host-switch).
-- `capacity`, `queue`: the values in force, after [plan 01](01-agent-run-script.md)'s defaults. `ListHosts` returns them beside `user` and `contained` ([spec §6.8](../spec.md#68-the-host-list)).
+- `user`: the name of pmm-agent's effective user (`os/user.LookupId(strconv.Itoa(os.Geteuid()))`), or the number when it has no name. `ListHosts` shows it ([spec §6.8](../spec.md#68-the-host-list)).
+- `enabled`: [Task 5](#task-5-the-host-switch).
 - These travel in every answer to `ListRunsRequest`, which pmm-managed sends on every connect and repeats until answered ([spec §6.4](../spec.md#64-reconnect-and-lost-runs)); [plan 02](02-managed-runs-api.md) stores them.
-- Test: the five fields after `New` with a fake `cgroups`, with and without `Disabled`.
+- Test: the two fields after `New`, with and without `Enabled`.
 - Commit `PMM-15979 Report host facts in ListRunsResponse`.
 
-### Task 5: `run_as`
+### Task 5: The host switch
 
 **Files:**
-- Create: `agent/runner/scripts/runas_linux.go`, test `agent/runner/scripts/runas_linux_test.go`
-- Modify: `agent/runner/scripts/process_linux.go` (drops [plan 01](01-agent-run-script.md)'s `run_as is not supported by this pmm-agent`), `agent/runner/scripts/manager.go`
+- Modify: `agent/config/config.go` (a new `Scripts` struct with `Enabled bool \`yaml:"enabled,omitempty"\`` and its flag), `agent/runner/scripts/manager.go`, `agent/commands/run.go`, `documentation/docs/use/commands/pmm-agent.md` (the options table from :45)
+- Modify: `managed/services/supervisord/pmm_config.go` (the command line of `[program:pmm-agent]`, :182) and the code that renders it
+- Test: `agent/config/config_test.go`, `agent/runner/scripts/manager_linux_test.go`, the supervisord config test in `managed/services/supervisord/`
 
-**Interfaces:**
-
-```go
-// runAsUser is a resolved run_as user.
-type runAsUser struct {
-	cred *syscall.Credential
-	home string
-}
-
-// runAs resolves name to a credential with its supplementary groups, and its home directory.
-func runAs(name string) (*runAsUser, error)
-```
+**Interfaces:** `--scripts-enabled` / `PMM_AGENT_SCRIPTS_ENABLED` / `scripts.enabled`, a kingpin `Bool` without a default, so that `MergeFlags` keeps the file's value (`agent/config/config.go:403-425`) [V]. `scripts.Config` gains `Enabled bool`.
 
 **Steps:**
-- Empty `run_as`: pmm-agent's own user, as [plan 01](01-agent-run-script.md) ([ADR-07](../adr/ADR-07-run-as-user.md)).
-- **Not root:** pmm-managed records such a run `not_started` from the host facts ([Task 4](#task-4-report-what-the-host-can-do)), with `run_as needs a pmm-agent that runs as root`. pmm-agent checks again in `Start` and refuses with the same text ([plan 01 Task 6](01-agent-run-script.md#task-6-the-manager-slots-queue-stop-list-directories) already does; it stays).
-- **Root:** `user.Lookup`, then `GroupIds()` into `Credential.Groups`; an unknown user, or a group lookup failure, ends `prepare_failed` with the reason. Any user is accepted, `root` included ([ADR-07](../adr/ADR-07-run-as-user.md)). The prototype set no supplementary groups (`run_script_job.go:263-283` on `PMM-15696-proto`) [V]; this adds them.
-- **The lookup reads the host's own user files.** Release builds use `-tags 'osusergo netgo static_build'` (`agent/Makefile:28,34`) [V], so `os/user` reads `/etc/passwd` and `/etc/group` only [I]. A user that exists only in a directory service (LDAP, SSSD) is not found, and the run ends `prepare_failed`. [Task 7](#task-7-packaging-upgrade-notes-and-docs) documents it.
-- `HOME` is the named user's home directory, from the lookup; the other fixed variables of [plan 01 Task 4](01-agent-run-script.md#task-4-the-run-directory-the-process-and-the-stop) are unchanged.
-- **Where the run directory lives.** `<TempDir>/run-script/` is created by pmm-agent when it starts ([plan 01 Task 6](01-agent-run-script.md#task-6-the-manager-slots-queue-stop-list-directories)); on a root pmm-agent it is root's, mode 0711, so the user can reach its own run directory by name and list no other. Its parent must be traversable too: `TempDir` is created 0700 by today's code (`os.MkdirAll` in `agent/utils/templates/template.go:71`, default path `<paths_base>/tmp`, `agent/config/config.go:299-301`) [V]. A root pmm-agent therefore adds search for others to `TempDir` at start-up (0711), and nothing else: every directory inside it is made 0700 by its own code (`template.go:71`, `agent/connectionchecker/connection_checker.go:135`, `agent/client/client.go:912`) [V], so nothing in it becomes listable or readable. Before a `run_as` run, pmm-agent checks that the user can search every directory from `/` to the run directory; when one blocks it, the run ends `prepare_failed` with that directory named.
-- Run directories are created relative to a descriptor of `run-script/` that pmm-agent opens once at start, so that no later change to a directory above can redirect them.
-- Ownership: the run directory, `out/` and every file of the request are given to the user's uid and primary gid before the start, with modes unchanged (0700 and the files' own). The run's control group is not given to the user ([Task 3](#task-3-a-group-per-run-the-stop-the-end-of-a-run-memory_max)).
-- `ReadRunFile` is unchanged: no link is followed, and only a regular file with a link count of 1 is read ([plan 01 Task 7](01-agent-run-script.md#task-7-readrunfile-confined)).
-- The packaged pmm-agent runs as root (its unit has no `User=`, `build/packages/config/pmm-agent.service`) [V]; in the Docker image it runs as uid 1002 (`build/docker/client/Dockerfile.el9:22-23,108`) [V], where every `run_as` run is `not_started`.
-- Tests (root only; skip otherwise): with a `TempDir` the test first creates as 0700, a run as `nobody` succeeds; `id -u`, `id -G` and `$HOME` inside the script match the user, which also shows that the user can execute [plan 01](01-agent-run-script.md)'s launcher; the files are owned by the user; `no-such-user` → `prepare_failed`; an ancestor made 0700 by the test → `prepare_failed` naming it. Not root: `run_as` → refused with the text.
-- Commit `PMM-15979 Run scripts as another user`.
-
-### Task 6: The host switch
-
-**Files:**
-- Modify: `agent/config/config.go` (`Scripts` from [plan 01 Task 2](01-agent-run-script.md#task-2-settings-for-slots-and-queue) gains `Disabled bool \`yaml:"disabled,omitempty"\``; flag next to `--scripts-capacity`), `agent/runner/scripts/manager.go`, `agent/commands/run.go`, `documentation/docs/use/commands/pmm-agent.md` (the options table from :45)
-- Test: `agent/config/config_test.go`, `agent/runner/scripts/manager_linux_test.go`
-
-**Interfaces:** `--scripts-disabled` / `PMM_AGENT_SCRIPTS_DISABLED` / `scripts.disabled`, a kingpin `Bool` without a default, so that `MergeFlags` keeps the file's value (`agent/config/config.go:403-425`) [V]. `scripts.Config` gains `Disabled bool`.
-
-**Steps:**
-- When set, `Start` refuses every run with `script runs are switched off on this host`, which pmm-managed records as `not_started` (T11). `ListRunsResponse.disabled` is true.
-- The value is read when pmm-agent starts, like the two limits ([plan 01 Task 9](01-agent-run-script.md#task-9-shutdown-reload-and-temporary-files)); a change applies after a restart.
-- The start-up sweep of [Task 2](#task-2-detect-a-declared-usable-group-set-up-agent-sweep-at-start-up) still runs: leftovers of a life before the switch are cleared.
+- Until it is set, `Start` refuses every run with `script runs are not enabled on this host`, which pmm-managed records as `not_started` (T11). `ListRunsResponse.enabled` is false.
+- This task also ends [plan 01](01-agent-run-script.md)'s interim rule: from here on pmm-agent reports the switch's real value, where [plan 01](01-agent-run-script.md) reports `enabled` as true so that the integration branch can run scripts between the two plans.
+- The value is read when pmm-agent starts ([plan 01 Task 9](01-agent-run-script.md#task-9-shutdown-reload-and-temporary-files)); a change applies after a restart.
+- The start-up sweep of [Task 2](#task-2-the-start-up-sweep-of-this-pmm-agents-own-runs) still runs where the switch is off.
 - No message from pmm-managed changes it: the protocol has no field that sets it ([plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds)), and pmm-agent reads it only from its flags, environment and `pmm-agent.yaml` ([spec §9.1](../spec.md#91-who-can-start-a-run)). The precedent is the allow-list of [PMM-15567 ADR-08](../../PMM-15567-otel/adr/ADR-08-file-read-trust.md).
+- **PMM Server's own pmm-agent.** Its command line comes from pmm-managed [V]. pmm-managed adds `--scripts-enabled` there when it has an internal token, which is the condition that turns the scripts API on ([plan 02 Task 4](02-managed-runs-api.md#task-4-who-may-call)): where the API is on, script runs are on for the server's own node. Without a token the flag is absent. [Plan 02](02-managed-runs-api.md)'s `TestListHostsServerAgent` expects the server's node with `can_run`, and rests on this.
+- **`pmm-admin config` does not pass the flag through** in the first release (`admin/commands/config.go:82-154` passes a fixed list) [V]. The YAML key, the flag of pmm-agent and the variable are the three ways to set it.
 - Add the flag to the options table of `pmm-agent.md`.
-- Tests: the flag, the variable and the file each set it; a `pmm-agent setup` run through `MergeFlags` without the flag keeps `disabled: true` from the file; a refused start leaves no directory behind.
-- Commit `PMM-15979 Let a host switch script runs off`.
+- Tests: the flag, the variable and the file each set it; a `pmm-agent setup` run through `MergeFlags` without the flag keeps `enabled: true` from the file; a refused start leaves no directory behind; the rendered supervisord config has the flag with a token and lacks it without one.
+- Commit `PMM-15979 Let a host's owner enable script runs`.
 
-### Task 7: Packaging, upgrade notes and docs
+### Task 6: Packaging, upgrade notes and docs
 
 **Files:**
 - Modify: `documentation/docs/install-pmm/install-pmm-client/package_manager.md`, `documentation/docs/install-pmm/install-pmm-client/docker.md`, `documentation/docs/install-pmm/install-pmm-client/binary_package.md`, `documentation/docs/use/commands/pmm-agent.md`, `documentation/docs/release-notes/next.md`, `agent/AGENTS.md`
@@ -222,15 +150,15 @@ func runAs(name string) (*runAsUser, error)
 **Interfaces:** none.
 
 **Steps:**
-- **rpm and deb:** the unit gains three lines; both packages reload and restart the unit on upgrade ([Task 1](#task-1-the-unit-settings)). Runs in flight at the upgrade end as lost ([ADR-03](../adr/ADR-03-at-most-once.md)). A host whose owner edited the unit: what rpm does with it ([Task 1](#task-1-the-unit-settings)), and that a drop-in under `/etc/systemd/system/pmm-agent.service.d/` survives upgrades. RHEL-compatible 8 is not contained.
-- **The binary tarball** (`build/scripts/install_tarball`) installs no unit [V]. The doc gives the three lines for a unit the owner writes, and says that without them runs are not contained.
-- **The Docker image of PMM Client:** no systemd, pmm-agent as uid 1002 (`build/docker/client/Dockerfile.el9`) [V]. Runs work and are not contained; `run_as` and `memory_max` are refused; the host list says `contained: false` (T18). The doc states the limits of that fallback, the two findings of [spec §6.5](../spec.md#65-containment).
-- **PMM Server's own pmm-agent** runs under supervisord (`managed/services/supervisord/pmm_config.go:180`) [V] and is not contained.
-- **What a run may leave behind:** nothing. Everything left in a run's group, or carrying its mark, is killed when the run ends. A task that must leave a process running hands it to the service manager; a task that restarts pmm-agent or upgrades PMM Client ends itself with it.
-- **What containment is:** it bounds accidents and ordinary children; a script running as pmm-agent's own user can leave its group ([Task 3](#task-3-a-group-per-run-the-stop-the-end-of-a-run-memory_max)).
-- **`run_as`:** the user must exist in the host's own `/etc/passwd`; a user from a directory service is not found ([Task 5](#task-5-run_as)). It needs a root pmm-agent.
-- **The host switch:** how to set `scripts.disabled` in `pmm-agent.yaml`, that a restart of pmm-agent applies it, and that PMM Server cannot change it.
-- **The release note:** one bullet under `## 📈 Improvements` in `next.md`, opening with the linked ticket key, as `documentation/AGENTS.md:173-197` asks: the unit change, why, and that it touches every host.
-- **`agent/AGENTS.md`:** the package table entry of `runner/scripts` ([plan 01 Task 10](01-agent-run-script.md#task-10-the-guide-for-agents)) gains the control groups, `run_as` and the host switch.
-- On a Feature Build, as [PMM-15979](https://perconadev.atlassian.net/browse/PMM-15979)'s own check before the PR (the release runs are [plan 06](06-verification.md)'s): an upgrade from the 3.13 package → `contained: true`; T5, 16 takes per test host (8 with `memory_max` 300 MiB, 8 without), the unit's `MainPID` unchanged and the exporters and the database alive after each; T4 with a session-leaving child that clears its environment; T11 with `scripts.disabled: true`; T18 on the Docker image. Record the numbers in the PR.
-- Commit `PMM-15979 Document script containment`. Then the PR `PMM-15979 Contain script runs` into the integration branch.
+- **How to enable script runs on a host:** the YAML key `scripts.enabled` in `pmm-agent.yaml`, the flag `--scripts-enabled` and the variable `PMM_AGENT_SCRIPTS_ENABLED`; that a restart of pmm-agent applies it; that PMM Server cannot change it; and what enabling means: PMM Server can then run programs on the host as pmm-agent's user, which is root on a packaged install.
+- **Upgrade:** an install that runs PMM Extensions tasks today enables the switch on each host once its client is upgraded. Tasks run there from then on, and the host list shows which hosts are left.
+- **rpm and deb:** the unit gains one line; both packages reload and restart the unit on upgrade ([Task 1](#task-1-the-unit-line-and-the-measurement-behind-it)). Runs in flight at the upgrade end as lost ([ADR-03](../adr/ADR-03-at-most-once.md)). A host whose owner edited the unit: what rpm does with it ([Task 1](#task-1-the-unit-line-and-the-measurement-behind-it)), and that a drop-in under `/etc/systemd/system/pmm-agent.service.d/` survives upgrades. RHEL-compatible 8 ignores the line.
+- **The binary tarball** (`build/scripts/install_tarball`) installs no unit [V]. The doc gives the line for a unit the owner writes.
+- **The Docker image of PMM Client is not a supported target for tasks** ([spec §14](../spec.md#14-not-in-scope)). The image has no `python3` and no `sudo`, and runs as a non-root user (`build/docker/client/Dockerfile.el9`) [V]. The doc says so, and that script runs are not enabled there.
+- **PMM Server's own pmm-agent** runs under supervisord (`managed/services/supervisord/pmm_config.go:180`) [V]; script runs are enabled there when PMM Extensions is ([Task 5](#task-5-the-host-switch)).
+- **What a run may leave behind:** nothing that carries its mark. A task that must leave a process running hands it to the service manager; a task that restarts pmm-agent or upgrades PMM Client ends itself with it.
+- **What the stop does not reach:** a process that leaves its session and clears its environment ([Task 3](#task-3-the-end-of-a-run)).
+- **The release note:** one bullet under `## 📈 Improvements` in `next.md`, opening with the linked ticket key, as `documentation/AGENTS.md:173-197` asks: the unit line and why, and that script runs are off on a host until its owner enables them.
+- **`agent/AGENTS.md`:** the package table entry of `runner/scripts` ([plan 01 Task 10](01-agent-run-script.md#task-10-the-guide-for-agents)) gains the sweep, the mark and the host switch.
+- On a Feature Build, as [PMM-15979](https://perconadev.atlassian.net/browse/PMM-15979)'s own check before the PR (the release runs are [plan 06](06-verification.md)'s): an upgrade from the 3.13 package → the unit has the line and `enabled` is false; T5 as in [Task 1](#task-1-the-unit-line-and-the-measurement-behind-it); T4 on PMM Server's own pmm-agent, with a marked process of a second pmm-agent beside it; T11 before and after `scripts.enabled: true`. Record the numbers in the PR.
+- Commit `PMM-15979 Document the host switch`. Then the PR `PMM-15979 Host-side controls for script runs` into the integration branch.

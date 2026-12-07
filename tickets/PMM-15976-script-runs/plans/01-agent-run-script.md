@@ -4,7 +4,7 @@
 
 **Goal:** pmm-agent runs one program per `run_script` request, at most once, with a fixed environment, its own slots and queue, a time limit and a stop that reaches the process group. Its output and its result reach pmm-managed in acknowledged batches through a bounded queue that never makes the script wait and that keeps the start and the end of a run's output. pmm-agent answers `ListRunsRequest` with every run it knows, serves the files of `out/` without following links, removes run directories, keeps its runs across a configuration reload, and on shutdown kills every run at once and waits at most 5 s for acknowledgments.
 
-**Architecture:** [Task 1](#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds) adds the protocol of the [shared contract](00-roadmap.md#protocol-apiagentv1agentproto-plan-01-task-1) to `api/agent/v1/agent.proto`, the limits both sides check, and every case the tree needs to build and lint with the new messages; [plan 02](02-managed-runs-api.md) builds on it. Everything else is a new package, `agent/runner/scripts`, with one `Manager` per pmm-agent process: it is created before the configuration loop of `agent/commands/run.go` and lives until the process ends, so a reload does not touch its runs. It is not a `jobs.Job` under `runner.Runner`: only the two request messages (`StartJobRequest`, `StopJobRequest`) are shared with backup jobs. The runner's slots (32 by default, `agent/runner/runner.go:43`) serve Actions too, and its `Send` path is the unacknowledged one ([ADR-02](../adr/ADR-02-job-type-on-the-jobs-channel.md)). The client routes `StartJobRequest{run_script}`, `StopJobRequest`, `ListRunsRequest` and `ReadRunFileRequest` to the `Manager`, and a new per-connection loop, `processScriptMessages`, sends what the `Manager`'s outbox holds and applies the answers. Pure parts (request checks, the outbox, batching) are unit-tested on values; process tests start real `/bin/sh` processes on Linux. No new interface and no mock: the client holds a `*scripts.Manager` as it holds a `*runner.Runner`. `ListRunsRequest` of the agent protocol is not the API's `ListRuns` RPC of [plan 02](02-managed-runs-api.md), which returns the runs that became final after a cursor; the names are alike, and nothing in pmm-agent serves the API.
+**Architecture:** [Task 1](#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds) adds the protocol of the [shared contract](00-roadmap.md#protocol-apiagentv1agentproto-plan-01-task-1) to `api/agent/v1/agent.proto`, the limits both sides check, and every case the tree needs to build and lint with the new messages; [plan 02](02-managed-runs-api.md) builds on it. Everything else is a new package, `agent/runner/scripts`, with one `Manager` per pmm-agent process: it is created before the configuration loop of `agent/commands/run.go` and lives until the process ends, so a reload does not touch its runs. It is not a `jobs.Job` under `runner.Runner`: only the two request messages (`StartJobRequest`, `StopJobRequest`) are shared with backup jobs. The runner's slots (32 by default, `agent/runner/runner.go:43`) serve Actions too, and its `Send` path is the unacknowledged one ([ADR-02](../adr/ADR-02-job-type-on-the-jobs-channel.md)). The client routes `StartJobRequest{run_script}`, `StopJobRequest`, `ListRunsRequest` and `ReadRunFileRequest` to the `Manager`, and a new per-connection loop, `processScriptMessages`, sends what the `Manager`'s outbox holds and applies the answers. Pure parts (request checks, the outbox, batching) are unit-tested on values; process tests start real `/bin/sh` processes on Linux. No new interface and no mock: the client holds a `*scripts.Manager` as it holds a `*runner.Runner`. `ListRunsRequest` of the agent protocol is not the API's `ListRuns` RPC of [plan 02](02-managed-runs-api.md), which reads run records from pmm-managed's database; the names are alike, and nothing in pmm-agent serves the API.
 
 **Tech Stack:** Go 1.27 (`go.mod:3`), protobuf through buf (`api/buf.yaml`, `go tool buf`), `golang.org/x/sys/unix`, logrus, kingpin v2, testify.
 
@@ -16,21 +16,21 @@ The roadmap's branch rules and shared contract apply. In addition:
 
 - **Code base:** percona/pmm `main` at `122590fc6` or later, through the integration branch `PMM-15976-script-runs`. Two branches and two PRs into it:
   - `PMM-15977-run-script-protocol` for [Task 1](#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds), PR `PMM-15977 Add the run_script protocol`, merged first, because [plan 02](02-managed-runs-api.md) starts from it ([00](00-roadmap.md#plans-and-order));
-  - `PMM-15977-run-script` for [Tasks 2](#task-2-settings-for-slots-and-queue) to [10](#task-10-the-guide-for-agents), cut after the first PR is merged.
-- **The security design review.** [Task 4](#task-4-the-run-directory-the-process-and-the-stop) (the process-group stop) and [Task 7](#task-7-readrunfile-confined) (the confined file read) build parts of [ADR-06](../adr/ADR-06-stop-and-containment.md) and [ADR-07](../adr/ADR-07-run-as-user.md) before the review ([00](00-roadmap.md#plans-and-order)); the review can change them, and a change comes back to this plan through a pmm-specs PR.
+  - `PMM-15977-run-script` for [Tasks 2](#task-2-a-sentinel-error-for-an-unimplemented-answer) to [10](#task-10-the-guide-for-agents), cut after the first PR is merged.
+- **The security design review.** [Task 4](#task-4-the-run-directory-the-process-and-the-stop) (the process-group stop) and [Task 7](#task-7-readrunfile-confined) (the confined file read) build parts of [ADR-06](../adr/ADR-06-stop-and-containment.md) before the review ([00](00-roadmap.md#plans-and-order)); the review can change them, and a change comes back to this plan through a pmm-specs PR.
 - **Nothing outside `run_script` changes behavior.** `agent/runner/runner.go`, `agent/runner/jobs/` and `processJobsResults` (`agent/client/client.go:401-417`) stay as they are; backup jobs keep their unacknowledged delivery ([ADR-02](../adr/ADR-02-job-type-on-the-jobs-channel.md)).
-- **Not in this plan ([plan 03](03-containment.md)):** control groups, the unit file, `run_as`, `--scripts-disabled`, the leftover-process sweep at start-up and by the environment mark, and the host facts of `ListRunsResponse` (`user`, `contained`, `disabled`, `capacity`, `queue`). Until [plan 03](03-containment.md):
-  - a request with `run_as` set is refused with `run_as needs a pmm-agent that runs as root` when pmm-agent is not root, and ends `prepare_failed` with `run_as is not supported by this pmm-agent` when it is;
-  - a request with `memory_max` set is refused with `memory_max needs a host where runs are contained`, because no run is contained before [plan 03](03-containment.md);
-  - the host facts are left at their zero values. The integration branch is not released in between.
-- **`oom_score_adj` is this plan's.** Every run gets `oom_score_adj` 1000 from the launcher that starts its program ([Task 4](#task-4-the-run-directory-the-process-and-the-stop)), contained or not; [plan 03](03-containment.md) does not repeat it.
+- **Not in this plan ([plan 03](03-containment.md)):** the unit file, the host switch `--scripts-enabled`, the sweep of left-over processes at start-up, the kill by the environment mark at the end of a run, and the host fact `user`. Until [plan 03](03-containment.md):
+  - pmm-agent reports `enabled` as true in `ListRunsResponse`, so that the integration branch can run scripts between the two plans. [Plan 03 Task 5](03-containment.md#task-5-the-host-switch) replaces that with the switch's value, which is false by default;
+  - `user` is left empty. The integration branch is not released in between.
+- **Not in the first release at all:** `run_as`, `memory_max`, `stdin`, a control group per run, and flags for the two per-host limits ([spec §14](../spec.md#14-not-in-scope)). The protocol has no field for them, and each is additive later.
+- **`oom_score_adj` is this plan's.** Every run gets `oom_score_adj` 1000 from the launcher that starts its program ([Task 4](#task-4-the-run-directory-the-process-and-the-stop)); [plan 03](03-containment.md) does not repeat it.
 - **Limits are named constants in one place:** a new file `api/agent/v1/scripts.go`, beside the protocol. pmm-managed ([plan 02](02-managed-runs-api.md)) imports the values both sides check and keeps only its own.
 - **Linux only.** On other systems `Manager.Start` refuses every run at once with `script runs need Linux`, which pmm-managed records as `not_started`; pmm-agent already builds elsewhere through stubs such as `utils/pdeathsig/pdeathsig.go` (`//go:build !linux`) [V].
 - **Version gate.** pmm-managed sends `run_script` only to pmm-agents at or above the gate of [plan 02](02-managed-runs-api.md), which names the release that ships this plan. Nothing in pmm-agent checks a version.
 - **pmm-managed waits at most 10 s** for the answer to each request it sends for script runs: start, stop, list, read file ([plan 02](02-managed-runs-api.md)). Every handler here answers from memory, or from one read of at most 2 MiB, well inside that.
 - **The request loop never waits.** `processChannelRequests` (`agent/client/client.go:568-655`) is the only reader of the channel's requests, and a handler that blocks there stalls the connection (`agent/AGENTS.md`, "The request loop must never block indefinitely"). `Start`, `Stop` and `ListRuns` return at once; `ReadRunFile` is answered from its own goroutine.
 - **Code form.** The sketches below follow the repository's rules (root `AGENTS.md`, Code Style; `.golangci.yml`): no named results, comments above a line, not beside it. New files carry the license header of their tree (`.licenserc.yaml`): AGPL-3.0 under `api/` and `managed/`, Apache-2.0 under `agent/` and `utils/`.
-- **Tests:** single packages with `go test -race -count=1 -run '<names>' ./agent/runner/scripts/` from the repository root (one Go module, `go.mod`); the whole agent with `cd agent && make test` (`agent/Makefile:66`, race detector, `-p 1`). The agent's tests run with `-timeout=80s` per package (`agent/Makefile:64`), so the package's tests together stay well under 80 s under `-race`: the grace period, the drain time, the shutdown budget and the keep period come from `Config` ([Task 6](#task-6-the-manager-slots-queue-stop-list-directories)), and tests set them to tens of milliseconds; only [Task 4](#task-4-the-run-directory-the-process-and-the-stop)'s escalation test waits for the real 5 s. The agent CI job runs on an Ubuntu host, not in a container (`.github/workflows/agent.yml:34,82`) [V], so process tests run there. Before each PR: `make gen` (runs `buf breaking` against `api/descriptor.bin`, `api/Makefile:6`), `make check` (buf lint, golangci-lint, go-sumtype, `Makefile.include:49-52`), `make prepare-pr` (`Makefile.include:75`).
+- **Tests:** single packages with `go test -race -count=1 -run '<names>' ./agent/runner/scripts/` from the repository root (one Go module, `go.mod`); the whole agent with `cd agent && make test` (`agent/Makefile:66`, race detector, `-p 1`). The agent's tests run with `-timeout=80s` per package (`agent/Makefile:64`), so the package's tests together stay well under 80 s under `-race`: the grace period, the drain time, the shutdown budget and the keep period come from `Config` ([Task 6](#task-6-the-manager-slots-queue-stop-list-directories)), and tests set them to tens of milliseconds; only [Task 4](#task-4-the-run-directory-the-process-and-the-stop)'s escalation test waits for the real 5 s. The agent CI job runs on an Ubuntu host, not in a container (`.github/workflows/agent.yml:34,82`) [V], so process tests run there. Before each PR: `make gen` (runs `buf breaking` against `api/descriptor.bin`, `api/Makefile:6`), `make check` (buf lint, golangci-lint, go-sumtype, `Makefile.include:49-52`), and what the "Verifying a change" section of percona/pmm's `AGENTS.md` asks for the areas touched ([00](00-roadmap.md#branch-and-pr-rules)).
 
 ## Review Focus
 
@@ -41,17 +41,20 @@ The roadmap's branch rules and shared contract apply. In addition:
 5. **A pmm-managed replica that does not know `JobMessagesRequest`** (mixed versions in HA). Expected: pmm-agent waits, with a growing pause, before it sends again. Test: `TestScriptMessagesUnimplementedBacksOff` ([Task 8](#task-8-the-client-routing-and-acknowledged-delivery)).
 6. **A run still waiting for a slot when pmm-managed asks.** Expected: it is in `ListRunsResponse` as `waiting`, so it is never marked lost by mistake ([ADR-03](../adr/ADR-03-at-most-once.md)). Test: `TestListRunsPhases` ([Task 6](#task-6-the-manager-slots-queue-stop-list-directories)).
 7. **A stop of a waiting run, and a wait longer than `start_within`.** Expected: `stopped` and `expired` respectively, without a slot and without a process. Tests: `TestStopWhileWaiting`, `TestExpiredWhenNoSlot` ([Task 6](#task-6-the-manager-slots-queue-stop-list-directories)).
-8. **A script that ignores SIGTERM, a grandchild that keeps the pipes open, and a script that does not read its `stdin`.** Expected: SIGKILL to the group after the grace period; the run ends at most 2 s after its process, whatever holds the pipes. Tests: `TestStopEscalatesToKill`, `TestRunEndsWhileGrandchildHoldsPipe`, `TestRunEndsWithUnreadStdin` ([Task 4](#task-4-the-run-directory-the-process-and-the-stop)).
+8. **A script that ignores SIGTERM, and a grandchild that keeps the pipes open.** Expected: SIGKILL to the group after the grace period; the run ends at most 2 s after its process, whatever holds the pipes. Tests: `TestStopEscalatesToKill`, `TestRunEndsWhileGrandchildHoldsPipe` ([Task 4](#task-4-the-run-directory-the-process-and-the-stop)).
 9. **A request that sets `PATH`, `LD_PRELOAD` or `PMM_RUN_ID`, or whose `command` and `env` exceed 64 KiB, or whose `start_within` exceeds 24 h.** Expected: refused before anything is written. Tests: `TestParseRequestRefusedEnv`, `TestParseRequestSizes`, `TestParseRequestLimits` ([Task 3](#task-3-checking-a-request)).
 10. **Output with NUL bytes or bytes that are not UTF-8.** Expected: both replaced, so that one chunk cannot fail its store for ever. Test: `TestPumpReplaces` ([Task 5](#task-5-output-the-bounded-outbox-and-batches)).
 11. **A file read through a symbolic link, a hard link, a FIFO, a directory or `..`.** Expected: an error, and no file outside `out/` is read. Test: `TestReadRunFileConfined` ([Task 7](#task-7-readrunfile-confined)).
-12. **`systemctl stop pmm-agent` with runs in flight.** Expected: every run is killed at once and ends `lost` with `pmm-agent was stopped`; pmm-agent waits at most 5 s for acknowledgments and exits, inside supervisord's `stopwaitsecs = 10` on PMM Server's own pmm-agent (`managed/services/supervisord/pmm_config.go:188`); what was acknowledged before the exit is all there is. Tests: `TestShutdownWithinDeadline`, `TestShutdownWithoutConnection` ([Task 9](#task-9-shutdown-reload-and-temporary-files)).
+12. **`systemctl stop pmm-agent` with runs in flight.** Expected: every run is killed at once and ends `lost` with `pmm-agent was stopped`; pmm-agent waits at most 5 s for acknowledgments and exits, inside supervisord's `stopwaitsecs = 10` on PMM Server's own pmm-agent (`managed/services/supervisord/pmm_config.go:188`); what was acknowledged before the exit is all there is. The packaged unit sets no `KillMode`, so systemd signals pmm-agent and every script in the same millisecond, and a script can exit before pmm-agent's own handler has run: such a run still ends `lost`, not `failed`. Tests: `TestShutdownWithinDeadline`, `TestShutdownWithoutConnection`, `TestSignalBeforeShutdownIsLost` ([Task 9](#task-9-shutdown-reload-and-temporary-files)).
 13. **A configuration reload with runs in flight.** Expected: the runs go on; their output and results reach pmm-managed over the connection after the reload. Tests: `TestScriptMessagesSurviveNewClient` ([Task 8](#task-8-the-client-routing-and-acknowledged-delivery)), `TestCleanupTmpKeepsRunScript` ([Task 9](#task-9-shutdown-reload-and-temporary-files)).
 14. **The same `job_id` sent twice.** Expected: the second start is refused; one process. Test: `TestDuplicateStartRefused` ([Task 6](#task-6-the-manager-slots-queue-stop-list-directories)).
 15. **A command that names one of its own files.** Expected: `["sh", "wrapper.sh"]` finds `wrapper.sh`, because the working directory is the run directory. Test: `TestProcessFindsItsFiles` ([Task 4](#task-4-the-run-directory-the-process-and-the-stop)).
 16. **A run that fills the host's memory.** Expected: the kernel picks the run first, through `oom_score_adj` 1000, which a launcher sets before the program's first instruction, so no child is born without it (the measurement is T5, [plan 06](06-verification.md)). Tests: `TestOOMScoreAdj`, `TestLauncherFailure` ([Task 4](#task-4-the-run-directory-the-process-and-the-stop)).
-17. **Secrets in logs.** Expected: `stdin`, `env` values and file contents never appear in pmm-agent's or pmm-managed's message logs (T13, the log part). Test: `TestRedactRunScript` ([Task 1](#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds)).
-18. **Results that pmm-managed does not acknowledge while it keeps sending starts.** Expected: a run holds its place in the host's limits until its result is answered, so pmm-agent refuses a start rather than know more than `Capacity` + `Queue` runs, and the kept tails stay bounded. Test: `TestUnansweredRunsCount` ([Task 6](#task-6-the-manager-slots-queue-stop-list-directories)).
+17. **Secrets in logs.** Expected: `env` values and file contents never appear in pmm-agent's or pmm-managed's message logs (T13, the log part). Test: `TestRedactRunScript` ([Task 1](#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds)).
+18. **Results that pmm-managed does not acknowledge while it keeps sending starts.** Expected: a run holds its place in the host's limits until its result is answered, so pmm-agent refuses a start rather than know more than `RunScriptCapacity` + `RunScriptQueue` runs, and the kept tails stay bounded. Test: `TestUnansweredRunsCount` ([Task 6](#task-6-the-manager-slots-queue-stop-list-directories)).
+19. **`HOME` under the packaged unit.** The unit has no `User=`, and systemd sets `HOME` only for units that have one, so pmm-agent has none there. Expected: a run gets the home directory of pmm-agent's user from the host's user database, never an empty value. Test: `TestProcessHome` ([Task 4](#task-4-the-run-directory-the-process-and-the-stop)).
+20. **What ran on this host, and when.** The owner of a database host often has no access to PMM Server, and the record there is deleted after the retention. Expected: pmm-agent's log has one info line when a run starts and one when it ends, with no arguments, no environment and no file content. Test: `TestRunLogLines` ([Task 6](#task-6-the-manager-slots-queue-stop-list-directories)).
+21. **An `Unimplemented` answer told from any other error.** Expected: by `errors.Is` against a sentinel, never by the error's text. Test: `TestUnimplementedIsSentinel` ([Task 2](#task-2-a-sentinel-error-for-an-unimplemented-answer)).
 
 ---
 
@@ -83,22 +86,14 @@ Numbers are taken after the highest one in each oneof at `122590fc6` [V]: `Start
       string content = 2 [(extensions.v1.sensitive) = REDACT_TYPE_FULL];
       // Owner bits only: 0400, 0500, 0600 or 0700. 0 means 0600.
       uint32 mode = 3;
-      // pmm-managed stores neither the content nor its hash. pmm-agent treats the file like any other.
-      bool sensitive = 4;
     }
     repeated File files = 1;
     // The program and its arguments. pmm-agent never passes them through a shell.
     repeated string command = 2;
     map<string, string> env = 3 [(extensions.v1.sensitive) = REDACT_TYPE_FULL];
-    // Text, written to the process's standard input, which is then closed.
-    string stdin = 4 [(extensions.v1.sensitive) = REDACT_TYPE_FULL];
-    // Empty means pmm-agent's own user.
-    string run_as = 5;
-    google.protobuf.Duration start_within = 6;
-    int64 max_output_bytes = 7;
-    google.protobuf.Duration keep_files_for = 8;
-    // Bytes; 0 means no limit.
-    int64 memory_max = 9;
+    google.protobuf.Duration start_within = 4;
+    int64 max_output_bytes = 5;
+    google.protobuf.Duration keep_files_for = 6;
   }
   // oneof job:
     RunScript run_script = 15;
@@ -108,14 +103,15 @@ Numbers are taken after the highest one in each oneof at `122590fc6` [V]: `Start
     enum Outcome {
       OUTCOME_UNSPECIFIED = 0;
       OUTCOME_SUCCEEDED = 1;
+      // Exited with another code than 0, was killed by a signal pmm-agent did not send, or reached
+      // its time limit. The reason says which.
       OUTCOME_FAILED = 2;
       // Stopped on request.
       OUTCOME_STOPPED = 3;
-      OUTCOME_TIMED_OUT = 4;
-      OUTCOME_EXPIRED = 5;
-      OUTCOME_PREPARE_FAILED = 6;
+      OUTCOME_EXPIRED = 4;
+      OUTCOME_PREPARE_FAILED = 5;
       // pmm-agent ended the run itself because it was stopping.
-      OUTCOME_LOST = 7;
+      OUTCOME_LOST = 6;
     }
     Outcome outcome = 1;
     // -1 when the process did not exit by itself, or never started.
@@ -191,12 +187,10 @@ message ListRunsResponse {
     Phase phase = 2;
   }
   repeated Run runs = 1;
-  // Host facts, filled by plan 03.
+  // Host facts. The user pmm-agent runs as; filled by plan 03.
   string user = 2;
-  bool contained = 3;
-  bool disabled = 4;
-  uint32 capacity = 5;
-  uint32 queue = 6;
+  // Script runs are enabled on this host. True until plan 03 adds the switch, which is off by default.
+  bool enabled = 3;
 }
 
 // ReadRunFileRequest is a ServerMessage: list out/, or read one file of it.
@@ -242,7 +236,6 @@ message ReadRunFileResponse {
 const (
 	RunScriptMaxFilesBytes         = 1 << 20
 	RunScriptMaxFiles              = 64
-	RunScriptMaxStdinBytes         = 1 << 20
 	RunScriptMaxCommandEnvBytes    = 64 << 10
 	RunScriptDefaultTimeout        = 24 * time.Hour
 	RunScriptMaxTimeout            = 7 * 24 * time.Hour
@@ -253,8 +246,8 @@ const (
 	RunScriptDefaultFileMode       = 0o600
 	RunScriptDefaultKeepFilesFor   = time.Hour
 	RunScriptMaxKeepFilesFor       = 24 * time.Hour
-	RunScriptDefaultCapacity       = 16
-	RunScriptDefaultQueue          = 256
+	RunScriptCapacity              = 16
+	RunScriptQueue                 = 64
 	RunScriptRunQueueBytes         = 4 << 20
 	RunScriptHostQueueBytes        = 32 << 20
 	RunScriptKeptTailBytes         = 64 << 10
@@ -263,44 +256,51 @@ const (
 	RunScriptShutdownTimeout       = 5 * time.Second
 	RunScriptMaxReadBytes          = 2 << 20
 	RunScriptOOMScoreAdj           = 1000
-	RunScriptPidsMax               = 4096
+	RunScriptSignalHold            = time.Second
+	RunScriptSweepBudget           = 15 * time.Second
 
 	RunScriptIDEnv        = "PMM_RUN_ID"
+	RunScriptAgentIDEnv   = "PMM_RUN_AGENT_ID"
 	RunScriptDirEnv       = "PMM_RUN_DIR"
 	RunScriptOutputDirEnv = "PMM_RUN_OUTPUT_DIR"
 )
 ```
 
-- `files[].content` and `stdin` are text: `string` fields, so the redaction covers them and Go's protobuf refuses one that is not valid UTF-8 [I]. Binary content is not carried in the first release.
+- `RunScriptCapacity` and `RunScriptQueue` are constants, not settings: no host has shown that it needs other values, and a flag that ships has to be kept ([spec §6.2](../spec.md#62-what-a-run-is)). Both sides know the numbers, so they are not host facts either.
+- `files[].content` is text: a `string` field, so the redaction covers it and Go's protobuf refuses one that is not valid UTF-8 [I]. Binary content is not carried in the first release.
 
-- [ ] **Step 1: Write the failing redaction test.** `TestRedactRunScript` in `utils/logger/protobuf_test.go`: a `ServerMessage` with a `StartJobRequest` whose `run_script` has `stdin`, one `env` value and one file content each set to a distinct secret. `prototext.Format(logger.RedactMessage(msg))` contains none of the three secrets, and still contains the env name, the file name and the command. This is the format both channels log whole messages in, at debug level (`agent/client/channel/channel.go:338-345`, `managed/services/agents/channel/channel.go:228-232, 263-267`) [V]; `RedactMessage` walks lists and maps of messages (`utils/logger/protobuf.go:55-101`) and redacts string, repeated-string and map-string values that carry the option (`:120-166`) [V].
+- [ ] **Step 1: Write the failing redaction test.** `TestRedactRunScript` in `utils/logger/protobuf_test.go`: a `ServerMessage` with a `StartJobRequest` whose `run_script` has one `env` value and one file content each set to a distinct secret. `prototext.Format(logger.RedactMessage(msg))` contains neither secret, and still contains the env name, the file name and the command. This is the format both channels log whole messages in, at debug level (`agent/client/channel/channel.go:338-345`, `managed/services/agents/channel/channel.go:228-232, 263-267`) [V]; `RedactMessage` walks lists and maps of messages (`utils/logger/protobuf.go:55-101`) and redacts string, repeated-string and map-string values that carry the option (`:120-166`) [V].
 - [ ] **Step 2: Write the failing channel tests.**
   - `agent/client/channel/channel_test.go`: `TestServerRequestListRuns`, `TestServerRequestReadRunFile` (the fake server sends the request; `channel.Requests()` yields the payload with its id); `TestJobMessagesAcknowledged` (`SendAndWaitResponse(ctx, &agentv1.JobMessagesRequest{...})` returns the server's `*agentv1.JobMessagesResponse`). Use the existing `setup(t, connect, ...)` helper, as `TestAgentRequest` (:165) does.
   - `managed/services/agents/channel/channel_test.go`: `TestAgentRequestJobMessages` (the agent's request reaches `Requests()`), `TestServerRequestListRuns` (`SendAndWaitResponse` returns the agent's `*agentv1.ListRunsResponse`), `TestServerRequestReadRunFile`.
 - [ ] **Step 3: Run them:** `go test -count=1 -run TestRedactRunScript ./utils/logger/ && go test -race -count=1 -run 'ListRuns|ReadRunFile|JobMessages' ./agent/client/channel/ ./managed/services/agents/channel/` → FAIL to compile (`undefined: agentv1.StartJobRequest_RunScript`, `agentv1.ListRunsRequest`).
 - [ ] **Step 4: Implement.** The proto additions above, with a comment on every message and field; `agent.go`; `scripts.go`; the channel cases; the `handler.go` stub. Run `make gen`. It runs `go tool buf breaking --against descriptor.bin` first (`api/Makefile:6`) and must report nothing.
 - [ ] **Step 5: Run again:** the commands of Step 3 → PASS. `go tool buf lint -v api` → no findings (nested enum values carry the enum's prefix and a `_UNSPECIFIED` zero, as `SYSTEM_SERVICE_*` at `agent.proto:348-352` does). `make check` → no new findings, go-sumtype included (`Makefile.include:52`). `go build ./...` → the whole tree builds.
-- [ ] **Step 6: Commit** `PMM-15977 Add the run_script protocol`, signed off (`git commit -s`). Open the PR from `PMM-15977-run-script-protocol` into `PMM-15976-script-runs` and merge it before [Task 2](#task-2-settings-for-slots-and-queue)'s branch is cut.
+- [ ] **Step 6: Commit** `PMM-15977 Add the run_script protocol`, signed off (`git commit -s`). Open the PR from `PMM-15977-run-script-protocol` into `PMM-15976-script-runs` and merge it before [Task 2](#task-2-a-sentinel-error-for-an-unimplemented-answer)'s branch is cut.
 
 ---
 
-### Task 2: Settings for slots and queue
+### Task 2: A sentinel error for an `Unimplemented` answer
 
 **Files:**
-- Modify: `agent/config/config.go` (`Config` :172-203, flags next to `runner-capacity` :502-505)
-- Modify: `documentation/docs/use/commands/pmm-agent.md` (the options table from :45)
-- Test: `agent/config/config_test.go` (`TestGet` :116, `TestMergeFlags` :615)
+- Modify: `agent/client/channel/channel.go` (`runReceiver`, the `Unimplemented` branch :434-440)
+- Test: `agent/client/channel/channel_test.go`
 
 **Interfaces:**
-- `type Scripts struct { Capacity uint16 \`yaml:"capacity,omitempty"\`; Queue uint16 \`yaml:"queue,omitempty"\` }` and a field `Scripts Scripts \`yaml:"scripts,omitempty"\`` in `Config`. Plan 03 adds `Disabled` to the same struct.
-- Flags `--scripts-capacity` (`PMM_AGENT_SCRIPTS_CAPACITY`) and `--scripts-queue` (`PMM_AGENT_SCRIPTS_QUEUE`), `Uint16Var`, **no kingpin default**: 0 means the default of `api/agent/v1/scripts.go`, as `runner-capacity` does (`agent/runner/runner.go:88-90`) [V]. A flag default would overwrite the file's value on `MergeFlags` (`config.go:403-425`, which handles the one setting that has a default) [V].
-- The values are read when pmm-agent starts. A reload does not change them ([Task 9](#task-9-shutdown-reload-and-temporary-files)).
 
-- [ ] **Step 1: Write failing tests.** In `TestGet`: a config file with `scripts: {capacity: 4, queue: 8}` gives 4 and 8; the flags win over the file; the environment variables are read. In `TestMergeFlags`: a file with `scripts.capacity: 4` and no flag keeps 4.
-- [ ] **Step 2: Run:** `go test -race -count=1 -run 'TestGet|TestMergeFlags' ./agent/config/` → FAIL (unknown field `Scripts`).
-- [ ] **Step 3: Implement** the struct, the field and the two flags. Add both flags to the options table of `pmm-agent.md`, with their variables, defaults, and that a change applies after a restart of pmm-agent.
-- [ ] **Step 4: Run** the same command → PASS.
-- [ ] **Step 5: Commit** `PMM-15977 Add script slot and queue settings`.
+```go
+// ErrUnimplemented is what a sender gets when pmm-managed answered Unimplemented for its request:
+// a replica of an older version that does not know the payload type.
+var ErrUnimplemented = errors.New("pmm-managed does not handle this message type")
+```
+
+Today the branch cancels the waiting sender with a plain `fmt.Errorf("unimplemented: failed to handle received message %s", msg)` (:438) [V], so a caller could only match the text. The delivery loop of [Task 8](#task-8-the-client-routing-and-acknowledged-delivery) treats this answer differently from every other error: it waits and sends again on the same connection, where any other error gives the connection up. It tests for the sentinel with `errors.Is`.
+
+- [ ] **Step 1: Write the failing test.** `TestUnimplementedIsSentinel`: the fake server answers a request with a status of code `Unimplemented`; `SendAndWaitResponse` returns an error for which `errors.Is(err, channel.ErrUnimplemented)` is true, and whose text still names the message. A request that fails for another reason does not match.
+- [ ] **Step 2: Run:** `go test -race -count=1 -run TestUnimplementedIsSentinel ./agent/client/channel/` → FAIL (undefined: `channel.ErrUnimplemented`).
+- [ ] **Step 3: Implement.** The variable, and `%w` in the branch. Nothing else in the branch changes: the warning and the `continue` stay.
+- [ ] **Step 4: Run** the same command → PASS, and the package's other tests with it.
+- [ ] **Step 5: Commit** `PMM-15977 Name the Unimplemented answer`.
 
 ---
 
@@ -319,13 +319,10 @@ type Request struct {
 	Files          []File
 	Command        []string
 	Env            map[string]string
-	Stdin          string
-	RunAs          string
 	Timeout        time.Duration
 	StartWithin    time.Duration
 	MaxOutputBytes int64
 	KeepFilesFor   time.Duration
-	MemoryMax      int64
 }
 
 // File is one file of a request.
@@ -343,19 +340,17 @@ func ParseRequest(jobID string, timeout *durationpb.Duration, p *agentv1.StartJo
 Rules, each with its own error text:
 - `jobID` is one path component: not empty, not `.` or `..`, no `/` and no NUL. It names the run directory. pmm-managed sends the caller's UUID.
 - `command` has at least one element; no element holds a NUL.
-- Each file name is one path component, is not `out` (the output directory), and appears once. A request has at most `RunScriptMaxFiles` (64) files. All names and contents together are at most `RunScriptMaxFilesBytes`: a name takes room in the request as content does. Mode: 0 becomes 0600; otherwise one of 0400, 0500, 0600 and 0700; anything else is refused.
+- Each file name is one path component, holds no NUL, is not `out` (the output directory), and appears once. A request has at most `RunScriptMaxFiles` (64) files. All names and contents together are at most `RunScriptMaxFilesBytes`: a name takes room in the request as content does. Mode: 0 becomes 0600; otherwise one of 0400, 0500, 0600 and 0700; anything else is refused.
 - An `env` name is not empty and holds no `=` or NUL; a value holds no NUL. Refused names: `PATH`, any name starting with `PMM_RUN_`, any name starting with `LD_` ([spec §6.2](../spec.md#62-what-a-run-is)). That is hygiene, not a control: the command may be any program.
-- `stdin` is at most `RunScriptMaxStdinBytes`.
 - `command` and `env` together are at most `RunScriptMaxCommandEnvBytes`, counted as the bytes of every command element plus every env name and value. These counts leave out what the encoding adds for each element, so they do not bound the message by themselves, and pmm-agent cannot check the size of a message it could not receive: gRPC's default receive limit of 4 MiB, which nothing in `agent/` raises [I], ends the stream on a larger one. So pmm-managed also measures the whole `StartJobRequest` before it sends it, and refuses one above 3 MiB ([plan 02 Task 5](02-managed-runs-api.md#task-5-startrun-and-getrun)).
 - `timeout`: `handleStartJobRequest` refuses an invalid or absent duration with `CheckValid` before this is called (`agent/client/client.go:792-795`) [V]; an explicit 0 becomes `RunScriptDefaultTimeout`; above `RunScriptMaxTimeout` is refused. pmm-managed always sends one.
 - `start_within`: 0 becomes `RunScriptDefaultStartWithin`; negative, or above `RunScriptMaxStartWithin`, is refused.
 - `max_output_bytes`: 0 becomes `RunScriptDefaultMaxOutputBytes`; negative, or above `RunScriptMaxOutputBytes`, is refused.
 - `keep_files_for`: 0 becomes `RunScriptDefaultKeepFilesFor`; negative, or above `RunScriptMaxKeepFilesFor`, is refused.
-- `memory_max`: negative is refused. Whether the host can apply it is the `Manager`'s check ([Task 6](#task-6-the-manager-slots-queue-stop-list-directories)); the 16 MiB floor is pmm-managed's.
 
 pmm-managed applies the same constants first; pmm-agent checks again and applies the defaults to a zero, so that a run never goes without a limit.
 
-- [ ] **Step 1: Write failing tests.** `TestParseRequestDefaults` (explicit zero values become the constants); `TestParseRequestRefusedEnv` (table: `PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `PMM_RUN_ID`, `PMM_RUN_X`, `A=B`, an empty name → each refused; `PMM_RUNNER`, `MY_LD_X` → accepted); `TestParseRequestFiles` (`../x`, `a/b`, `out`, `.`, a duplicate name, mode 0644, mode 0200, 1 MiB + 1 byte of content in total, names and contents of 1 MiB + 1 byte together, 65 files → refused; mode 0400, two files whose names and contents make exactly 1 MiB, and 64 empty files → accepted); `TestParseRequestSizes` (a command of 32 KiB and env of 32 KiB + 1 byte → refused; exactly 64 KiB → accepted; stdin 1 MiB + 1 byte → refused); `TestParseRequestLimits` (timeout 7 days + 1 s, `start_within` 24 h + 1 s, `keep_files_for` 24 h + 1 s, `max_output_bytes` 100 MiB + 1, negative values, empty command, a NUL in an argument → refused; each maximum exactly → accepted); `TestParseRequestJobID` (`""`, `..`, `a/b` → refused).
+- [ ] **Step 1: Write failing tests.** `TestParseRequestDefaults` (explicit zero values become the constants); `TestParseRequestRefusedEnv` (table: `PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `PMM_RUN_ID`, `PMM_RUN_X`, `A=B`, an empty name → each refused; `PMM_RUNNER`, `MY_LD_X` → accepted); `TestParseRequestFiles` (`../x`, `a/b`, `out`, `.`, a duplicate name, mode 0644, mode 0200, 1 MiB + 1 byte of content in total, names and contents of 1 MiB + 1 byte together, 65 files → refused; mode 0400, two files whose names and contents make exactly 1 MiB, and 64 empty files → accepted); `TestParseRequestSizes` (a command of 32 KiB and env of 32 KiB + 1 byte → refused; exactly 64 KiB → accepted); `TestParseRequestLimits` (timeout 7 days + 1 s, `start_within` 24 h + 1 s, `keep_files_for` 24 h + 1 s, `max_output_bytes` 100 MiB + 1, negative values, empty command, a NUL in an argument → refused; each maximum exactly → accepted); `TestParseRequestJobID` (`""`, `..`, `a/b` → refused).
 - [ ] **Step 2: Run:** `go test -race -count=1 -run TestParseRequest ./agent/runner/scripts/` → FAIL (package does not exist).
 - [ ] **Step 3: Implement** `request.go`.
 - [ ] **Step 4: Run** the same command → PASS.
@@ -389,9 +384,11 @@ func prepare(base string, req *Request) (*runDirs, error)
 func resolveProgram(name, runDir string) (string, error)
 
 // process is one started program.
-type process struct { /* cmd, pid, exited, stdin writer, stdout and stderr read ends */ }
+type process struct { /* cmd, pid, exited, stdout and stderr read ends */ }
 
-func startProcess(req *Request, dirs *runDirs) (*process, error)
+// startProcess starts the program with the fixed environment. agentID goes into the mark, and
+// home is the home directory of pmm-agent's user.
+func startProcess(req *Request, dirs *runDirs, agentID, home string) (*process, error)
 
 // stop sends SIGTERM to the process group, waits up to grace for the program to exit,
 // then sends SIGKILL to the group.
@@ -413,20 +410,22 @@ func Launch(argv []string) error
 
 What `startProcess` sets [V, prototype `agent/runner/jobs/run_script_job.go:147-191` on branch `PMM-15696-proto`, unless marked]:
 - `cmd.Dir = dirs.run`, where the files are: `command: ["bash", "wrapper.sh"]` finds its file. `out/` is the subdirectory for results. The prototype ran in `out/` (:150) [V]; this is a change.
-- `cmd.Env` = `PATH=<fixedPath>`, `HOME=<pmm-agent's HOME>`, `LANG=C.UTF-8`, `PMM_RUN_ID=<job_id>`, `PMM_RUN_DIR=<run dir>`, `PMM_RUN_OUTPUT_DIR=<out dir>`, then the request's `env`. Nothing else of pmm-agent's environment. `fixedPath` is the prototype's `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` (prototype :58). The request may set `HOME` and `LANG`; `os/exec` keeps the last of two equal names [I].
-- **stdin** is an `os.Pipe`: the child gets the read end; pmm-agent writes the request's `stdin` from a goroutine of its own and closes the write end when done, or when the run ends. `cmd.Stdin` is never a Go reader, so `Wait` does not wait for a copy that a script that never reads its `stdin` would hold up [I, `os/exec`].
+- `cmd.Env` = `PATH=<fixedPath>`, `HOME=<home>`, `LANG=C.UTF-8`, `PMM_RUN_ID=<job_id>`, `PMM_RUN_AGENT_ID=<this pmm-agent's id>`, `PMM_RUN_DIR=<run dir>`, `PMM_RUN_OUTPUT_DIR=<out dir>`, then the request's `env`. Nothing else of pmm-agent's environment. `fixedPath` is the prototype's `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` (prototype :58). The request may set `HOME` and `LANG`; `os/exec` keeps the last of two equal names [I].
+- **`HOME` comes from the user database, not from pmm-agent's environment [D].** The packaged unit has no `User=` (`build/packages/config/pmm-agent.service`) [V], and systemd sets `HOME` only for units that have one, so pmm-agent has no `HOME` there and a child given `HOME=$HOME` would get an empty value. The `Manager` looks the home directory up once at start (`os/user.LookupId` of its effective uid) and passes it in; when the user has no entry it is `/`, and the log says so.
+- **`PMM_RUN_AGENT_ID`** is the second half of the mark. [Plan 03](03-containment.md)'s sweep and its kill at the end of a run match on both entries, so that one pmm-agent never touches the runs of another on the same machine.
+- **stdin** is `/dev/null`. The first release carries no `stdin` in a request: a secret travels as a file of mode 0600 ([ADR-08](../adr/ADR-08-script-content-inline.md)).
 - `SysProcAttr{Setpgid: true, Pdeathsig: SIGKILL}`. `Start` and `Wait` run in one goroutine under `runtime.LockOSThread()`, because Pdeathsig fires when the thread that forked the child exits (prototype :170-182). This pins one OS thread per running script: 16 at most.
-- **`oom_score_adj`, set by a launcher [D]**: pmm-agent does not start the program directly. It starts its own binary, as `/proc/self/exe`, with `LauncherArg` and then the resolved program and its arguments. `main` passes those to `Launch` when its first argument is `LauncherArg`, before it parses a flag or reads any configuration (`agent/main.go:26-41`) [V]. `Launch` writes `RunScriptOOMScoreAdj` (1000) to `/proc/self/oom_score_adj` and then replaces itself with the program (`syscall.Exec`): the same process, so the same directory, environment, process group, `Pdeathsig` and, on a contained host, control group. The value is therefore set before the program's first instruction and every child inherits it, so that when the host runs out of memory the kernel takes the run before the database or pmm-agent ([spec §6.2](../spec.md#62-what-a-run-is)). Raising the value needs no privilege [I]. Writing it from pmm-agent after `Start` instead would leave a moment in which a program that forks at once has children with pmm-agent's own value. `startProcess` gives the launcher a pipe as file descriptor 3, which the launcher marks close-on-exec: an end of file means the program is running, and anything else is the launcher's error, with which the run ends `prepare_failed`. So no program runs without the value. This is the only place it is set, contained or not; [plan 03](03-containment.md) does not repeat it. `/proc/self/exe` still names the running binary after an upgrade has replaced the file on disk [I]. With `run_as` ([plan 03](03-containment.md)) the launcher already runs as the run's user, who must be able to execute pmm-agent's binary; [plan 03](03-containment.md) tests that.
+- **`oom_score_adj`, set by a launcher [D]**: pmm-agent does not start the program directly. It starts its own binary, as `/proc/self/exe`, with `LauncherArg` and then the resolved program and its arguments. `main` passes those to `Launch` when its first argument is `LauncherArg`, before it parses a flag or reads any configuration (`agent/main.go:26-41`) [V]. `Launch` writes `RunScriptOOMScoreAdj` (1000) to `/proc/self/oom_score_adj` and then replaces itself with the program (`syscall.Exec`): the same process, so the same directory, environment, process group and `Pdeathsig`. The value is therefore set before the program's first instruction and every child inherits it, so that when the host runs out of memory the kernel takes the run before the database or pmm-agent ([spec §6.2](../spec.md#62-what-a-run-is)). Raising the value needs no privilege [I]. Writing it from pmm-agent after `Start` instead would leave a moment in which a program that forks at once has children with pmm-agent's own value. `startProcess` gives the launcher a pipe as file descriptor 3, which the launcher marks close-on-exec: an end of file means the program is running, and anything else is the launcher's error, with which the run ends `prepare_failed`. So no program runs without the value. This is the only place it is set; [plan 03](03-containment.md) does not repeat it. `/proc/self/exe` still names the running binary after an upgrade has replaced the file on disk [I].
 - stdout and stderr are `os.Pipe` write ends, closed in pmm-agent after `Start`.
 - `resolveProgram` does not use `exec.LookPath`, which searches pmm-agent's own `PATH` [I, stdlib], but walks `fixedPath`.
 
 The end of a run, however it ends:
 - On a stop or the time limit: `stop(grace)` with `RunScriptStopGrace` [V, prototype :334-342]. A stop needs no slot.
-- After the program has exited and **before it is reaped**: pmm-agent learns of the exit with `waitid(P_PID, pid, WEXITED|WNOWAIT)`, sends SIGKILL to the process group for any member still in it, and only then reaps the leader. While the leader is unreaped its process group id cannot be given to another process [I], so the kill cannot reach a stranger. [Plan 03](03-containment.md) adds the kill of everything left in the run's control group, or carrying its mark.
+- After the program has exited and **before it is reaped**: pmm-agent learns of the exit with `waitid(P_PID, pid, WEXITED|WNOWAIT)`, sends SIGKILL to the process group for any member still in it, and only then reaps the leader. While the leader is unreaped its process group id cannot be given to another process [I], so the kill cannot reach a stranger. [Plan 03](03-containment.md) adds the kill of everything that still carries the run's mark.
 - The output readers get 2 s after that; then the read ends are closed (prototype `drainGracePeriod`, :56).
 - Everything in the run directory is removed except `out/`: the request's files and anything else the script left there. `out/` is removed at once when empty, otherwise when `keep_files_for` has passed ([Task 6](#task-6-the-manager-slots-queue-stop-list-directories) owns the timer).
 
-Outcomes this task produces: `succeeded` (exit 0), `failed` (any other exit, or a signal not sent by pmm-agent: `exit_code -1`, reason `killed by signal <name>`), `stopped`, `timed_out`, and `prepare_failed` when a directory or a file cannot be written, the program does not resolve, `run_as` is set on a root pmm-agent (until [plan 03](03-containment.md)), `Start` fails, or the launcher reports an error.
+Outcomes this task produces: `succeeded` (exit 0); `failed` (any other exit; a signal not sent by pmm-agent, with `exit_code -1` and the reason `killed by signal <name>`; or the time limit, with `exit_code -1` and the reason `timed out after <limit>`); `stopped`; and `prepare_failed` when a directory or a file cannot be written, the program does not resolve, `Start` fails, or the launcher reports an error. There is no outcome of its own for the time limit: the only caller reads it as a failure, and the reason carries the limit ([spec §6.2](../spec.md#62-what-a-run-is)). A run that ended by a signal pmm-agent did not send is held for a moment before its result is built ([Task 9](#task-9-shutdown-reload-and-temporary-files)).
 
 The time limit runs from the start of the process, not from the request: the wait for a slot is `start_within`'s ([Task 6](#task-6-the-manager-slots-queue-stop-list-directories)).
 
@@ -435,9 +434,9 @@ The time limit runs from the start of the process, not from the request: the wai
 - [ ] **Step 1: Write failing tests** (real processes, `/bin/sh`):
   - `TestPrepareModes`: the run directory and `out/` are 0700, a file without a mode is written into the run directory with 0600; a second `prepare` with the same id fails.
   - `TestProcessFindsItsFiles`: files `wrapper.sh` and `args.json`, command `["sh", "wrapper.sh"]`; the wrapper reads `args.json` by its plain name, writes `$PMM_RUN_OUTPUT_DIR/r`, and `pwd` prints `$PMM_RUN_DIR` → succeeded; after the end only `out/r` is left.
-  - `TestProcessEnvironment`: a script that prints `env` shows exactly the six fixed names plus the request's, and no variable of the test process (set `PMM_TEST_LEAK=1` with `t.Setenv` before).
-  - `TestProcessStdin`: `cat` gets the request's `stdin` and then end of file.
-  - `TestRunEndsWithUnreadStdin`: 1 MiB of `stdin`, a script that starts `setsid sleep 300 < /dev/stdin &` and exits at once → the run ends within 2 s.
+  - `TestProcessEnvironment`: a script that prints `env` shows exactly the seven fixed names plus the request's, and no variable of the test process (set `PMM_TEST_LEAK=1` with `t.Setenv` before).
+  - `TestProcessStdinIsEmpty`: `cat` gets end of file at once.
+  - `TestProcessHome`: with `HOME` unset in the test process, a script that prints `$HOME` prints the home directory the user database has for the test's user, and never an empty line.
   - `TestOOMScoreAdj`: a script that prints `/proc/self/oom_score_adj` prints 1000, and so does a child it starts; `sh -c 'cat /proc/self/oom_score_adj & wait'`, a program that forks at once, prints 1000 in each of 200 runs.
   - `TestLauncherFailure`: a program file that is not executable (mode 0600, named by an absolute path) → `prepare_failed` with the launcher's reason; a script that lists `/proc/self/fd` shows no descriptor 3. The package's `TestMain` calls `Launch` when the test binary is started with `LauncherArg`, as `main` does, because in a test `/proc/self/exe` is the test binary.
   - `TestResolveProgram`: `sh` resolves to a file under `fixedPath`; `no-such-program` fails; `./x.sh` resolves against the run directory.
@@ -445,7 +444,7 @@ The time limit runs from the start of the process, not from the request: the wai
   - `TestStopReachesTheGroup`: a script that starts `sleep 300 &` and waits; after `stop` (grace 50 ms) no process with the run's process group id is left.
   - `TestRunEndsWhileGrandchildHoldsPipe`: `setsid sleep 300 &` keeps stdout open; the run ends within 2 s of the script's exit. (The grandchild itself is [plan 03](03-containment.md)'s: it left the group.)
   - `TestPdeathsig`: a helper process (re-exec of the test binary with `-test.run=TestHelperProcess`) starts a run and exits with `os.Exit`; the run's process is gone within 2 s.
-- [ ] **Step 2: Run:** `go test -race -count=1 -run 'TestPrepare|TestProcess|TestRunEndsWith|TestOOMScoreAdj|TestLauncher|TestResolve|TestStop|TestRunEndsWhile|TestPdeathsig' ./agent/runner/scripts/` → FAIL (undefined: `prepare`, `startProcess`).
+- [ ] **Step 2: Run:** `go test -race -count=1 -run 'TestPrepare|TestProcess|TestOOMScoreAdj|TestLauncher|TestResolve|TestStop|TestRunEndsWhile|TestPdeathsig' ./agent/runner/scripts/` → FAIL (undefined: `prepare`, `startProcess`).
 - [ ] **Step 3: Implement** `process_linux.go`, `launcher_linux.go`, the branch in `main`, and `process_other.go`.
 - [ ] **Step 4: Run** the same command → PASS.
 - [ ] **Step 5: Commit** `PMM-15977 Start and stop run_script processes`.
@@ -528,12 +527,16 @@ Rules:
 **Interfaces:**
 
 ```go
-// Config configures a Manager. A zero value means the default of api/agent/v1/scripts.go.
-// Tests set the durations to tens of milliseconds.
+// Config configures a Manager. A zero value means the constant of api/agent/v1/scripts.go.
+// Only tests set Capacity, Queue and the durations: no flag and no setting reaches them.
 type Config struct {
 	Capacity        uint16
 	Queue           uint16
 	TempDir         string
+	// AgentID returns this pmm-agent's id for the mark. It is read at each start of a run, because a
+	// reload can change it.
+	AgentID         func() string
+	SignalHold      time.Duration
 	StopGrace       time.Duration
 	DrainGrace      time.Duration
 	ShutdownTimeout time.Duration
@@ -554,7 +557,8 @@ func (m *Manager) Start(jobID string, timeout *durationpb.Duration, p *agentv1.S
 // a delivering run is left alone.
 func (m *Manager) Stop(jobID string) bool
 
-// ListRuns returns every run that is waiting, running, or delivering. Host facts are plan 03's.
+// ListRuns returns every run that is waiting, running, or delivering, and enabled as true.
+// The user and the real value of enabled are plan 03's.
 func (m *Manager) ListRuns() *agentv1.ListRunsResponse
 
 // NextBatch and Acknowledge expose the outbox to the client (Task 8).
@@ -563,27 +567,32 @@ func (m *Manager) Acknowledge(batch *agentv1.JobMessagesRequest, resp *agentv1.J
 ```
 
 The life of a run in the `Manager`:
-- **Refused by `Start`**, with nothing kept, in this order: not Linux (`script runs need Linux`); a `Manager` that is shutting down ([Task 9](#task-9-shutdown-reload-and-temporary-files)); a request `ParseRequest` refuses; a `job_id` the `Manager` already knows, in any phase or with its `out/` still kept (`run <job_id> is already known`), so that nothing starts twice; `run_as` set on a pmm-agent that is not root (`run_as needs a pmm-agent that runs as root`; pmm-managed already decides this from the host facts, and pmm-agent checks again); `memory_max` set on a host that is not contained (`memory_max needs a host where runs are contained`; in this plan no host is contained, [plan 03](03-containment.md) makes it depend on the host); `Capacity` + `Queue` runs already known and not yet forgotten, whether waiting, running or delivering (`pmm-agent already has <n> script runs that are not finished and acknowledged`). With every result answered, that is `Capacity` running and `Queue` waiting. A result that pmm-managed has not answered keeps its run's place, so results cannot pile up while starts keep coming. The texts match the roadmap's shared contract.
+- **Refused by `Start`**, with nothing kept, in this order: not Linux (`script runs need Linux`); a `Manager` that is shutting down ([Task 9](#task-9-shutdown-reload-and-temporary-files)); a request `ParseRequest` refuses; a `job_id` the `Manager` already knows, in any phase or with its `out/` still kept (`run <job_id> is already known`), so that nothing starts twice; `Capacity` + `Queue` runs already known and not yet forgotten, whether waiting, running or delivering (`pmm-agent already has <n> script runs that are not finished and acknowledged`). With every result answered, that is `Capacity` running and `Queue` waiting. A result that pmm-managed has not answered keeps its run's place, so results cannot pile up while starts keep coming. The texts match the roadmap's shared contract.
 - **Known** from the moment `Start` accepts it, before the `StartJobResponse` is sent. A start whose answer is lost on the way is therefore in pmm-managed's next `ListRunsRequest` answer and proceeds; a start pmm-agent never received is not, and [plan 02](02-managed-runs-api.md) records it `lost`.
 - **Waiting** until one of the `Capacity` slots is free, in arrival order. These slots are the `Manager`'s own, not the runner's ([spec §6.2](../spec.md#62-what-a-run-is)). When `start_within` passes first, the run ends `expired`. A stop ends it `stopped`. Neither takes a slot or starts a process.
 - **Running** from the slot on: `prepare` and `startProcess` ([Task 4](#task-4-the-run-directory-the-process-and-the-stop)), then `addStarted`, the two pumps into `addOutput`, the time limit. `prepare_failed` goes straight to delivering.
 - **Delivering** once the process and its readers are done: the slot is freed, `addResult` queues the tail and the result with `finished_at` and the dropped count. The run frees its slot for the next waiting run, but keeps its place in the count above until it is forgotten.
 - **Forgotten** when `Acknowledge` reports its result answered, `stored` or `discarded`. A small entry stays until `keep_files_for` passes, with the `out/` removal timer, so that `ReadRunFile` ([Task 7](#task-7-readrunfile-confined)) and a repeated `Start` still know the id: a run whose `out/` was empty and removed at once lists no files rather than an error. The timer is in memory; after a restart `New` removes everything.
 
+**One log line when a run starts and one when it ends [D]**, at info. Jobs log "Job started." and "Job finished." with the duration (`agent/runner/runner.go:320`, `:283`) [V], and script runs do not pass through the runner, so they would otherwise leave no trace on the host. `journalctl -u pmm-agent` is where a host's owner looks for what ran, and when:
+- at the start: the run id and the program, which is the first element of `command`;
+- at the end: the outcome, the exit code and the duration;
+- never the arguments, the environment or a file's content.
+
 - [ ] **Step 1: Write failing tests** (real processes, small limits and durations through `Config`):
   - `TestSlotsAndQueue`: capacity 2, queue 3; six runs of `sleep 0.3` → two running, three waiting, the sixth refused with the reason. Separately, 32 runs of `true` with capacity 16 never use the runner (no `runner.Runner` in the test).
   - `TestUnansweredRunsCount`: capacity 2, queue 3; five runs of `true` end and nothing is acknowledged → a sixth start is refused with the reason; after `Acknowledge` answers one result, a start is accepted.
   - `TestExpiredWhenNoSlot`: capacity 1, a `sleep 1` run, then a run with `start_within` 100 ms → `OUTCOME_EXPIRED`, `exit_code -1`, no `started_at`, and no process started for it.
   - `TestStopWhileWaiting` → `OUTCOME_STOPPED`, no process started.
-  - `TestStopWhileRunning` → `OUTCOME_STOPPED` within the grace period; `TestTimedOut` (timeout 200 ms, `sleep 5`) → `OUTCOME_TIMED_OUT`.
-  - `TestOutcomes`: `exit 0` → succeeded, `exit 3` → failed with 3, `kill -9 $$` → failed, -1, reason names SIGKILL; `no-such-program` → prepare_failed; `run_as: "nobody"` → refused with the root reason when the test is not root, prepare_failed when it is.
-  - `TestMemoryMaxRefused`: `memory_max` 64 MiB → refused with the reason; nothing written.
+  - `TestStopWhileRunning` → `OUTCOME_STOPPED` within the grace period; `TestTimedOut` (timeout 200 ms, `sleep 5`) → `OUTCOME_FAILED`, `exit_code -1`, and a reason that names the limit.
+  - `TestOutcomes`: `exit 0` → succeeded, `exit 3` → failed with 3, `kill -9 $$` → failed, -1, reason names SIGKILL; `no-such-program` → prepare_failed.
+  - `TestRunLogLines`: with a log hook, a run of `sh -c 'exit 3' secret-arg` with one `env` value → two info entries: the first holds the run id and `sh`; the second `failed`, 3 and a duration; neither holds the argument or the value.
   - `TestListRunsPhases`: one waiting, one running, one finished but not answered → `PHASE_WAITING`, `PHASE_RUNNING`, `PHASE_DELIVERING`; after `Acknowledge`, the third is gone.
   - `TestDuplicateStartRefused`: two `Start` calls with one id → the second returns the error; one process (the script appends to a file in `out/`; one line). The same after the first run's result was answered, while its entry is kept.
   - `TestRunDirRemoval`: after the end, the run directory holds only `out/`; with an empty `out/` nothing is left and the listing is empty; with a file and `keep_files_for` 200 ms, `out/` is gone 1 s later.
   - `TestNewRemovesOldRunDirs`: a leftover `<TempDir>/run-script/x/out/f` is gone after `New`.
   - `TestOrder`: progress `started`, then chunks in order, then the result, as `NextBatch` yields them.
-- [ ] **Step 2: Run:** `go test -race -count=1 -run 'TestSlots|TestUnanswered|TestExpired|TestStopWhile|TestTimedOut|TestOutcomes|TestMemoryMax|TestListRuns|TestDuplicate|TestRunDir|TestNewRemoves|TestOrder' ./agent/runner/scripts/` → FAIL (undefined: `New`).
+- [ ] **Step 2: Run:** `go test -race -count=1 -run 'TestSlots|TestUnanswered|TestExpired|TestStopWhile|TestTimedOut|TestOutcomes|TestRunLog|TestListRuns|TestDuplicate|TestRunDir|TestNewRemoves|TestOrder' ./agent/runner/scripts/` → FAIL (undefined: `New`).
 - [ ] **Step 3: Implement** `manager.go`.
 - [ ] **Step 4: Run** the same command → PASS. Then `cd agent && make test` → PASS within the 80 s per package.
 - [ ] **Step 5: Commit** `PMM-15977 Run scripts in their own slots and queue`.
@@ -631,7 +640,7 @@ func (m *Manager) ReadRunFile(req *agentv1.ReadRunFileRequest) *agentv1.ReadRunF
 - `func (c *Client) processScriptMessages(ctx context.Context)`, started with the others in `runProcessors` (`start("processScriptMessages", c.processScriptMessages)`). Its loop:
   1. `batch, err := c.scripts.NextBatch(ctx)`; on `ctx` done, return.
   2. `resp, err := channel.SendAndWaitResponse(ctx, batch)` on the connection's channel, captured once as `runProcessors` does for `SendActualStatuses` (:302-304). No timeout of its own: the message is kept until the answer arrives or the connection ends ([spec §6.3](../spec.md#63-delivery-of-output-and-results)).
-  3. An `Unimplemented` answer (a pmm-managed replica of an older version, `agent/client/channel/channel.go:434-440`): wait with a growing pause, from `backoffMinDelay` up to `backoffMaxDelay` (`client.go:60-61`), and send again on the same connection.
+  3. An `Unimplemented` answer (a pmm-managed replica of an older version), told by `errors.Is(err, channel.ErrUnimplemented)` ([Task 2](#task-2-a-sentinel-error-for-an-unimplemented-answer)) and never by the error's text: wait with a growing pause, from `backoffMinDelay` up to `backoffMaxDelay` (`client.go:60-61`), and send again on the same connection.
   4. Any other error, or a nil response: log, wait for `ctx`, return. The batch is still in the outbox and is the first thing the next connection sends. It does not end the connection itself, which would take metrics and Actions down with it.
   5. Otherwise `c.scripts.Acknowledge(batch, resp)`. When some item had no answer, wait before the next batch with the same growing pause, reset by a batch that is answered in full.
 - pmm-managed answers `discarded` for an item of a run that has no open record, and sends a stop for that run; also for an item whose store fails for a reason no retry can fix ([plan 02](02-managed-runs-api.md)). pmm-agent drops a discarded item as it drops a stored one, so a finished run whose record is gone, after a restore of PMM Server, leaves `delivering`, and the stop reaches a run that is still going.
@@ -678,21 +687,23 @@ func (m *Manager) Shutdown(ctx context.Context)
 - **Shutdown.** Today SIGTERM cancels `rootCtx` at once (:59), which ends the stream before any result could be acknowledged. Instead the signal goroutine calls `scr.Shutdown` with a context of `RunScriptShutdownTimeout` (5 s), taken from the moment the signal arrives, and then `rootCancel()`. The connection stays up while `Shutdown` waits.
   - The outcome is `lost`, with the reason: pmm-agent ended the run, nobody asked for it. `stopped` is kept for a stop that somebody asked for ([spec §6.3](../spec.md#63-delivery-of-output-and-results)).
   - Inside the 5 s: the kills, the output readers' last moments (`min(DrainGrace, time left)`, [Task 4](#task-4-the-run-directory-the-process-and-the-stop)), and the wait for answers. The whole shutdown fits supervisord's `stopwaitsecs = 10` for PMM Server's own pmm-agent (`managed/services/supervisord/pmm_config.go:188`) [V], and systemd's default stop timeout of 90 s (the unit sets none) [I].
+  - **A script that the stop's signal reached first.** The packaged unit sets no `KillMode` (`build/packages/config/pmm-agent.service`) [V], so on `systemctl stop pmm-agent` systemd sends SIGTERM to pmm-agent and to every other process of the unit, the scripts included, within a millisecond. A script can exit before pmm-agent's signal goroutine has run, and a signal that pmm-agent did not send reads `failed` with `killed by signal` ([Task 4](#task-4-the-run-directory-the-process-and-the-stop)). So a run that ends by a signal pmm-agent did not send is held for `RunScriptSignalHold` (1 s) before its result is built. If `Shutdown` has begun by then, the run ends `lost` with `pmm-agent was stopped`; otherwise `failed`, as before. A run that the kernel killed for memory therefore reports 1 s later, and nothing else changes. `KillMode=mixed` in the unit would be the other way out; this one needs no unit change and holds under any supervisor that signals the whole group.
   - What was not answered when `Shutdown` returns is lost all the same; pmm-managed's check on the next connect records those runs as lost ([spec §6.4](../spec.md#64-reconnect-and-lost-runs)).
-- **A reload does not end runs.** A reload restarts the loop in the same process (`agent/agentlocal/agent_local.go:183-193`, `run.go:65-108`) [V]; `pmm-admin config` causes one on a running host. The `Manager` lives outside the loop ([Task 8](#task-8-the-client-routing-and-acknowledged-delivery)), so its runs go on, and the next pass's client sends their output and results. Capacity, queue and `TempDir` are read when pmm-agent starts; a change applies after a restart. Any other end of a pass (the supervisor, the runner or the local server returning, `run.go:83-97`) is the same for the `Manager`.
+- **A reload does not end runs.** A reload restarts the loop in the same process (`agent/agentlocal/agent_local.go:183-193`, `run.go:65-108`) [V]; `pmm-admin config` causes one on a running host. The `Manager` lives outside the loop ([Task 8](#task-8-the-client-routing-and-acknowledged-delivery)), so its runs go on, and the next pass's client sends their output and results. `TempDir` is read when pmm-agent starts; a change applies after a restart. Any other end of a pass (the supervisor, the runner or the local server returning, `run.go:83-97`) is the same for the `Manager`.
 - **`cleanupTmp`** removes every directory under `TempDir` at the end of each pass (:101, :156-184) [V]. It skips `run-script/`, which the `Manager` owns: `New` empties it at start, `Run` removes it on exit, and in between a reload must leave running runs and kept `out/` directories alone.
 
 - [ ] **Step 1: Write failing tests:**
   - `TestShutdownWithinDeadline`: three running `trap '' TERM; sleep 60` runs and two waiting; `Shutdown` with 5 s while a test goroutine answers every batch → every process is gone at once (no grace period), `Shutdown` returns as soon as the outbox is empty, every run ends `OUTCOME_LOST` with `pmm-agent was stopped`.
   - `TestShutdownWithoutConnection`: the same with nobody answering and `ShutdownTimeout` 300 ms → returns at the deadline, every process gone.
   - `TestShutdownRefusesNewRuns`: `Start` after `Shutdown` → refused.
+  - `TestSignalBeforeShutdownIsLost`: a run of `sleep 60`, `SignalHold` 500 ms; the test sends SIGTERM to the run's own process and calls `Shutdown` 100 ms later → `OUTCOME_LOST` with `pmm-agent was stopped`. The same signal with no `Shutdown` → `OUTCOME_FAILED`, the reason names SIGTERM, and the result is built no sooner than the hold.
   - `TestCleanupTmpKeepsRunScript`: `cleanupTmp` removes other directories under `TempDir` and leaves `run-script/` as it was.
   - In `agent/commands/run_test.go`: a helper process (re-exec of the test binary) running `Run()` against an unreachable server, sent SIGTERM with a script run started through its `Manager` → it exits within 6 s, and the run's process is gone. If `Run()` cannot be driven in a test without a server, record that in the PR and rely on Step 5.
-- [ ] **Step 2: Run:** `go test -race -count=1 -run 'TestShutdown|TestCleanupTmp' ./agent/runner/scripts/ ./agent/commands/` → FAIL (undefined: `Shutdown`).
+- [ ] **Step 2: Run:** `go test -race -count=1 -run 'TestShutdown|TestSignalBefore|TestCleanupTmp' ./agent/runner/scripts/ ./agent/commands/` → FAIL (undefined: `Shutdown`).
 - [ ] **Step 3: Implement** `Shutdown` and the `run.go` changes.
 - [ ] **Step 4: Run** the same command → PASS; `cd agent && make test` → PASS; `make check` → no new findings.
 - [ ] **Step 5: Manual check** on a Linux host with the built `pmm-agent` connected to a PMM Server built from the integration branch with [plan 02](02-managed-runs-api.md) merged (if [plan 02](02-managed-runs-api.md) is not merged yet, do this check once it is, and record the result in this plan's PR):
-  - start 16 runs of `sleep 600` and 40 more, then `systemctl stop pmm-agent` → the unit stops within 6 s (`journalctl -u pmm-agent` shows no `stop-sigterm timed out`), the records read `lost` with `pmm-agent was stopped`, and no `sleep 600` started by the runs is left (`pgrep -f 'sleep 600'`). This is the pmm-agent half of T3; the release run is [plan 06](06-verification.md)'s;
+  - start 16 runs of `sleep 600` and 40 more, then `systemctl stop pmm-agent` → the unit stops within 6 s (`journalctl -u pmm-agent` shows no `stop-sigterm timed out`), every record reads `lost` with `pmm-agent was stopped` and none reads `failed` with `killed by signal`, and no `sleep 600` started by the runs is left (`pgrep -f 'sleep 600'`). This is the pmm-agent half of T3; the release run is [plan 06](06-verification.md)'s;
   - start 4 runs of `sleep 60`, then reload pmm-agent through its local API (`curl -X POST http://127.0.0.1:7777/local/Reload`, `api/agentlocal/v1/agentlocal.proto:72-74`; 7777 is the default `listen-port`, `agent/config/config.go:239-240`) → the four runs go on and end `succeeded` about a minute later.
 - [ ] **Step 6: Commit** `PMM-15977 Stop script runs on shutdown`.
 
@@ -706,4 +717,4 @@ func (m *Manager) Shutdown(ctx context.Context)
 **Interfaces:** none.
 
 - [ ] **Step 1:** Add `ListRuns` and `ReadRunFile` to the server-to-agent list and `JobMessages` to the agent-to-server list; add `runner/scripts` to the package table: script runs with their own slots and queue, acknowledged delivery, not under the runner. Root `AGENTS.md`, "Maintaining This Document", asks for this after a change of the protocol or of the package structure.
-- [ ] **Step 2: Commit** `PMM-15977 Describe script runs in agent/AGENTS.md`. Then the plan's second PR: merge `PMM-15976-script-runs` into `PMM-15977-run-script`, run `make prepare-pr`, and open `PMM-15977 Add the run_script job to pmm-agent` into the integration branch.
+- [ ] **Step 2: Commit** `PMM-15977 Describe script runs in agent/AGENTS.md`. Then the plan's second PR: merge `PMM-15976-script-runs` into `PMM-15977-run-script`, run the checks that the "Verifying a change" section of percona/pmm's `AGENTS.md` asks for the areas touched, and open `PMM-15977 Add the run_script job to pmm-agent` into the integration branch.
