@@ -1,4 +1,4 @@
-# ADR-14: Mixed versions, and the removal of Nomad in two releases
+# ADR-14: Mixed versions, and the removal of Nomad in one release
 
 - Status: Proposed
 - Date: 2026-11-18
