@@ -637,7 +637,7 @@ Inside PMM itself, Nomad is named in 146 files [V]. The groups: the server lifec
 - The release notes announce the removal, and `documentation/docs/reference/nomad.md` is rewritten once. That page says today that "Nomad will remain within PMM to provide infrastructure for upcoming enhancements" (line 121) [V].
 - The upgrade steps in the release notes: PMM Server with PMM Extensions, then the clients, then enable script runs on each host that should run tasks. Let tasks finish before the upgrade.
 
-**3.15.0: the left-overs go.** pmm-agent's two hidden flags are deleted, and so are the two clean-ups that pmm-managed runs at every start in 3.14.0: of the `nomad-agent` rows and of `/srv/nomad`.
+**3.15.0: the left-overs go.** pmm-agent's two hidden flags are deleted, and so are the two clean-ups that pmm-managed runs at every start in 3.14.0: of the `nomad-agent` rows and of `/srv/nomad`. PMM Extensions stops accepting the Nomad settings of an older install, which it ignores with a warning in 3.14.0 ([plan 07](plans/07-remove-nomad.md)).
 
 **Why one release.** A release with a fallback is the hardest one to test: two executors side by side, a default-backend setting, payloads that read two sets of names, and a rule for which executor finishes which run. PMM Extensions is in Tech Preview and Nomad is off by default, so this is the cheapest moment to switch in one step. And the fallback would lead back to what [§3.3](#33-what-today-gets-wrong) measured.
 

@@ -56,7 +56,7 @@ Option 1. The transition is manageable now: PMM Extensions is in Tech Preview, m
 - pmm-agent's two Nomad flags stay accepted, hidden and ignored. So the two places that pass them need not change in the same step.
 - The release notes announce the removal, and the reference page is rewritten once. The upgrade steps: PMM Server with PMM Extensions, then the clients, then enable script runs on each host that should run tasks ([ADR-09](ADR-09-who-may-start-a-run.md)).
 
-**The next release (3.15.0)** deletes the two hidden flags, and with them the two clean-ups that pmm-managed runs at every start: of the `nomad-agent` rows and of `/srv/nomad`.
+**The next release (3.15.0)** deletes the two hidden flags, and with them the two clean-ups that pmm-managed runs at every start: of the `nomad-agent` rows and of `/srv/nomad`. PMM Extensions stops accepting the Nomad settings of an older install, which it ignores with a warning in 3.14.0.
 
 ## Consequences
 
