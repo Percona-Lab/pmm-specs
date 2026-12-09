@@ -11,12 +11,12 @@ Marks used below:
 
 ## 1. Summary
 
-PMM 2 listed the dashboards a user starred in Grafana; PMM 3's menu does not, so starring a dashboard has no visible effect in PMM 3. This adds a **Starred** section at the top of the sidebar that lists the signed-in user's starred dashboards in an order the user chooses, and keeps that order on the PMM Server so it follows the user to any browser.
+PMM 2 listed the dashboards a user starred in Grafana; PMM 3's menu does not, so starring a dashboard has no visible effect in PMM 3. This adds a **Starred** section at the top of the sidebar that lists the signed-in user's starred dashboards in an order the user chooses, lets the user unstar them from there, and keeps that order on the PMM Server so it follows the user to any browser.
 
 **What gets built:**
 
 1. **The starred list comes from Grafana** and updates as soon as a dashboard is starred or unstarred anywhere in Grafana.
-2. **A Starred section** above Monitor, with an empty state, a collapsed-rail form, and a reorder mode driven by pointer, keyboard or menu.
+2. **A Starred section** above Monitor, with an empty state, a collapsed-rail form, and an edit mode that reorders entries by pointer, keyboard or menu and unstars them with a remove button.
 3. **The order is saved per user in pmm-managed**, as a list of dashboard UIDs on the user's existing `user_flags` row, read and written through `/v1/users/me`.
 
 Grafana stays the only record of *which* dashboards are starred; PMM stores only their *order*.
@@ -33,6 +33,7 @@ Grafana stays the only record of *which* dashboards are starred; PMM stores only
 - pmm-managed already keeps per-user UI state, the product tour flags and the update snooze, in the `user_flags` table, one row per Grafana user ID (`managed/models/user_flags_model.go:29`) [V]. `GET /v1/users/me` creates the row on first use and `PUT /v1/users/me` updates only the fields sent (`managed/services/user/user.go:61`, `managed/services/user/user.go:88`) [V].
 - pmm-managed finds the user by calling Grafana's `/api/user` with the caller's own session, so a user can only read and write their own row; users who share a login share it [V].
 - `/v1/users` needs the Viewer role (`managed/services/grafana/auth_server.go:110`) [V].
+- The UI's axios interceptor shows an error snackbar for failed PMM API requests, but not for Grafana API requests (`ui/apps/pmm/src/api/api.interceptors.ts`) [V].
 - The UI loads `/v1/users/me` at sign-in, with the rest of the user data the navigation is built from (`ui/apps/pmm/src/contexts/user/user.provider.tsx`) [V]. It does not refetch queries on window focus (`ui/apps/pmm/src/App.tsx:20`) [V].
 - For update requests, the PMM API tells "not sent" apart from "empty list" with the `common.StringArray` wrapper (`api/common/common.proto`, used by `environment_variable_names` in `api/inventory/v1/agents.proto:1235`) [V]. List columns are `VARCHAR[]` mapped to `pq.StringArray` (`managed/models/advisor_run_model.go:55`) [V].
 
@@ -44,6 +45,7 @@ Grafana stays the only record of *which* dashboards are starred; PMM stores only
 
 - **pmm-compat** wraps `window.fetch` inside the Grafana frame and, after any successful request that saves a star, posts `DASHBOARD_STARS_CHANGED` to the PMM UI (`ui/apps/pmm-compat/src/compat/stars.ts`, new). It matches the user stars API by UID or numeric id and the collections stars API, wherever in Grafana the star is made. A star from the dashboard header is caught on 12.4.5 [V]; the dashboard browser and search use the same API [I].
 - **PMM UI** fetches the list with TanStack Query (`ui/apps/pmm/src/hooks/api/useStarredDashboards.ts`, new) for signed-in users only, and invalidates it on that message (`ui/apps/pmm/src/contexts/grafana/grafana.provider.tsx`).
+- **Unstarring from the section** calls the same Grafana API from the PMM UI, outside the Grafana frame, so no message comes back; the UI reloads the list itself (§3.5).
 
 ### 3.2 The section
 
@@ -51,7 +53,9 @@ Grafana stays the only record of *which* dashboards are starred; PMM stores only
 - **Highlight:** the sidebar looks for the current page in Starred first, so a starred dashboard is highlighted there and not also in its own menu, whatever the URL's slug or query.
 - **Empty:** a short note on how to star a dashboard. In the collapsed rail an empty section folds away, since its heading would be a second divider.
 - **Rail:** entries stay reachable with their name in a tooltip, and the section reads as a divider like the others.
-- **Reorder mode:** with two or more entries, an **Edit order** button on the heading turns the entries into rows with a handle; **Done editing order** turns them back, and so does collapsing the sidebar. A row moves by drag, by the arrow keys on its handle, or through the handle's menu (**Move up**, **Move down**). Escape cancels a drag, or else leaves reorder mode and returns focus to the button. Each move is announced to screen readers. Links are disabled while editing.
+- **Edit mode:** with one or more entries, an **Edit starred dashboards** button on the heading turns the entries into rows; **Done editing** turns them back, and so does collapsing the sidebar or removing the last entry. Links are disabled while editing.
+- **Reordering:** with two or more entries, each row has a handle. A row moves by drag, by the arrow keys on its handle, or through the handle's menu (**Move up**, **Move down**). Escape cancels a drag, or else leaves edit mode and returns focus to the button. Each move is announced to screen readers.
+- **Removing:** each row has a remove button (a trash icon, labelled **Remove from Starred**) after the handle. It unstars the dashboard (§3.5); no confirmation, since starring it again is one click. Focus moves to the next row's remove button, or the previous one at the end of the list, and the removal is announced to screen readers.
 
 ### 3.3 The order on the server
 
@@ -92,10 +96,17 @@ Guards, so a save never uses stale data or loops:
 - No save while either list is loading, refetching or failed.
 - The same list is never sent twice in a row, so a failing request does not repeat.
 - Saves run one after another (a TanStack mutation `scope`), so quick arrow-key moves reach the server in order.
+- No save while an unstar from the section is pending, so a failed unstar leaves the saved order as it was.
 
 **Moves stay instant.** The drag code reorders the rows synchronously when a row is dropped, so the section keeps the order in local state, updates it at once and saves in the background. When the saved order changes, for example from another tab, the section takes it.
 
 **Failure:** a failed save shows an error snackbar and the section falls back to the order on the server.
+
+### 3.5 Unstarring from the section
+
+- The UI sends `DELETE /graph/api/user/stars/dashboard/uid/<uid>` through a TanStack mutation in `ui/apps/pmm/src/hooks/api/useStarredDashboards.ts`.
+- The entry is hidden as soon as the request starts, and stays hidden until Grafana confirms and the starred list without it is back, so it never flashes back in. On success the UI reloads the starred list and `/v1/users/me` together, as for `DASHBOARD_STARS_CHANGED` (§3.4), and the rule in §3.4 then saves the order without it.
+- **Failure:** the entry returns in its place, the saved order is untouched, and an error snackbar says **Failed to remove the dashboard from Starred**. The section shows that snackbar itself, since the interceptor covers only PMM API requests (§2).
 
 ---
 
@@ -107,12 +118,13 @@ Guards, so a save never uses stale data or loops:
 | 2. Star or unstar anywhere updates the section without a reload | §3.1 |
 | 3. Opens with the time range; only highlighted entry | §3.2 |
 | 4. Empty note | §3.2 |
-| 5. Edit order, Done editing order, collapse ends it | §3.2 |
+| 5. Edit starred dashboards, Done editing, collapse ends it | §3.2 |
 | 6. Drag, arrow keys, menu, Escape, announcements | §3.2 |
 | 7. Order survives a reload; new star last; unstarred leaves | §3.3, §3.4 |
 | 8. Rail tooltips and divider | §3.2 |
 | 9. 900px height never hides the heading or its button | §3.2 |
 | 10. Unit tests and pmm-qa e2e | §5 |
+| 11. Unstar a dashboard from the section in edit mode | §3.2, §3.5 |
 
 ---
 
@@ -121,8 +133,8 @@ Guards, so a save never uses stale data or loops:
 - **T1, pmm-managed unit** (`managed/services/user/user_test.go`): default `[]`; set; a tour or snooze update leaves the order; empty clears it; each validation error with its exact message. The file already uses `testdb`, and the column's round trip through the migration is what these tests check.
 - **T2, API** (`api-tests/user/`): with throwaway Grafana users, as `api-tests/user/snooze_test.go` does, a Viewer saves and reads back an order, and two users do not see each other's.
 - **T3, pmm-compat unit:** star and unstar requests of every form are reported; reads, other requests and failed saves are not.
-- **T4, UI unit:** the merge; a save on reorder, new star and unstar; no save while loading or after a failure for the same list; revert on failure; the section's interactions (§3.2).
-- **T5, pmm-qa e2e:** star a dashboard from its header and see it in Starred; reorder, reload, and see the order kept.
+- **T4, UI unit:** the merge; a save on reorder, new star and unstar; no save while loading or after a failure for the same list; revert on failure; an unstarred entry hidden until the list without it is back, then saved without it; a failed unstar that puts the entry back unsaved; the section's interactions (§3.2), including removing a lone entry and where the focus goes.
+- **T5, pmm-qa e2e:** star a dashboard from its header and see it in Starred; reorder, reload, and see the order kept; remove an entry, reload, and see it gone.
 - **T6, manual on a live server:** the order follows the user to a second browser; a pmm-managed restart keeps it; two users keep separate orders.
 
 ---
@@ -136,6 +148,7 @@ Guards, so a save never uses stale data or loops:
 - **Security:** a user writes only their own row; the input is at most about 40 KB; no LBAC impact, since the list holds UIDs and reveals no dashboard.
 - **HA:** works unchanged on the shared PostgreSQL.
 - **Changes outside the PMM UI:** stars changed through Grafana's API, or in Grafana opened on its own, are reconciled on the next PMM UI load. A dashboard unstarred and starred again while no PMM UI was open keeps its old place.
+- **Known limitation, the open dashboard's star:** unstarring the open dashboard from the section leaves Grafana's star button filled until the page reloads [V]. Its first click then sends a second, harmless unstar, and the next one stars it again. See D11.
 
 ---
 
@@ -152,6 +165,8 @@ Guards, so a save never uses stale data or loops:
 | D7 | Last write wins across tabs and browsers. | See D6. |
 | D8 | At most 1000 UIDs of 1 to 40 characters, no duplicates; no existence or character check. | Checking each UID against Grafana, which costs a call per save and protects nothing. |
 | D9 | The server work ships in the same ticket and pull request as the section. | A separate backend ticket and pull request. |
+| D10 | The section unstars through Grafana's star API, with no confirmation, and hides the entry until the list without it is back (§3.5). | A confirmation dialog, friction for a step undone with one click. An undo snackbar, more machinery than the step needs. Hiding the entry only until Grafana confirms, which lets it flash back in until the list reloads. |
+| D11 | Grafana's star button on the open dashboard is not updated when the section unstars it (§6). | pmm-compat setting the star through `window.__grafanaSceneContext`, a debugging hook with no compatibility promise across Grafana upgrades. Reloading the dashboard, which re-runs every panel to fix one icon. |
 
 ---
 
