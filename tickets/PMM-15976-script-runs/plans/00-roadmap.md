@@ -42,7 +42,7 @@
 Order:
 - [Plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds) (the protocol) first. [Plan 02 Task 1](02-managed-runs-api.md#task-1-the-api-definition-scriptsv1beta1scriptsservice) (the API definition) can be written beside it.
 - Then [plans 01](01-agent-run-script.md) and [02](02-managed-runs-api.md) in parallel. [Plan 03](03-containment.md) follows [plan 01](01-agent-run-script.md), and [plan 04](04-extensions-executor.md) follows [plan 02 Task 1](02-managed-runs-api.md#task-1-the-api-definition-scriptsv1beta1scriptsservice): both can run while [plans 01](01-agent-run-script.md) and [02](02-managed-runs-api.md) finish.
-- [Plans 05](05-switch-over.md) and [07](07-remove-nomad.md) after [plans 01](01-agent-run-script.md) to [04](04-extensions-executor.md), in parallel. There is no release between them: Nomad leaves in the release that ships script runs ([ADR-14](../adr/ADR-14-mixed-versions-and-nomad-removal.md)).
+- [Plans 05](05-switch-over.md) and [07](07-remove-nomad.md) after [plans 01](01-agent-run-script.md) to [04](04-extensions-executor.md), in parallel in percona/pmm. In percona/pmm-extensions plan 07's branch is stacked on plan 05's. There is no release between them: Nomad leaves in the release that ships script runs ([ADR-14](../adr/ADR-14-mixed-versions-and-nomad-removal.md)).
 - [Plan 06](06-verification.md) after both, on a Feature Build that has no Nomad in it.
 
 **Security design review.** It reads this folder before [plan 02 Task 4](02-managed-runs-api.md#task-4-who-may-call) (the checks on who may call) and before [plan 03](03-containment.md). [Plan 01](01-agent-run-script.md) builds the process-group stop and the confined file read before the review; the review can change them. It looks at least at: who can start a run ([ADR-09](../adr/ADR-09-who-may-start-a-run.md)), which user a run gets ([ADR-07](../adr/ADR-07-run-as-user.md)), the switch on the host ([ADR-09](../adr/ADR-09-who-may-start-a-run.md)), what a run may be told to do ([spec §6.2](../spec.md#62-what-a-run-is)), where secrets travel and rest ([spec §6.6](../spec.md#66-records-and-retention), [§9.1](../spec.md#91-who-can-start-a-run)), file reads ([spec §6.7](../spec.md#67-the-api)), and what a stop and the start-up sweep reach ([ADR-06](../adr/ADR-06-stop-and-containment.md)). **Implementation review:** [plan 06](06-verification.md), on the code.
@@ -58,7 +58,7 @@ Order:
 
 **percona/pmm-extensions.**
 - [Plan 04](04-extensions-executor.md) lands on `main`. It is safe there: a task runs on the backend its row names, and the four seeded kinds keep `nomad` until [plan 05](05-switch-over.md) changes the seed.
-- The PMM Extensions parts of [plans 05](05-switch-over.md) and [07](07-remove-nomad.md) merge into `main` only for the release that ships script runs, in the same window as percona/pmm's integration branch does.
+- The PMM Extensions parts of [plans 05](05-switch-over.md) and [07](07-remove-nomad.md) merge into `main` only for the release that ships script runs, in the same window as percona/pmm's integration branch does. Plan 07's branch is stacked on plan 05's. Until they merge, [plan 06](06-verification.md)'s Feature Build takes PMM Extensions from the head of plan 07's branch, and percona/pmm's generated UI types are dumped from that branch too.
 - Follow that repository's own rules for branches, commits and changelog fragments.
 
 **Docs.** In the same PRs as the code they describe. User docs under `documentation/docs/` are published from the release branch, so they stay private until the release.
@@ -94,7 +94,7 @@ Sensitive fields (the values of `env`, the content of `files`) are of a string k
 
 The switch is the only setting. A host runs scripts only after its owner has set it ([ADR-09](../adr/ADR-09-who-may-start-a-run.md)). The two per-host limits are constants beside the protocol, not flags.
 
-Set by pmm-agent for every run: `PMM_RUN_ID`, `PMM_RUN_AGENT_ID` (this pmm-agent's id, which scopes the start-up sweep), `PMM_RUN_DIR` (the working directory, where `files` are) and `PMM_RUN_OUTPUT_DIR` (`out/` inside it). A request may not set a name that starts with `PMM_RUN_` or `LD_`, nor `PATH`.
+Set by pmm-agent for every run: `PMM_RUN_ID`, `PMM_RUN_AGENT_ID` (this pmm-agent's id when the run started; the kill at the end of a run matches on it), `PMM_RUN_DIR` (the working directory, where `files` are) and `PMM_RUN_OUTPUT_DIR` (`out/` inside it). A request may not set a name that starts with `PMM_RUN_` or `LD_`, nor `PATH`.
 
 ### pmm-managed, plan 02
 
@@ -142,7 +142,7 @@ Set by pmm-agent for every run: `PMM_RUN_ID`, `PMM_RUN_AGENT_ID` (this pmm-agent
 | One batch of messages | 256 KiB | pmm-agent |
 | Stop grace period | 5 s | pmm-agent |
 | Shutdown | runs killed at once; 5 s for acknowledgments | pmm-agent |
-| A run ended by a signal pmm-agent did not send | held 1 s before its result is built, so that a shutdown is seen first | pmm-agent |
+| A run ended by a SIGTERM pmm-agent did not send | held 1 s before its result is built, so that a shutdown is seen first; a shutdown ends every hold at once | pmm-agent |
 | The start-up sweep | 15 s in all | pmm-agent |
 | `out/` kept after the end (`keep_files_for`) | default 1 h, at most 24 h | pmm-managed and pmm-agent |
 | One file read | 2 MiB | pmm-managed and pmm-agent |

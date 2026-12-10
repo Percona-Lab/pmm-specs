@@ -43,7 +43,7 @@ Option 4.
 **On the host:**
 - Script runs are **off** on a host until its owner enables them. `pmm-agent.yaml` gains `scripts.enabled`, with the flag `--scripts-enabled` and the variable `PMM_AGENT_SCRIPTS_ENABLED`, false by default. Until it is set, pmm-agent refuses every run and reports it; the host list shows the reason. The server cannot change it.
 - Why opt-in. Once the server enables PMM Extensions, every host at the version gate would otherwise execute scripts, as root on a packaged install, unless its owner opted out. Database hosts usually belong to another team than PMM Server, and that team's consent has to be explicit. PMM Extensions is in Tech Preview with few installs, so opt-in costs little now; going from opt-out to opt-in after a release would be a breaking change, and the other direction is not.
-- PMM Server's own pmm-agent gets its command line from pmm-managed. pmm-managed sets the flag there when it has an internal token: where the API is on, script runs are on for the server's own node.
+- PMM Server's own pmm-agent gets its command line from `pmm-managed-init`, which writes it at container start. It sets the flag there when the condition that turns the API on holds, and pmm-managed decides the API with the same function: where the API is on, script runs are on for the server's own node.
 
 **In the protocol:**
 - pmm-managed sends a run only to an agent at or above the version gate, and accepts a run's messages only from that agent ([ADR-04](ADR-04-acknowledged-delivery.md)).

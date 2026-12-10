@@ -192,7 +192,8 @@ message ListRunsRequest {
   optional int32 page_size = 3 [(validate.rules).int32 = {gte: 1, lte: 1000}];
   optional int32 page_index = 4 [(validate.rules).int32.gte = 0];
   // Only these runs. An id that does not exist is absent from the answer. This is how a caller asks
-  // about the runs it has open.
+  // about the runs it has open. A call with run_ids is not paged: it answers every match, and
+  // page_size and page_index must be unset.
   repeated string run_ids = 5 [(validate.rules).repeated = {max_items: 1000, items: {string: {uuid: true}}}];
 }
 message ListRunsResponse {
@@ -436,8 +437,9 @@ func FindScriptRunsToCheck(ctx context.Context, q *reform.Querier, pmmAgentID st
 func LatestPendingStartDeadline(ctx context.Context, q *reform.Querier, pmmAgentID string, asked time.Time) (*time.Time, error)
 func FindOpenScriptRuns(ctx context.Context, q *reform.Querier, pmmAgentID string) ([]*ScriptRun, error)
 
-// MarkScriptRunQueued sets queued_at on a pending record that has none, and reports whether it did.
-// It is not a change of state: the run stays pending, now waiting for a slot.
+// MarkScriptRunQueued sets queued_at on a pending record that has none, with the reason
+// "waiting for a free slot on the host", and reports whether it did. It is not a change of state:
+// the run stays pending, now waiting for a slot. Every path that learns of the acceptance calls it.
 func MarkScriptRunQueued(ctx context.Context, q *reform.Querier, id string, at time.Time) (bool, error)
 
 // TransitionScriptRun moves a run to `to` along one arrow of spec §6.2, in one guarded UPDATE, and
@@ -461,12 +463,12 @@ func FindScriptRunsOfRemovedAgents(ctx context.Context, q *reform.Querier) ([]*S
 ```
 
   - **`CreateScriptRun`** inserts with `INSERT … ON CONFLICT (id) DO NOTHING`, then reads the row, so two concurrent starts with one id get the same record and only one gets `true`.
-  - **`ScriptRunChange`** carries the optional columns a change sets: `Reason`, `ExitCode`, `DroppedBytes` (added to the stored count), `StartedAt`, `FinishedAt`. `updated_at` is always set. When `to` is final, `final_at` is always set to `Now()`, by the server's clock, and `finished_at` is set to the same moment when none is given.
+  - **`ScriptRunChange`** carries the optional columns a change sets: `Reason`, `ExitCode`, `DroppedBytes` (added to the stored count), `StartedAt`, `FinishedAt`. `updated_at` is always set. A move to `running` clears the reason: a running record says nothing about what it waits for. When `to` is final, `final_at` is always set to `Now()`, by the server's clock, and `finished_at` is set to the same moment when none is given.
   - **The arrows**, exactly those of [spec §6.2](../spec.md#62-what-a-run-is):
     - from `pending`: `running`, `not_started`, `expired`, `prepare_failed`, `stopped`, `lost`;
     - from `running`: `succeeded`, `failed`, `stopped`, `lost`.
 
-    No other pair is allowed, and no final state is a source. Two of the arrows from `pending` also look at `queued_at`, so that the record follows what pmm-agent did: `not_started` only while it is not set (pmm-agent never accepted the run), and `running`, `expired` and `prepare_failed` only once it is. A caller that must get further (a progress or a result handled before the start's answer, [Task 6](#task-6-receiving-jobmessagesrequest)) calls `MarkScriptRunQueued` first and then one arrow at a time.
+    No other pair is allowed, and no final state is a source. Four of the arrows from `pending` also look at `queued_at`, so that the record follows what pmm-agent did: `not_started` only while it is not set (pmm-agent never accepted the run), and `running`, `expired` and `prepare_failed` only once it is. A caller that must get further (a progress or a result handled before the start's answer, [Task 6](#task-6-receiving-jobmessagesrequest)) calls `MarkScriptRunQueued` first and then one arrow at a time.
   - **`FindScriptRuns`** with `RunIDs` set returns those records and no others, whatever their state; an id that does not exist is absent. It reads by the key, so a caller that asks about its open runs every second costs one index read per run.
   - **`FindScriptRunsToCheck`** ([spec §6.4](../spec.md#64-reconnect-and-lost-runs) step 3): the pmm-agent's records that are `running`, or `pending` with a `queued_at` before `asked`, and those `pending` without a `queued_at` whose `start_deadline` is before `asked`. A start still in flight is never returned. A move to `running` needs `queued_at` (the arrows), so every `running` record has one.
   - **`LatestPendingStartDeadline`** names the records that `FindScriptRunsToCheck` left out as still in flight: the check runs again after the deadline it returns ([Task 7](#task-7-the-check-with-pmm-agent), step 6).
@@ -478,7 +480,8 @@ func FindScriptRunsOfRemovedAgents(ctx context.Context, q *reform.Querier) ([]*S
 - [ ] **Step 2: Write the failing helper tests** in `script_run_helpers_test.go` on `testdb.Open(t, models.SkipFixtures, nil)`:
   - `TestCreateScriptRunIdempotent`: a second insert with the same id returns the first row and `false`; ten goroutines with one id → one `true`.
   - `TestScriptRunTransitions`: table over every pair of states. Exactly the arrows above succeed; every other pair returns `false` and leaves the row as it was; from every final state every target returns `false`. `not_started` is refused once `queued_at` is set, and `running`, `expired` and `prepare_failed` before it is. A transition to a final state sets `final_at` to the server's time, and `finished_at` to the given value or to the same moment.
-  - `TestMarkScriptRunQueued`: sets `queued_at` once on a `pending` record; a second call and a call on a `running` or final record return `false` and change nothing.
+  - `TestMarkScriptRunQueued`: sets `queued_at` once on a `pending` record, and replaces its reason ("pmm-agent did not answer the start within 10 s; …") with "waiting for a free slot on the host"; a second call and a call on a `running` or final record return `false` and change nothing.
+  - `TestScriptRunRunningClearsReason`: a queued record moved to `running` reads an empty reason.
   - `TestFindScriptRunsByIDs`: three ids of which one does not exist → the two records, one open and one final; with a pmm-agent filter beside the ids, only that pmm-agent's.
   - `TestRequestScriptStop`: sets `stop_requested_at` on an open run and returns `true`; a second call keeps the first time; on a final run it returns `false` and sets nothing.
   - `TestAddScriptRunLogs`: chunks 0, 1, 2 stored; chunk 1 again → counted as neither stored nor refused, data unchanged; with `max_output_bytes` 10 and chunks of 6 bytes → the second refused, `dropped_bytes` 6.
@@ -704,7 +707,7 @@ func (s *ScriptRunsService) IsConnected(pmmAgentID string) bool
    - `errAgentNotConnected` (the stream went between step 5 and the send): `not_started`, "pmm-agent is not connected";
    - pmm-agent answered with a refusal: a non-empty `StartJobResponse.error`, as `jobs.go:445-447` reads it [V], or an error that carries a gRPC status, which the channel returns for a non-OK answer (`channel.go:448-454`) [V] → `not_started` with that text, the last reason of the roadmap's list. This covers pmm-agent's own limits and a pmm-agent that does not know the job type;
    - **any other error**: the deadline passed, or the stream closed while waiting. The record stays `pending`, with the reason "pmm-agent did not answer the start within 10 s; the next check with it settles the run", and the run's pmm-agent is asked which runs it knows ([Task 7](#task-7-the-check-with-pmm-agent), `requestCheck`). That check cannot judge the record before its `start_deadline`, so it runs again once the deadline has passed ([Task 7](#task-7-the-check-with-pmm-agent), step 6). The script may have started, so the run is not `not_started`;
-   - accepted → `MarkScriptRunQueued(…, now)`: the record stays `pending`, with `queued_at` set and the reason "waiting for a free slot on the host". The guard leaves a run that a message has already moved;
+   - accepted → `MarkScriptRunQueued(…, now)`: the record stays `pending`, with `queued_at` set and the reason "waiting for a free slot on the host", which the helper sets. The guard leaves a run that a message has already moved;
    - a stop asked for before pmm-agent had accepted the run ([Task 8](#task-8-stoprun-listruns-getrunlogs-listrunfiles-readrunfile)) is sent now.
 8. **Return** the record, whatever its state. A run that cannot start is a record, not an error ([spec §6.7](../spec.md#67-the-api)).
 
@@ -715,7 +718,7 @@ func (s *ScriptRunsService) IsConnected(pmmAgentID string) bool
   - `TestStartRunTooOld` (T10): connected at a version below the gate → `not_started`, "pmm-agent is too old to run scripts"; no send.
   - `TestStartRunRefused`: the response's `error` "<text>" → `not_started` with that text.
   - `TestStartRunStatusError`: `sendToAgent` returns a `codes.Unimplemented` status → `not_started` with its text.
-  - `TestStartRunAccepted`: the request carries `job_id` = the run id, the timeout, the files with their modes, the env; the record stays `pending` with `queued_at` set; its request summary holds each file's name, size and mode, and no hash.
+  - `TestStartRunAccepted`: the request carries `job_id` = the run id, the timeout, the files with their modes, the env; the record stays `pending` with `queued_at` set and the reason "waiting for a free slot on the host"; its request summary holds each file's name, size and mode, and no hash.
   - `TestStartRunNoAnswer`: a sender that blocks → the call returns within `agentCallTimeout` plus a margin; the record stays `pending` with the reason and a `start_deadline`; a check of that pmm-agent is requested.
   - `TestStartRunChannelGone`: the sender returns an error that carries no gRPC status → `pending`, as above.
   - `TestStartRunDisconnectedAtSend`: the sender returns `errAgentNotConnected` → `not_started`, "pmm-agent is not connected".
@@ -787,7 +790,7 @@ type scriptRunsService interface {
   - `TestJobMessagesNoOpenRecord`: a chunk for an id with no row, and a chunk for a `succeeded` run → both `discarded`, nothing stored, one `StopJobRequest` per run id to the sender.
   - `TestJobMessagesWrongAgent`: an item for a run sent to `pmm-agent-a`, arriving from `pmm-agent-b` → `discarded`, nothing stored, no stop, a warning with both ids.
   - `TestJobMessagesOutputCap`: `max_output_bytes` 10, chunks of 6 bytes → the first `stored`, the second `discarded`, `dropped_bytes` 6.
-  - `TestJobMessagesBeforeStartAnswer`: a `pending` run receives `started`, then `OUTCOME_SUCCEEDED` → `queued_at` set, then `running`, then `succeeded`; no arrow outside [spec §6.2](../spec.md#62-what-a-run-is) is used.
+  - `TestJobMessagesBeforeStartAnswer`: a `pending` run receives `started`, then `OUTCOME_SUCCEEDED` → `queued_at` set, then `running` with an empty reason, then `succeeded`; no arrow outside [spec §6.2](../spec.md#62-what-a-run-is) is used. The run's reason, the unanswered start's text before, is empty once it is `running`.
   - `TestJobMessagesResult`: one table case per row of the table above, unknown value included → the state, `exit_code`, `reason`, `finished_at` as pmm-agent sent it and `final_at` by the server's clock; `stored`.
   - `TestJobMessagesLateResult`: a run already `lost` receives `OUTCOME_SUCCEEDED` → it stays `lost`; the item is `discarded` and a stop is sent.
 - [ ] **Step 2: Run** in the devcontainer: `… go test -race -p 1 -run 'TestJobMessages' ./services/agents/` → FAIL.
@@ -854,7 +857,7 @@ func (s *ScriptRunsService) requestCheck(pmmAgentID string)
   - `TestCheckStopsUnknown` (T7 in part): an id with no row, and one whose row is `succeeded` → a `StopJobRequest` each; no row is created.
   - `TestCheckStartInFlight`: a `pending` record whose `start_deadline` is after `asked`, absent from the answer → unchanged; its id present in the answer → no stop.
   - `TestCheckQueuedAfterQuestion`: a record whose `queued_at` is after `asked`, absent from the answer → unchanged.
-  - `TestCheckUnansweredStartProceeds`: a record not yet accepted and past its `start_deadline`, listed as `PHASE_WAITING` → `queued_at` set, still `pending`.
+  - `TestCheckUnansweredStartProceeds`: a record not yet accepted and past its `start_deadline`, with the reason of an unanswered start, listed as `PHASE_WAITING` → `queued_at` set, still `pending`, with the reason "waiting for a free slot on the host"; listed as `PHASE_RUNNING` → `running`, with an empty reason.
   - `TestCheckUnansweredStartLost`: the same, not in the answer → `lost` with the "may have started" reason.
   - `TestCheckRetriesUntilAnswered`: the sender times out twice, then answers → three requests, pauses of about 1 s and 2 s (a fake clock), then the records are judged; with the context canceled during a pause → no further request, nothing changed.
   - `TestCheckAfterUnansweredStart`: `requestCheck` while no check runs → one more `ListRunsRequest`.
@@ -895,8 +898,8 @@ func (s *ScriptRunsService) ReadRunFile(ctx context.Context, runID, name string,
   - then, if this replica holds the pmm-agent's stream and pmm-agent has accepted the run (`queued_at` set), `StopJobRequest` with `agentCallTimeout`; `sent` is true when pmm-agent answered. A failed send leaves the stop held and returns `sent: false`, not an error;
   - it returns at once with the record and never waits for the run to end. A stop for a run that pmm-agent has not accepted yet is sent by `StartRun` once it does ([Task 5](#task-5-startrun-and-getrun), step 7), or by the check ([Task 7](#task-7-the-check-with-pmm-agent)). Nothing has to be cleared when the run turns final ([Task 2](#task-2-tables-models-and-helpers)).
 - **`ListRuns`** ([spec §6.7](../spec.md#67-the-api)): `FindScriptRuns` by `pmm_agent_id`, `final` and `run_ids`, ordered by `created_at` descending (`script_runs_created_at_idx`), `page_size` default `defaultListPageSize`, with `total_items` and `total_pages` as `ListInsightsResponse` (`advisors.proto:302-306`) [V].
-  - With `run_ids` the answer holds those records and no others, whatever their state. This is the call PMM Extensions' check of finishing runs makes every second for its open runs, with `final: true` ([plan 04](04-extensions-executor.md)); a caller that follows one run uses `GetRun`.
-  - An id that does not exist is absent from the answer. So is a run that retention deleted before the caller read it: the caller treats an absent id as a run it can no longer learn about.
+  - With `run_ids` the answer holds those records and no others, whatever their state. **It is not paged:** it holds every match, at most the 1,000 the field allows, with `total_pages` 1; a `page_size` or `page_index` beside `run_ids` is `codes.InvalidArgument`. So one call answers for every run it names, and the caller needs no page size. This is the call PMM Extensions' check of finishing runs makes every second for its open runs, with `final: true` ([plan 04](04-extensions-executor.md)); a caller that follows one run uses `GetRun`.
+  - An id that does not exist is absent from the answer. So is a run that retention deleted before the caller read it: the caller treats an absent id as a run it can no longer learn about. In PMM Extensions the 30 s sweep's `GetRun` finds it gone and closes the history as LOST ([plan 04 Task 7](04-extensions-executor.md#task-7-sync-logs-steps-and-anonymization)).
 - **`GetRunLogs`**: `FindScriptRunLogs(offset, limit)`, `limit` default 100. Each chunk carries its `dropped_before`. `end` is true when the run is final and the page holds the run's last stored chunk. Unlike `BackupService.GetLogs` (`backup_service.go:426-475`) [V], there is no `last_chunk` row: the final state marks the end. A run whose output the cleaner deleted ([Task 10](#task-10-the-cleaner-and-the-runs-of-a-removed-pmm-agent)) returns no chunks and `end: true`, and its record says `output_deleted`.
 - **`ListRunFiles` and `ReadRunFile`**: relayed to pmm-agent with `ReadRunFileRequest` and `agentCallTimeout`; nothing is stored. No stream on this replica → `codes.FailedPrecondition` "pmm-agent is not connected"; pmm-agent's own error (no such file, not a regular file, a run it no longer knows) → `codes.NotFound` with its text. A known run whose `out/` is empty or gone lists no files, which is not an error. Confinement to `out/` is pmm-agent's ([spec §6.7](../spec.md#67-the-api), [plan 01](01-agent-run-script.md)). The gateway writes `data` as base64 in JSON [I: grpc-gateway's `JSONPb` for `bytes`].
 - **Logging of the two polled calls.** `logRequest` logs every call at info (`interceptors.go:42-82`) [V]. A caller asks about its open runs every second while one is finishing, so pmm-managed would log a line a second. A new `polledEndpointsRE` (`^/scripts.v1beta1.ScriptsService/(GetRun|ListRuns)$`) makes `UnaryAdd` log those two methods at debug; an error is still logged as today. `dropEndpointsRE` gains `ReadRunFile` and `GetRunLogs`, so a debug log does not print up to 2 MiB of a file or a page of output. The agent channel's own debug log prints every message whole (`channel/channel.go:261-267`) [V], including a 2 MiB file read; that is debug level only, and this plan leaves it as it is.
@@ -907,7 +910,7 @@ func (s *ScriptRunsService) ReadRunFile(ctx context.Context, runID, name string,
   - `TestStopRunPending`: a run that pmm-agent has not accepted yet → held; `StartRun` accepted → the stop is sent right after.
   - `TestStopRunFinal`: a `succeeded` run → the record unchanged, `sent: false`, no `stop_requested_at`, no send.
   - `TestListRuns`: filters, order and paging.
-  - `TestListRunsByIDs`: three ids of which one does not exist → the two records, one open and one final; with `final: true` beside the ids, only the final one; 1,000 ids in one call are answered.
+  - `TestListRunsByIDs`: three ids of which one does not exist → the two records, one open and one final; with `final: true` beside the ids, only the final one; 1,000 ids of final runs in one call with no `page_size` → all 1,000 in the answer, `total_pages` 1; `run_ids` with `page_size` or `page_index` → `InvalidArgument`.
   - `TestGetRunLogs`: offsets; `dropped_before` as it was stored; `end` false while open, true once final and read to the last chunk; `end: true` with no chunks for a run whose output was deleted.
   - `TestReadRunFile`: the request carries offset and length; pmm-agent's error → `NotFound`; no stream here → `FailedPrecondition`.
   - `TestPolledCallsLogAtDebug` (interceptors): a `GetRun` and a `ListRuns` call through `UnaryAdd` log nothing at info; one that fails still logs its error; another method still logs at info.
@@ -1049,7 +1052,7 @@ func addScriptRunsCleaner(leader leaderServices, c *scripts.Cleaner)
   - `TestRunNotConnected`: `pmmapitests.AddGenericNode` (`helpers.go:164`), which removes its node itself after the test (`helpers.go:162-163`) [V], then `AddPMMAgent` (`:263`), never connected, with its removal registered after the node's helper so that it runs first → `not_started`, "pmm-agent is not connected"; `ListHosts` shows it with `can_run: false` and that reason.
   - `TestRunUnknownAgent`: a random `pmm_agent_id` → 404, with a body that is not "Endpoint not found".
   - `TestSecretNotInRecord` (T13 in part): a secret in a file that the script reads and does not print, and an env value → neither of them, and no hash of the file, in `GetRun`'s JSON or in any log chunk. The search of PostgreSQL, the process list and both sides' logs is [plan 06](06-verification.md)'s.
-  - `TestListHostsServerAgent`: PMM Server's own pmm-agent is listed `connected`, `responsive`, `enabled` and `can_run`. From [plan 03 Task 5](03-containment.md#task-5-the-host-switch) on this rests on pmm-managed enabling script runs for the server's own pmm-agent where it has an internal token; before that, [plan 01](01-agent-run-script.md) reports `enabled` as true.
+  - `TestListHostsServerAgent`: PMM Server's own pmm-agent is listed `connected`, `responsive`, `enabled` and `can_run`. From [plan 03 Task 5](03-containment.md#task-5-the-host-switch) on this rests on `pmm-managed-init` enabling script runs for the server's own pmm-agent where the API is on, by the same function pmm-managed uses; before that, [plan 01](01-agent-run-script.md) reports `enabled` as true.
 - [ ] **Step 2: Run them.** Against the build of [Task 1](#task-1-the-api-definition-scriptsv1beta1scriptsservice) only, if one exists, they fail with 404 from the gateway; that run is optional, since [Task 4](#task-4-who-may-call) may land after [Tasks 5](#task-5-startrun-and-getrun) to [10](#task-10-the-cleaner-and-the-runs-of-a-removed-pmm-agent). Against the build with all tasks → PASS: `cd api-tests && PMM_SERVER_URL=https://<user>:<password>@<host> PMM_SERVER_INSECURE_TLS=1 PMM_SCRIPTS_TOKEN=<token> go test -count=1 -p 1 ./scripts/... -v`.
 - [ ] **Step 3: Check absence** on a server started without `PMM_ENABLE_EXTENSIONS`: `curl -sk -u <user>:<password> https://<host>/v1/scripts/hosts` returns the same status and body as `https://<host>/v1/nosuchapi`, for a user that passes `auth_request` on both (the Grafana server admin, [Task 4](#task-4-who-may-call)).
 - [ ] **Step 4: `go vet ./api-tests/...`** passes. Commit `PMM-15978 Add API tests for script runs`.

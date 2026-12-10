@@ -222,7 +222,7 @@ The pages about Nomad itself (`reference/nomad.md`, the GC section of `env_var.m
 **Interfaces:** none.
 
 **Preconditions:**
-- [Plan 07](07-remove-nomad.md)'s PRs are merged: the release has no Nomad in it.
+- [Plan 07](07-remove-nomad.md)'s percona/pmm PR is merged into the integration branch: the release has no Nomad in it. Its percona/pmm-extensions PR, stacked on this plan's, is approved and merges into that repository's `main` in the same window (Timing).
 - [Plan 06](06-verification.md)'s release gate passed ([plan 06 Task 10](06-verification.md#task-10-release-gate)), with its evidence on [PMM-15982](https://perconadev.atlassian.net/browse/PMM-15982) ([00](00-roadmap.md#release-gate)).
 - Every finding of the implementation security review closed or accepted in writing ([plan 06 Task 9](06-verification.md#task-9-implementation-security-review)).
 - Every PR into the integration branch after [plan 06](06-verification.md)'s runs has been re-checked against the cases it touches.
