@@ -368,12 +368,12 @@ Because a result stays in the answer until it is acknowledged, a run is never ma
 
 **The sweep touches only this pmm-agent's own runs [D].** Two pmm-agents on one machine do happen: a database host that also runs PMM Server, a containerised PMM Client beside a packaged one, or two tarball installs. A root pmm-agent can read every process's environment, so a sweep by the run mark alone would kill the other agent's runs. The sweep follows the one pmm-agent has for a left-over vmagent (`agent/commands/leftover_vmagent_linux.go` on `main` of percona/pmm; it is newer than the commit this folder pins) [V]:
 - it runs only when this pmm-agent's `<TempDir>/run-script/` holds a run directory at start, which is what a previous life that ran scripts leaves: a host that never ran a script never reads another process's environment;
-- it matches a process only when its `PMM_RUN_ID` names one of those directories. Run ids are UUIDs, so another pmm-agent's runs never match. The match does not use the pmm-agent's id, so a run started before a forced `pmm-agent setup` changed that id is still found;
+- it matches a process only when its `PMM_RUN_ID` names one of those directories. Run ids are UUIDs that the caller generates, so another pmm-agent's runs do not match. The match does not use the pmm-agent's id, so a run started before a forced `pmm-agent setup` changed that id is still found;
 - it stops only processes that started before this pmm-agent did;
 - it holds each process by a pidfd, or checks its start time again before every signal, so that a reused PID is never signaled;
 - the whole sweep has a budget of 15 s, so a stuck process cannot delay start-up without limit.
 
-It runs before the first run starts and before pmm-agent clears `<TempDir>/run-script/`, whether script runs are enabled or not: the previous life may have had them enabled, and the run directories, not the switch, are the evidence. A run's directory is removed only after the kill at the end of the run, so a run that ended left nothing for the sweep.
+It runs before the first run starts and before pmm-agent clears `<TempDir>/run-script/`, whether script runs are enabled or not: the previous life may have had them enabled, and the run directories, not the switch, are the evidence. The kill at the end of a run comes before anything in its directory is removed, so a run that ended has no marked process left, even while its `out/` is kept.
 
 **No control group per run in the first release [D].** An earlier draft gave every run its own control group. That is left out:
 - It changes every host. pmm-agent has never managed control groups; the packaged unit would delegate its group, and pmm-agent would move itself and the exporters into a child group at start-up, whether or not the host runs scripts.
