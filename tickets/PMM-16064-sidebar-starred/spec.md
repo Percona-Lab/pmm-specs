@@ -167,6 +167,7 @@ Guards, so a save never uses stale data or loops:
 | D9 | The server work ships in the same ticket and pull request as the section. | A separate backend ticket and pull request. |
 | D10 | The section unstars through Grafana's star API, with no confirmation, and hides the entry until the list without it is back (§3.5). | A confirmation dialog, friction for a step undone with one click. An undo snackbar, more machinery than the step needs. Hiding the entry only until Grafana confirms, which lets it flash back in until the list reloads. |
 | D11 | Grafana's star button on the open dashboard is not updated when the section unstars it (§6). | pmm-compat setting the star through `window.__grafanaSceneContext`, a debugging hook with no compatibility promise across Grafana upgrades. Reloading the dashboard, which re-runs every panel to fix one icon. |
+| D12 | The saved list holds dashboard UIDs only, in a field named for starred dashboards. Once it ships, the field and its column stay: proto changes are additive and migrations forward-only. | A generic list of starred items (dashboards, PMM pages and apps) owned by PMM, to depend less on Grafana. Nothing but dashboards can be starred until PMM pages can ([percona/pmm#6216](https://github.com/percona/pmm/pull/6216), §8), and while Grafana's star buttons record the stars, a PMM copy of the set would drift from them (D1). That work brings its own list. |
 
 ---
 

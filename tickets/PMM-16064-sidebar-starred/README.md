@@ -7,5 +7,5 @@
 
 | Path | Content |
 |---|---|
-| [spec.md](spec.md) | What gets built and why: the starred list from Grafana, the section with its reordering and unstarring, the order saved per user in pmm-managed, how the saved order stays in step, tests, decisions D1 to D11 |
+| [spec.md](spec.md) | What gets built and why: the starred list from Grafana, the section with its reordering and unstarring, the order saved per user in pmm-managed, how the saved order stays in step, tests, decisions D1 to D12 |
 | [plans/01-server-order.md](plans/01-server-order.md) | Saving the order: API, migration, model, service, API tests, then the UI wiring (percona/pmm) |
