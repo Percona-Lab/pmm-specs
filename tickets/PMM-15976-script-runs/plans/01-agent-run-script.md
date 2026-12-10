@@ -375,8 +375,8 @@ type runDirs struct {
 }
 
 // prepare creates <base>/<job_id>/ (0700) with out/ (0700) inside, and writes the files into the
-// run directory with O_CREAT|O_EXCL|O_NOFOLLOW. base is <TempDir>/run-script/ (0711, traversal
-// only), which the Manager creates.
+// run directory with O_CREAT|O_EXCL|O_NOFOLLOW. base is <TempDir>/run-script/ (0700), which the
+// Manager creates.
 func prepare(base string, req *Request) (*runDirs, error)
 
 // resolveProgram finds command[0]: relative to the run directory when it contains a "/" and is not
@@ -495,7 +495,7 @@ func pump(r io.Reader, emit func(string))
 Rules:
 - **Chunks:** one per read, at most 32 KiB read [V, prototype :54, :434-466]. `chunk_id` counts up from 0 per run over both streams [V, prototype :385], and is taken only when a chunk is queued, so ids have no gaps.
 - **Replacement:** invalid UTF-8 and NUL become U+FFFD ([spec §6.3](../spec.md#63-delivery-of-output-and-results)): PostgreSQL does not store a NUL in a text column [I]. Every byte count below is of the text after replacement, which is what pmm-managed stores, so the two sides count the same bytes. A 32 KiB read can grow to 96 KiB this way (three bytes for each byte replaced); a batch of 256 KiB still holds at least one chunk.
-- **The bounds:** a run may hold `RunScriptRunQueueBytes` (4 MiB) of unanswered output in the queue, and the host `RunScriptHostQueueBytes` (32 MiB); a run's output in total is capped by its `max_output_bytes`. Each run has a tail: `RunScriptKeptTailBytes` (64 KiB), or half of its `max_output_bytes`, rounded down, when that is less. The tail is reserved inside the run's 4 MiB and inside its `max_output_bytes`, so neither of those two caps is exceeded. The tails are not part of the host's 32 MiB: a run whose output finds the host's queue full still keeps its tail. So pmm-agent holds at most 32 MiB of queued output and one tail for each run it knows, and [Task 6](#task-6-the-manager-slots-queue-stop-list-directories) bounds those runs: 272 at the default limits, which is 17 MiB of tails.
+- **The bounds:** a run may hold `RunScriptRunQueueBytes` (4 MiB) of unanswered output in the queue, and the host `RunScriptHostQueueBytes` (32 MiB); a run's output in total is capped by its `max_output_bytes`. Each run has a tail: `RunScriptKeptTailBytes` (64 KiB), or half of its `max_output_bytes`, rounded down, when that is less. The tail is reserved inside the run's 4 MiB and inside its `max_output_bytes`, so neither of those two caps is exceeded. The tails are not part of the host's 32 MiB: a run whose output finds the host's queue full still keeps its tail. So pmm-agent holds at most 32 MiB of queued output and one tail for each run it knows, and [Task 6](#task-6-the-manager-slots-queue-stop-list-directories) bounds those runs: 80 (16 running and 64 waiting), which is 5 MiB of tails.
 - **What is dropped, and what is kept ([ADR-04](../adr/ADR-04-acknowledged-delivery.md)):** while a run is within its bounds, its output is queued as it comes; that is the start of its output. Output that finds a bound full goes into the run's tail buffer, which holds the newest bytes up to the run's tail size; what it pushes out is counted in `dropped_output_bytes`. When answers free room in the queue, the tail buffer is moved into the queue first, then output is queued as it comes again. At the end of the run, `addResult` moves what the tail buffer holds into the queue before the result. The first chunk queued after a drop carries, in `dropped_before`, the bytes dropped since the chunk before it, so a reader knows where each gap is and how large; the result carries the run's total. So the start of the output and its last 64 KiB always reach pmm-managed, and a failing script's last lines with them. None of this ever blocks the reader: the script never waits for the network.
 - **Batches:** the 256 KiB counts `proto.Size` of each entry, envelope included.
 
@@ -542,7 +542,7 @@ type Config struct {
 	ShutdownTimeout time.Duration
 }
 
-// New removes <TempDir>/run-script/ and everything in it, then creates it again (0711),
+// New removes <TempDir>/run-script/ and everything in it, then creates it again (0700),
 // before any run can start.
 func New(cfg Config) *Manager
 

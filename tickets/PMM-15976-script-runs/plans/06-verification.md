@@ -104,7 +104,7 @@
   - **T13:** a secret in a file of mode 0600; the record, both sides' logs, the process list during the run, and a dump of `script_runs` and `script_run_logs` are searched for it, and the host's disk under pmm-agent's `TempDir` after the run has ended.
   - **T16:** each of the four kinds on both hosts; on a host without Python's `venv` module the two Python kinds read as not launchable, with the reason, until the module is installed, and then succeed.
   - **T20:** a stop of a run that has written 40 lines; the history shows 40.
-  - **T26:** a stored task that is a Nomad job: refused, with the documented error.
+  - **T26:** a stored task that is a Nomad job: refused, with the documented error. The API refuses to create one on this build, so the test writes the row into the tasks database itself; [Task 8](#task-8-mixed-versions-and-stored-nomad-tasks-t10-t25-t26) runs the upgrade case.
 - **T23, measured:** on a Feature Build, move `final_at` of one finished run back by 3 days plus one hour and of another by 3 days minus one hour, in PostgreSQL, and set the `finished_at` of a third, just finished, a week back, as a host with a wrong clock would report it; after the next cleaner pass the first run and its output are gone and the other two are kept. The cleaner's own rule is [plan 02](02-managed-runs-api.md)'s unit test.
 - Run each automated case once as part of the measured campaign too, and post its result with the others.
 
@@ -201,7 +201,7 @@
   | PMM Server 3.13.0 | one host on the Feature Build | Monitoring works. The server asks for a Nomad client that the new pmm-agent no longer has; the stub reports it done and logs why once, and nothing retries ([plan 07 Task 9](07-remove-nomad.md#task-9-pmm-agents-supervisor-the-nomad-case-becomes-a-stub)) |
 - PMM's upgrade order is server first [I, [spec §10.3](../spec.md#103-old-and-new-together)]; the last row is the case where it was not followed.
 - Run **T25**'s second half on the first row: a new task runs through pmm-agent once the client is upgraded and script runs are enabled on the host.
-- Run **T26**: a stored task that is a Nomad job is refused: 400 on the execute route, and a FAILED history with the message on a periodic run.
+- Run **T26**: a stored task that is a Nomad job, created on PMM 3.13.0 before the upgrade (a `nomad` task cannot be created on this build, [plan 07 Task 15](07-remove-nomad.md#task-15-pmm-extensions)), is refused: 400 on the execute route, and a FAILED history with the message on a periodic run.
 
 ### Task 9: Implementation security review
 

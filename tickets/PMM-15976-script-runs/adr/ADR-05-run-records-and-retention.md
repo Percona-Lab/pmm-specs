@@ -28,7 +28,7 @@ PMM Extensions is the system of record for task history. It keeps its own rows w
 
 Option 2, through one entry at the end of the migration list in `managed/models/database.go`.
 
-- `script_runs`: one row per run. It holds the state and its reason, the exit code, the times of each state, bytes stored and dropped, the time a stop was asked for, and the request without its secrets: file names with their sizes, the command, the names of the environment variables, the limits.
+- `script_runs`: one row per run. It holds the state and its reason, the exit code, the times of each state, bytes stored and dropped, the time a stop was asked for, and the request without its secrets: file names with their sizes and modes, the command, the names of the environment variables, the limits.
 - `script_run_logs`: `(run_id, chunk_id)` as the key, the stream, the data. Rows go when the run goes.
 - A stop that is not yet delivered is the `stop_requested_at` column of the run's row: the stop is sent again at each check while the column is set and the run is open. A table of its own would repeat the run's id and its pmm-agent, with at most one row per run.
 - **Never stored:** the content of `files` and the values of `env`. No hash of a file is stored either: nothing reads one, the caller has the content it sent, and the hash of a short secret can be guessed.

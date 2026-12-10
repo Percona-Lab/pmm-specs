@@ -366,7 +366,7 @@ Because a result stays in the answer until it is acknowledged, a run is never ma
 - Every run has `oom_score_adj` 1000 ([§6.2](#62-what-a-run-is)).
 - At start-up pmm-agent stops the marked processes its previous life left. This is the sweep the prototype does not have.
 
-**The sweep touches only this pmm-agent's own runs [D].** Two pmm-agents on one machine do happen: a database host that also runs PMM Server, a containerised PMM Client beside a packaged one, or two tarball installs. A root pmm-agent can read every process's environment, so a sweep by the run mark alone would kill the other agent's runs. The sweep follows the one pmm-agent has for a left-over vmagent (`agent/commands/leftover_vmagent_linux.go` in percona/pmm) [V]:
+**The sweep touches only this pmm-agent's own runs [D].** Two pmm-agents on one machine do happen: a database host that also runs PMM Server, a containerised PMM Client beside a packaged one, or two tarball installs. A root pmm-agent can read every process's environment, so a sweep by the run mark alone would kill the other agent's runs. The sweep follows the one pmm-agent has for a left-over vmagent (`agent/commands/leftover_vmagent_linux.go` on `main` of percona/pmm; it is newer than the commit this folder pins) [V]:
 - it matches a process only when its mark carries this pmm-agent's id;
 - it stops only processes that started before this pmm-agent did;
 - it holds each process by a pidfd, or checks its start time again before every signal, so that a reused PID is never signaled;
@@ -394,7 +394,7 @@ Two tables, added by one migration ([ADR-05](adr/ADR-05-run-records-and-retentio
 
 | Table | Holds |
 |---|---|
-| `script_runs` | One row per run: id, agent, node, state, reason, exit code, the request without its secrets (file names and sizes; command; names of the environment variables; limits), times of each state, the time a stop was asked for (`stop_requested_at`), bytes stored and dropped |
+| `script_runs` | One row per run: id, agent, node, state, reason, exit code, the request without its secrets (file names, sizes and modes; command; names of the environment variables; limits), times of each state, the time a stop was asked for (`stop_requested_at`), bytes stored and dropped |
 | `script_run_logs` | `(run_id, chunk_id)`, stream, data, and the bytes dropped just before the chunk. Deleted with the run |
 
 The prototype keeps runs in the existing `jobs` and `job_logs` tables and changes how every job type's log is stored [V]. Own tables keep backups untouched.

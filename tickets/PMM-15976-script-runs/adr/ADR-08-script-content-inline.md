@@ -32,7 +32,7 @@ Option 2.
 
 - A request carries `files`: a name, the content and a mode for each. pmm-agent writes them into the run directory before the start, and starts the process there. A name has no path in it, and a mode sets owner bits only.
 - Content is text. The names and content of all files of one request are at most 1 MiB together, in at most 64 files. pmm-managed refuses a request that would be above 3 MiB as one message, so none can pass the 4 MiB that pmm-agent accepts.
-- pmm-managed records each file's name and size, and never its content or a hash of it ([ADR-05](ADR-05-run-records-and-retention.md)).
+- pmm-managed records each file's name, size and mode, and never its content or a hash of it ([ADR-05](ADR-05-run-records-and-retention.md)).
 - A run's command is a list: the program and its arguments. pmm-agent does not pass it through a shell. The program must resolve on the host, or the run ends as `prepare_failed`.
 - Inputs that are secret travel as a file of mode 0600, never in the environment. That is the one way PMM Extensions uses. The prototype also has `stdin`, built and tested; it has no caller, and is left out so that there is one way to pass a secret, with one limit to check. It is additive if a caller needs it.
 - PMM Extensions fetches an artifact itself, from the address it gives Nomad today, and sends it. It accepts only its own artifact addresses for this. Its four kinds become one shape: files, a command, inputs.

@@ -30,7 +30,7 @@ Option 3.
 
 - The script never waits for the network.
 - One run may hold 4 MiB of output that has not been acknowledged, and all runs of a host together 32 MiB. Output beyond that is dropped from the middle and counted: the start of a run's output and its last 64 KiB are kept, because a failing script prints its error last. A run whose `max_output_bytes` is under 128 KiB keeps half of it as its end. The first chunk after a gap carries the number of bytes dropped there; the result carries the run's total, and the record shows it.
-- The kept ends are held beside the 32 MiB, one for each run pmm-agent knows. A run holds its place in the host's limits until its result is acknowledged, so their number is bounded: 272 runs at the default limits, 17 MiB.
+- The kept ends are held beside the 32 MiB, one for each run pmm-agent knows. A run holds its place in the host's limits until its result is acknowledged, so their number is bounded: 80 runs (16 running and 64 waiting), 5 MiB.
 - `max_output_bytes` caps what one run may store, in the same way.
 - A chunk or a result travels in a request that pmm-managed answers. pmm-agent keeps it until the answer arrives and sends it again after a reconnect.
 - pmm-managed stores first and answers second. Each item is answered as stored or as discarded, and pmm-agent sends again what got no answer. A chunk is stored once: `(run_id, chunk_id)` is the key.

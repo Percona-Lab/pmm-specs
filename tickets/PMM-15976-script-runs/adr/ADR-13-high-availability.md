@@ -28,7 +28,7 @@ The prototype keeps a cache of host answers in each replica's memory and runs re
 
 Option 3.
 
-- A run's record, its output and a held stop are rows in PostgreSQL.
+- A run's record and its output are rows in PostgreSQL, and a held stop is a column of the record.
 - A run executes on its host and does not depend on any replica being up.
 - After a change of leader, agents reconnect to the new leader. pmm-agent re-sends what was not acknowledged, and the check of [ADR-03](ADR-03-at-most-once.md) runs there.
 - Retention is a leader service.

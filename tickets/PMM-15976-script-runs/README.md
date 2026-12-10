@@ -15,7 +15,7 @@
 | [05 Switch-over](plans/05-switch-over.md) | [PMM-15981](https://perconadev.atlassian.net/browse/PMM-15981) | — |
 | [06 Verification and release gate](plans/06-verification.md) | [PMM-15982](https://perconadev.atlassian.net/browse/PMM-15982) | — |
 | [07 Remove Nomad](plans/07-remove-nomad.md) | [PMM-15983](https://perconadev.atlassian.net/browse/PMM-15983) | — |
-| Follow-up of [07](plans/07-remove-nomad.md), in 3.15.0: delete the two flags that 3.14.0 still accepts and the two clean-ups it runs at every start | [PMM-15984](https://perconadev.atlassian.net/browse/PMM-15984) | — |
+| Follow-up of [07](plans/07-remove-nomad.md), in 3.15.0: delete the two flags that 3.14.0 still accepts, the two clean-ups it runs at every start, and PMM Extensions' acceptance of old Nomad settings | [PMM-15984](https://perconadev.atlassian.net/browse/PMM-15984) | — |
 
 | Path | Content |
 |---|---|

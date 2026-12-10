@@ -53,7 +53,7 @@ systemd's default is to stop a unit when the kernel kills something in it for me
 - is stopped with SIGTERM to the process group, 5 s, then SIGKILL. A stop needs no free slot;
 - when it ends, however it ends, has what is left of its process group killed, and every process that still carries its mark.
 
-**At start-up** pmm-agent stops the marked processes that its previous life left, and only those. Two pmm-agents on one machine do happen (a database host that also runs PMM Server, a containerised PMM Client beside a packaged one, two tarball installs), and a root pmm-agent can read every process's environment. The sweep follows the one pmm-agent has for a left-over vmagent (`agent/commands/leftover_vmagent_linux.go` in percona/pmm) [V]:
+**At start-up** pmm-agent stops the marked processes that its previous life left, and only those. Two pmm-agents on one machine do happen (a database host that also runs PMM Server, a containerised PMM Client beside a packaged one, two tarball installs), and a root pmm-agent can read every process's environment. The sweep follows the one pmm-agent has for a left-over vmagent (`agent/commands/leftover_vmagent_linux.go` on `main` of percona/pmm; it is newer than the commit this folder pins) [V]:
 - it matches a process only when its mark carries this pmm-agent's id;
 - it stops only processes that started before this pmm-agent did;
 - it holds each process by a pidfd, or checks its start time again before every signal;
