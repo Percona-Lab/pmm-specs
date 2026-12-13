@@ -34,19 +34,20 @@ Option 1, with node identity verified at ingest.
    - When PMM mints a node's service account, it stores which node the account belongs to. For a token of such an account, the auth server returns the node's id in a response header, and nginx passes it to the server collector.
    - The collector sets `pmm.node_id` from it and marks the record `pmm.identity_verified=true`.
    - Any other credential, including a token that several nodes share, can't be tied to one node. Those records keep the sender's `pmm.node_id` and are marked `pmm.identity_verified=false`. The server sets the attribute in both cases.
+   - A node that registers with a token whose account already belongs to a node clears that mapping: the account now serves two nodes.
    - Verification is a security boundary only once node tokens lose the Admin role: an Admin token can change labels, roles and settings itself. That change is a prerequisite for opening logs to non-Admins.
 2. **Query.** `/v1/logs:search` and `/v1/traces:search` take structured filters only: time, node, service, app, severity and text. Both are LBAC-covered paths.
 3. **Resolution.**
    - Selectors are evaluated with Prometheus matcher semantics (anchored regexes; a missing label equals `""`), by the evaluator Real-Time Analytics uses, moved to a shared package.
-   - A service is allowed when the selector matches `MergeLabels(node, service)` and also `MergeLabels(node, service, agent)` for each of its agents: metrics carry agent labels, and a role must not read the logs of a service whose metrics it can't see. A node is allowed when the selector matches `MergeLabels(node)`.
+   - A service is allowed when the selector matches `MergeLabels(node, service)` and also `MergeLabels(node, service, agent)` for each of its agents: metrics carry agent labels, and a role must not read the logs of a service whose metrics it can't see. A node is allowed when the selector matches `MergeLabels(node)` and `MergeLabels(node, agent)` for each agent that monitors the node itself.
    - The allow-list is computed for each request, with no cache, and passed to ClickHouse as one typed array or as external data.
    - Traces are filtered by node only: the node collector removes a sender's `pmm.service_id`, so a span has no trustworthy service key.
    - The resulting predicate is `(PmmServiceId, PmmNodeId) IN {allowed pairs} OR (PmmServiceId = '' AND PmmNodeId IN {allowed nodes})`.
    - For restricted users it also requires `pmm.identity_verified=true`. Records without it, including everything stored before ingest verification ships, are visible to Admins only.
 4. **Fail closed.**
    - While access control is disabled (the default, `AccessControlEnabledDefault = false`), `/v1/logs` and `/v1/traces` stay Admin-only (ADR-23).
-   - Opening them to non-Admins is a setting of its own, off by default. Turning access control on doesn't do it: the default role has full access, and the pmm-ha chart turns access control on by default, so it would show every Viewer every log.
-   - `/v1/logs` and `/v1/traces` are LBAC-covered paths. On them the auth server always sends the header, with an explicit "no filters" value for a user with full access, and the services deny a request that arrives without it. So a route that misses its nginx location fails closed.
+   - Opening them to non-Admins is a setting of its own, `otel.access_roles_enabled`, off by default. Turning access control on doesn't do it: the default role has full access, and the pmm-ha chart turns access control on by default, so it would show every Viewer every log.
+   - `/v1/logs` and `/v1/traces` are LBAC-covered paths. On them the auth server sends the header in every state, with an explicit "no filters" value for full access. The services act on the header alone and deny a request that arrives without it. So a route that misses its nginx location fails closed.
    - Any selector that doesn't parse means deny.
    - Service-account tokens and anonymous requests get 403 on these paths while access control is enabled, as on every LBAC-covered path since 3.11.0. That includes Admin tokens.
 5. **Defaults.** A PMM UI log explorer uses the API. There is no Grafana OTEL datasource (ADR-23).
@@ -66,6 +67,7 @@ Options 2–4 were rejected for these reasons:
 - **Partial traces.** A trace that crosses nodes returns only the spans of nodes the user may see, and is marked partial. A role scoped to services sees a span only when its selector also matches the span's node.
 - **Shared code.** The selector evaluator is shared with Real-Time Analytics.
 - **Automation.** A script that reads logs with a service-account token stops working when access control is turned on.
-- **Existing fleets.** A node registered before the mapping exists, or with a shared token, sends unverified records until it registers again. Its logs stay Admin-only.
+- **Existing fleets.** A node registered before the mapping exists, or with a shared token, sends unverified records until it gets a credential PMM minted for it: through the node-token change, which re-issues node credentials, or by registering again, which replaces the node and its services. Until then its logs stay Admin-only.
+- **Admins with roles.** With access control on and the setting off, the two paths are still LBAC-covered: an Admin whose role has a filter sees only what it allows.
 - **Records stored before ingest verification** carry no `pmm.identity_verified`, so they stay Admin-only and need no migration.
 - **Spoofed rows.** The pair predicate means a record claiming another node's service never matches that service.

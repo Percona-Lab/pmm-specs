@@ -17,8 +17,8 @@
 | [02](02-node-collector.md) | `OTEL_COLLECTOR` agent type; `log_sources`; parser presets (backend, built-ins); config params and agent-side rendering; the collector under pmm-agent's user (ADR-26); status per source; PMM Server's own logs (all 14 files in `/srv/logs`); self-metrics scrape; telemetry | PMM-15572, 15574 (backend), 15575, 15577 (client packaging), 15593 (scrape) | pmm | 01 Tasks 1–4 and 9 |
 | [03](03-ui-and-grafana.md) | Settings → OTEL tab (settings, presets, log sources); collector health dashboard and alerts. No Grafana OTEL datasource or Logs dashboard (ADR-23) | PMM-15574 (UI), 15593 (dashboard, alerts) | pmm | 01, 02 |
 | [04](04-database-logs.md) | Tasks 2–5 in 3.13.0 (D29, D36): log discovery on the agent and in pmm-managed, `--collect-logs` on `add mysql/postgresql/mongodb`, on by default, database presets. Phase 1b: Task 1 (`pmm-admin add/remove logs`), Task 6 (Valkey, including its `--collect-logs` and preset) and Task 7 (the `auto` preset and preset suggestions for unknown formats) | PMM-15573, 15584, 15585, 15586, 15587, 15723 (auto-detection), 15724 (Valkey) | pmm | 02; Task 7 also needs 08, Task 1 |
-| [05](05-traces.md) | Trace schema; server traces pipeline; node traces receiver and sampling; `pmm-admin add/remove traces`; the Admin-only `TracesService` and a native trace view (D45); correlation | PMM-15579, 15580, 15582 | pmm | 01–03. Re-plan with writing-plans once 02 has merged |
-| [06](06-lbac.md) | LBAC for logs and traces: ingest identity, the shared selector evaluator, the LBAC predicate on `LogsService` and `TracesService`, failing closed (D44) | none yet: propose a follow-up epic | pmm | 05, 08, and node tokens without the Admin role (D44). Design-level; re-plan before execution |
+| [05](05-traces.md) | Trace schema; server traces pipeline; retention for the trace tables; node traces receiver (loopback only) and sampling; `pmm-admin add/remove traces`; the Admin-only `TracesService` and a native Traces page (D45); correlation inside the span's node (D44) | PMM-15579, 15580, 15582 | pmm | 01–03; 04, Task 1 (D9); 08, Tasks 1–3. Re-plan with writing-plans once 08 has merged |
+| [06](06-lbac.md) | LBAC for logs and traces: ingest identity, the shared selector evaluator, the LBAC predicate on `LogsService` and `TracesService`, the opt-in setting, failing closed (D44) | none yet: propose a follow-up epic | pmm | 05, 08, and node tokens without the Admin role (D44). Design-level; re-plan before execution |
 | [07](07-access-hardening.md) | Access hardening of existing surfaces found during research. Two parts shipped in 3.11.0 (PMM-15697, PMM-15339); the plan tracks the rest | filed in Jira per `SECURITY.md` | pmm, grafana | none: independent of 01–06; can start now |
 | [08](08-log-explorer.md) | Native Logs explorer in the PMM UI with peak-ui: the `LogsService` API (search, context, histogram, facets) and a page with filters, histogram, table, details pane, live tail, export and deep links. The only log UI (ADR-23). Task 7 (the Patterns view) follows in the release after 3.13.0 (D27) | PMM-15722 | pmm | 01 tasks 2–4, 02 |
 
@@ -104,7 +104,7 @@ These messages are referenced from:
 - `SetStateRequest.AgentProcess.otel_collector = 9` (type `OtelCollectorParams`);
 - `StateChangedRequest.log_source_statuses = 7` (type `repeated LogSourceStatus`); 6 is `status_message`.
 
-Plan 05 adds `OtelTracesReceiver traces_receiver = 5` to `OtelCollectorParams`. Plan 04 adds `LogDiscoveryRequest` and `LogDiscoveryResponse`.
+Plan 05 adds `OtelTracesReceiver traces_receiver = 5` to `OtelCollectorParams`: `OtelTracesReceiver { bool enabled = 1; uint32 grpc_port = 2; uint32 http_port = 3; uint32 sampling_percent = 4; uint32 max_spans_per_second = 5; }`. It has no address field: the receiver binds loopback only. Plan 04 adds `LogDiscoveryRequest` and `LogDiscoveryResponse`.
 
 **Public API** (`api/otel/v1/otel.proto`, package `otel.v1`, service `OtelService`, auth rule `"/v1/otel": admin`)
 
@@ -119,7 +119,7 @@ Plan 05 adds `OtelTracesReceiver traces_receiver = 5` to `OtelCollectorParams`. 
 | `SuggestLogParserPreset` | `POST /v1/otel/log-sources/{log_source_id}:suggestPreset` | 04 |
 | `ChangeTracesReceiver` | `POST /v1/otel/traces-receiver` | 05 |
 
-**Logs read API** (`api/logs/v1/logs.proto`, package `logs.v1`, service `LogsService`, in pmm-managed, reading as `otel_reader`). The auth rule is `"/v1/logs": admin` in plan 08; plan 06 opens it to viewers, with LBAC, only while access control is enabled.
+**Logs read API** (`api/logs/v1/logs.proto`, package `logs.v1`, service `LogsService`, in pmm-managed, reading as `otel_reader`). The auth rule is `"/v1/logs": admin` in plan 08.
 
 | RPC | HTTP | Plan |
 |---|---|---|
@@ -129,12 +129,25 @@ Plan 05 adds `OtelTracesReceiver traces_receiver = 5` to `OtelCollectorParams`. 
 | `Facets` | `POST /v1/logs:facets` | 08 |
 | `Patterns` | `POST /v1/logs:patterns` | 08 (Task 7, after 3.13.0) |
 
-Plan 08, Task 7 adds `uint64 pattern_hash = 9` and `repeated uint64 exclude_pattern_hashes = 10` to `Filters`.
+Plan 08, Task 7 adds `uint64 pattern_hash = 9` and `repeated uint64 exclude_pattern_hashes = 10` to `Filters`. Plan 05 adds `string trace_id` to `Filters` at the next free number.
+
+**Traces read API** (`api/traces/v1/traces.proto`, package `traces.v1`, service `TracesService`, in pmm-managed, reading as `otel_reader`; D45). The auth rule is `"/v1/traces": admin` in plan 05.
+
+| RPC | HTTP | Plan |
+|---|---|---|
+| `Search` | `POST /v1/traces:search` | 05 |
+| `GetTrace` | `GET /v1/traces/{trace_id}` | 05 |
+| `Histogram` | `POST /v1/traces:histogram` | 05 |
+| `Facets` | `POST /v1/traces:facets` | 05 |
+| `ServiceMap` | `POST /v1/traces:serviceMap` | 05 |
+
+**Access to both read APIs.** Plan 06 puts `/v1/logs` and `/v1/traces` into `lbacPrefixes` and opens them to viewers only while access control and `otel.access_roles_enabled` are both on (D44). On both, the auth server always sends `X-Proxy-Filter` (`[]` for full access), and the services deny a request without it.
 
 **Settings**
 - **Proto:** `server.v1.OtelSettings { bool collector_enabled = 1; uint32 logs_retention_days = 2; uint32 traces_retention_days = 3; uint32 max_disk_gb = 4; uint32 disk_watermark_percent = 5; }` as `Settings.otel`, at the next free number at merge time (27 on `main` at `95edead5cd`).
 - **Partial updates:** `server.v1.ChangeOtelSettings` holds the same fields, each `optional`, as `ChangeSettingsRequest.otel`, at the next free number at merge time (21 on `main` at `95edead5cd`).
 - **Model:** `models.OtelSettings` (JSON key `otel`), with `(*Settings).IsOtelCollectorEnabled() bool`.
+- **Plan 06** adds `bool access_roles_enabled` to `OtelSettings`, `ChangeOtelSettings` (optional) and `ReadOnlySettings`, at the next free numbers, with `OtelAccessRolesEnabledDefault = false`. It can be turned on only while access control is enabled.
 
 | Default | Value |
 |---|---|
@@ -148,7 +161,7 @@ Plan 08, Task 7 adds `uint64 pattern_hash = 9` and `repeated uint64 exclude_patt
 - **Env:** `PMM_ENABLE_OTEL`. Helm: `otel.enabled`, with no default; the chart renders the variable only when it is set.
 
 **ClickHouse**
-- Database `otel`, tables `otel.logs` (plan 01), and `otel.otel_traces`, `otel.otel_traces_trace_id_ts`, `otel.otel_traces_service_name` (plan 05).
+- Database `otel` (the name comes from `PMM_CLICKHOUSE_OTEL_DATABASE`, D46), tables `otel.logs` (plan 01), and `otel.otel_traces`, `otel.otel_traces_trace_id_ts`, `otel.otel_traces_service_name` (plan 05). The trace tables are partitioned by day with no TTL; `otel.otel_traces` has `PmmNodeId` only, with sort key `(PmmNodeId, ServiceName, SpanName, toDateTime(Timestamp))`.
 - Materialized columns `PmmNodeId` and `PmmServiceId`, `PatternHash` (D27), and `EventId UUID DEFAULT generateUUIDv4()` for stable paging; the last two are outside the sort key. Sort key `(PmmNodeId, PmmServiceId, ServiceName, TimestampTime)`. Daily partitions `toDate(TimestampTime)`. A `minmax` index on `TimestampTime` (ADR-04).
 - Users `otel_writer` (INSERT on `otel.*`) and `otel_reader` (SELECT on `otel.*`), in one `users.d` drop-in: `build/ansible/roles/clickhouse/files/users.d/otel.xml`.
 - Env `PMM_CLICKHOUSE_OTEL_WRITER_USER/PASSWORD` and `PMM_CLICKHOUSE_OTEL_READER_USER/PASSWORD`. Defaults are user = password = the user name, with localhost-only networks, as for the existing `grafana` user. HA overrides them with generated secrets.
@@ -162,7 +175,7 @@ Plan 08, Task 7 adds `uint64 pattern_hash = 9` and `repeated uint64 exclude_patt
 - Binary `/usr/local/percona/pmm/tools/otelcol`, from the pmm-client tarball (the Nomad precedent).
 - nginx `location /otlp/ → http://127.0.0.1:4318/`.
 
-**Identity attributes** (analysis §3): `pmm.node_id`, `pmm.agent_id`, `pmm.service_id`, `pmm.service_name`, `service.name`, `log.file.path`, and `pmm.log_source_id` on every record from a log source (D43, ADR-27).
+**Identity attributes** (analysis §3): `pmm.node_id`, `pmm.agent_id`, `pmm.service_id`, `pmm.service_name`, `service.name`, `log.file.path`, and `pmm.log_source_id` on every record from a log source (D43, ADR-27). Plan 06 adds `pmm.identity_verified`, which only the server sets, the `X-PMM-Node-Id` header and the column `nodes.service_account_id`.
 
 **Packages**
 
@@ -172,6 +185,8 @@ Plan 08, Task 7 adds `uint64 pattern_hash = 9` and `repeated uint64 exclude_patt
 | `managed/services/otel/presets` | built-in YAML, loader, validator |
 | `managed/services/agents/otelcollector.go` | builds `OtelCollectorParams` |
 | `agent/agents/otelcollector` | YAML rendering, allow-list, readability check |
+| `managed/services/traces` | the `TracesService` gRPC server (plan 05) |
+| `managed/services/lbac` | the selector evaluator shared with Real-Time Analytics (plan 06) |
 | `utils/logpatterns` | log-pattern masking rules and their ClickHouse expressions (D27), used by qan-api2's migration test and pmm-managed |
 
 **pmm-agent config** (`agent/config/config.go`)
@@ -206,7 +221,7 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - files that hold credentials are 0600;
   - no user string passes through `text/template`;
   - `$` in user strings is escaped as `$$`;
-  - logs are readable by Admins only until plan 06.
+  - logs and traces are readable by Admins only until plan 06's setting is turned on.
 - **Limits:**
   - nginx body limit 10 MB;
   - server batches of at least 5 s or 10,000 records; the server's export queue on disk, sized in bytes at a tenth of `max_disk_gb`;

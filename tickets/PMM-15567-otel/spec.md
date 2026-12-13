@@ -320,6 +320,7 @@ So it would have to:
    - Logs are read only through `LogsService`, under the rule `"/v1/logs": admin`.
    - `LogsService` reads as the `otel_reader` ClickHouse user, which has `SELECT` on `otel.*` only.
    - There is no Grafana OTEL datasource and no Logs dashboard.
+   - Traces (Phase 2) are read only through `TracesService`, under `"/v1/traces": admin` (D45).
 3. **Content:** a redaction `transform` on the server masks bearer and `glsa_` tokens, `Authorization` headers and `password=` values before they are stored.
 
 A user restricted by LBAC sees no logs in Phase 1. That is fail-closed, and it matches the epic.
@@ -332,27 +333,29 @@ A user restricted by LBAC sees no logs in Phase 1. That is fail-closed, and it m
    - When PMM mints a node's service account at registration, it stores which node the account belongs to. For a token of such an account, the auth server returns the node's id, and nginx passes it on as `X-PMM-Node-Id`.
    - The server collector's OTLP receiver keeps request metadata (`include_metadata: true`). It sets `pmm.node_id` from the header and `pmm.identity_verified=true` [I; verify in the spike].
    - Any other credential, including a token several nodes share (F9), can't be tied to one node. Those records keep the sender's `pmm.node_id` and are marked `pmm.identity_verified=false`. The server sets the attribute in both cases, so a sender can't.
+   - A node that registers with a token whose account already belongs to a node clears that mapping: the account now serves two nodes.
+   - PMM Server's own collector doesn't pass nginx, so its logs are always unverified.
    - While every node token is Admin (F9), this is a data-quality measure, not a security boundary: such a token can change labels and settings itself. Taking the Admin role away from node tokens is a prerequisite for opening logs to non-Admins (D44).
 2. **Query API.**
    - `LogsService` already exists by then: plan 08 builds it in pmm-managed for the native explorer, Admin-only, and plan 05 builds `TracesService` the same way (D45). Plan 06 adds the LBAC predicate to both, under `/v1/logs` and `/v1/traces`. Both are in `lbacPrefixes`, each with an nginx location that sets `X-Proxy-Filter`.
    - Each request takes structured filters only (time range, node, service, app, severity, text) and never raw SQL.
 3. **Resolution.**
    - Parse and evaluate the selectors with the evaluator Real-Time Analytics already has (F28), moved to a shared package.
-   - A service is allowed when the selector matches `MergeLabels(node, svc, nil)` and also `MergeLabels(node, svc, agent)` for each of its agents: metrics carry the agent's labels too, and a role must not see the logs of a service whose metrics it can't see. A node is allowed when the selector matches `MergeLabels(node, nil, nil)`. A missing label counts as `""`, the VictoriaMetrics semantics, including anchored regexes.
+   - A service is allowed when the selector matches `MergeLabels(node, svc, nil)` and also `MergeLabels(node, svc, agent)` for each of its agents: metrics carry the agent's labels too, and a role must not see the logs of a service whose metrics it can't see. A node is allowed when the selector matches `MergeLabels(node, nil, nil)` and `MergeLabels(node, nil, agent)` for each agent that monitors the node itself. A missing label counts as `""`, the VictoriaMetrics semantics, including anchored regexes.
    - For restricted users, require `pmm.identity_verified=true` too: records stored before ingest verification stay Admin-only (ADR-18).
    - The allow-list is computed for each request, with no cache, and passed to ClickHouse as one typed array or as external data: `(PmmServiceId, PmmNodeId) IN {allowed pairs} OR (PmmServiceId = '' AND PmmNodeId IN {allowed nodes})` (ADR-18). The pairs mean that a record claiming another node's service never matches that service.
    - Traces are filtered by node only: plan 05 removes a sender's `pmm.service_id`, so a span has no trustworthy service key (D44).
 4. **Fail closed.**
    - While access control is disabled (the default, `AccessControlEnabledDefault = false`), `/v1/logs` and `/v1/traces` stay Admin-only (ADR-23).
-   - Opening them to non-Admins is a setting of its own, off by default. Turning access control on doesn't do it: the default role has full access, and the pmm-ha chart turns access control on by default.
-   - With access control enabled, the auth server always sends the header on these two paths, with an explicit "no filters" value for a user with full access. The services deny a request that arrives without it, so a missing nginx location can't turn into full access.
+   - Opening them to non-Admins is a setting of its own, `otel.access_roles_enabled`, off by default. Turning access control on doesn't do it: the default role has full access, and the pmm-ha chart turns access control on by default.
+   - The auth server sends the header on these two paths in every state, with an explicit "no filters" value for full access. The services act on the header alone, never read the access-control setting themselves, and deny a request that arrives without it. So a missing nginx location can't turn into full access.
    - Any selector that doesn't parse means deny.
    - Service-account tokens and anonymous requests get 403 on these paths while access control is on, as on every LBAC path since 3.11.0 (F25). That includes Admin tokens.
 5. **UI.** The log explorer (plan 08) and the trace view (plan 05) in the PMM UI, built on this API.
 6. **Semantics to document.**
    - Access follows current labels. Revoking a role hides old logs at once, and the logs of a deleted service become invisible to restricted users.
    - Node-level logs are visible only through node labels, as node metrics are today.
-   - A trace that crosses services shows only the spans the user can see.
+   - A trace that crosses nodes shows only the spans of nodes the user can see.
 
 **Rejected options:**
 - **ClickHouse row policies per PMM role.** They need per-request identity, ClickHouse access management, and sync on every inventory change. Keep them only as possible defence in depth under the API.
@@ -382,13 +385,13 @@ Plan 06 holds the task list. It is a design-level plan, to be re-planned once Ph
 | D13 | Built-in and custom presets | One table. Built-ins are upserted from embedded files at startup, and a clashing custom preset is renamed ([§6.7](#67-built-in-presets)). | Plan 02 |
 | D14 | Settings in HA | A per-replica reconcile loop for the OTEL settings ([§6.8](#68-settings-in-ha)). | Plan 01 |
 | D15 | Node collectors when OTEL is turned off | Every collector stops, the server's and every node's (`IgnoreOtelCollector`). File checkpoints are kept, so turning it back on resumes each file where it stopped. | Plan 02 |
-| D16 | When the server side of traces lands | Phase 2, together with the node receiver, as the epic says. | Plan 05 |
-| D17 | Existing access gaps found during research | Fixed in this programme, in plan 07, worded as fixes without exploit detail. | Plan 07 |
+| D16 | When the server side of traces lands | Phase 2, together with the node receiver, as the epic says, with an Admin-only `TracesService` and a native Traces page (D45). | Plan 05 |
+| D17 | Existing access gaps found during research | Fixed in this programme, in plan 07. Two shipped in 3.11.0. For the open ones the plan names the component and the required property; their detail is in private tickets. | Plan 07 |
 | D18 | Valkey logs | In scope: discovery through `CONFIG GET`, a `valkey` preset, and collection on by default on `pmm-admin add valkey`, like the other databases. Ticket: PMM-15724. | Plan 04 |
 | D19 | Which PMM Server logs are collected | Every file in `/srv/logs`, conditional on the component running, with a completeness test. | Plan 02 |
 | D20 | How users read logs | A native PMM UI Logs explorer built with peak-ui on a new `LogsService` API. It is Admin-only until plan 06, and it is the only log UI (D26). Ticket: PMM-15722. | Plan 08 |
 | D21 | Logs in unknown formats | The `auto` preset becomes the default for file sources, and an admin confirms preset suggestions computed from stored lines. Parsers are never applied silently. Ticket: PMM-15723. | Plan 04 |
-| D22 | Histogram drawing in the explorer | `@mui/x-charts` (MIT, built for MUI v7), themed with peak-ui's chart palette. Plan 06's trace view reuses it. | Plan 08 |
+| D22 | Histogram drawing in the explorer | `@mui/x-charts` (MIT, built for MUI v7), themed with peak-ui's chart palette. Plan 05's Traces page reuses it. | Plan 08 |
 | D23 | AI-drafted parsers for unknown formats | A follow-up after logs ship, filed as PMM-15725. It must be opt-in, run on redacted samples, use a model the admin configures, validate its output with the same checks as custom presets, and never apply anything without an admin's approval. | Follow-up |
 | D24 | Grafana Logs dashboard alongside the native explorer | Build both. Decide which one to keep after Technical Preview feedback; until then the explorer is the one service dashboards link to. Superseded by D26. | Plans 03, 08 |
 | D25 | Release target and the default | The Technical Preview targets 3.13.0 (D36; first set at 3.12.0) with Phase 0, plans 01, 02, 03 and 08, and plan 04 Tasks 2–5 (D29). Upgraded installs stay off until an Admin turns OTEL on; new installs are on only if PMM-15592 has passed by code freeze. Recorded as ADR-25, which amends ADR-12 for 3.13.0 (revised 2026-11-09). | Roadmap |
@@ -410,8 +413,8 @@ Plan 06 holds the task list. It is a design-level plan, to be re-planned once Ph
 | D41 | No acknowledged record is dropped | Both collectors retry without a time limit; the disk queue's size is the only bound. Batching happens after the disk queue, in the exporter, so nothing is acknowledged before it is on disk [I; a spike at the pinned version confirms it, or D31 gains a stated loss window]. The contract test stops ClickHouse for 10 minutes (D32). Amends D31. | Plans 01, 02 |
 | D42 | The cleaner on a shared disk, and record timestamps | The watermark drops `otel` partitions only when that can bring the volume under it; otherwise it pauses ingest and drops nothing. Space not yet freed isn't counted twice, the 50 GB drop limit is lifted for the cleaner's own statements, an unreachable replica is skipped, and "today" comes from ClickHouse [I for each]. The server collector moves a timestamp outside the retention window to the observed time and keeps the original. Amends ADR-05. | Plan 01, ADR-05 |
 | D43 | Reading order and source identity | `otel.logs` gets `RecordNumber`, the line's position in its file, and the explorer orders on `(Timestamp, RecordNumber, EventId)`. Every record from a log source carries `pmm.log_source_id`, which the source filter and "surrounding lines" use, for files and journald alike. Amends ADR-04; recorded as ADR-27, which extends ADR-02. | Plans 01, 02, 08, ADR-27 |
-| D44 | LBAC for logs and traces, on what 3.11.0 shipped | Tokens and anonymous requests are refused on LBAC paths (F25), so plan 07's token task is dropped. The auth server always sends the filter header on `/v1/logs` and `/v1/traces`, and the services deny a request without it. Opening logs to non-Admins is a setting of its own, off by default. Identity is verified only through a mapping PMM wrote when it minted the node's account, and it isn't a security boundary while node tokens are Admin. A service is allowed only if its agents' labels match too. Traces are filtered by node only. Plan 06 reuses the Real-Time Analytics evaluator (F28). | Plans 05, 06, 07, ADR-18 |
-| D45 | How traces are read | Plan 05 builds an Admin-only `TracesService` (`/v1/traces`) and a native trace view, as plan 08 does for logs; plan 06 only adds LBAC. Plan 05 adds its tables to the cleaner, each partitioned by day. Completes ADR-23's open consequence for PMM-15580. | Plan 05, roadmap |
+| D44 | LBAC for logs and traces, on what 3.11.0 shipped | Tokens and anonymous requests are refused on LBAC paths (F25), so plan 07's token task is dropped. The auth server always sends the filter header on `/v1/logs` and `/v1/traces`, and the services deny a request without it. Opening logs to non-Admins is a setting of its own, `otel.access_roles_enabled`, off by default. Identity is verified only through a mapping PMM wrote when it minted the node's account, and it isn't a security boundary while node tokens are Admin. A service is allowed only if its agents' labels match too. Traces are filtered by node only, and a span is linked to a database only on its own node. Plan 06 reuses the Real-Time Analytics evaluator (F28). | Plans 05, 06, 07, ADR-18 |
+| D45 | How traces are read | Plan 05 builds an Admin-only `TracesService` (`/v1/traces`) and a native trace view, as plan 08 does for logs; plan 06 only adds LBAC. Plan 05 adds its tables to the cleaner, each partitioned by day. The node's trace receiver binds loopback only in this version: the non-loopback bind that ADR-06 lets an admin set waits until the receiver can authenticate senders. Completes ADR-23's open consequence for PMM-15580, which is re-scoped from a Grafana dashboard to that page. | Plan 05, roadmap |
 | D46 | The `otel` database | Its name comes from `PMM_CLICKHOUSE_OTEL_DATABASE`, default `otel`, so two PMM Servers can share one ClickHouse. qan-api2 creates it the way `main` creates the QAN database in HA today (F15). A failure of its migrations is reported in the OTEL status and never stops QAN. | Plan 01 |
 
 **Interview of 2026-10-10:**
