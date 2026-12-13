@@ -34,7 +34,7 @@ The epic adds `--collect-logs` to `pmm-admin add mysql|postgresql|mongodb` and l
   - MySQL: `@@log_error`, resolved against `@@datadir`;
   - PostgreSQL: `log_directory`, `log_filename`, `data_directory` and `log_destination`;
   - MongoDB: `getCmdLineOpts`;
-  - Valkey: `CONFIG GET` of `logfile`, `dir`, `daemonize` and `syslog-enabled`. PMM's documented Valkey user already has `+config|get`. A relative `logfile` is joined with `dir`, which Valkey reports as its working directory, so pmm-agent needs no `/proc` access. An empty `logfile` means stdout (a journald source) with `daemonize no`, and no log at all with `daemonize yes`.
+  - Valkey: `CONFIG GET` of `logfile`, `dir`, `daemonize` and `syslog-enabled`. PMM's documented Valkey user already has `+config|get`. A relative `logfile` is joined with `dir`, which Valkey reports as its working directory. Valkey has no marker file in a data directory, so pmm-agent confirms the instance from its process (`INFO server` and `/proc`) [I], and its log path always goes through the allow-list. An empty `logfile` means stdout (a journald source) with `daemonize no`, and no log at all with `daemonize yes`.
 - One path is derived, not read: Debian and Ubuntu run PostgreSQL with `logging_collector=off`, and pmm-agent derives `/var/log/postgresql/postgresql-<version>-<cluster>.log` from `cluster_name` (D30).
 - pmm-agent discovers them, because it connects to the database and can see the files.
 - A discovered path is accepted outside the node's allow-list only inside the data directory the marker proved. A log directory elsewhere is checked against the allow-list (D37, ADR-26).
@@ -49,5 +49,6 @@ The epic adds `--collect-logs` to `pmm-admin add mysql|postgresql|mongodb` and l
 - Most local database installs get error logs with no extra steps.
 - No default path is guessed, apart from the Debian PostgreSQL path, which is derived from the instance's own `cluster_name`. Guessing would attribute the wrong file whenever two instances share a host, or the layout is custom.
 - A database whose instance can't be confirmed gets no source, and pmm-admin says how to add the log by hand.
+- MariaDB gets no log collection in 3.13.0: it has no instance marker that pmm-agent can read [I; plan 04, Task 2's spike].
 - Remote and RDS services get no source.
 - The epic owner must agree, because this changes the tickets' acceptance criteria.

@@ -223,8 +223,8 @@ The UI adds and removes sources and changes a source's preset. It needs no RPC b
   - owner: "Node", "Service: <name>" or "App: <name>";
   - state, as a coloured `Chip`, with the reason as text.
 - Row actions:
-  - **Sources added by hand:** Change preset (file sources only) and Remove, which asks for confirmation.
-  - **Discovered sources** (`discovered`): none. The row says the source is managed by its service's `--collect-logs` setting; log discovery would undo a change made here (plan 04, Task 3).
+  - **Every source:** Change preset (file sources only) and Remove, which asks for confirmation.
+  - **Discovered sources** (`discovered`): the same two actions. The confirmation says that removing the source also stops log collection for that service and kind, and that `pmm-admin update … --collect-logs` turns it back on. Discovery keeps both changes: a removed source is not created again, and a chosen preset stays (plan 04, Task 3).
 - Dialog fields, when adding:
   - node;
   - kind: file or journald;
@@ -242,7 +242,7 @@ The UI adds and removes sources and changes a source's preset. It needs no RPC b
   - `submits node-bound app source`: assert the payload `{ nodeId: 'n1', kind: 'file', path: '/var/log/app.log', presetName: 'json', appName: 'billing' }`.
   - `remove asks for confirmation`.
   - `changes a preset with the path unchanged`: a source with path `/var/log/my app/журнал.log` shows that path; Change preset opens the dialog with it read-only; picking `json` calls `addLogSource` with exactly that path, the row's node, kind and owner, and `presetName: 'json'`.
-  - `discovered source has no actions`.
+  - `removing a discovered source says collection stops`: the confirmation for a row with `discovered` names the service and the `pmm-admin update` command; confirming calls `removeLogSources` with the row's id.
   - `journald source has no change preset`.
   - `keeps its filter under the sources prefix`: filtering on a node writes `sources.f.nodeName` to the URL and no `presets.` parameter.
 - [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/settings/components/otel/sources`. Expected: FAIL.
@@ -263,8 +263,8 @@ This task needs plan 04, Task 3, which adds `collection_requests` to `ListLogSou
   - `ui/apps/pmm/src/pages/settings/components/otel/sources/LogSourcesSection.tsx`, `LogSourcesSection.constants.tsx` and `LogSourcesSection.test.tsx`
 
 **Interfaces:**
-- Consumes `collectionRequests` from `useLogSources` (Task 1): `serviceId`, `kinds`, `state`, `reason` and `updatedAt`.
-- A request in any state but `configured` has no source yet. It shows as a row of its own: the service's node, the requested kinds, the owner "Service: <name>", the state and the reason. It has no path, no preset and no actions.
+- Consumes `collectionRequests` from `useLogSources` (Task 1): `serviceId`, `kind`, `state` (a `LogCollectionState`), `reason`, `nextAttemptAt` and `updatedAt`.
+- A request in any state but `configured` has no source yet. It shows as a row of its own: the service's node, the requested kind, the owner "Service: <name>", the state and the reason. It has no path, no preset and no actions.
 
 - [ ] **Step 1: Write the failing tests.**
   - `shows pending discovery`: a `collectionRequests` entry in state `failed` with reason "database unreachable" shows as a row for its service, with the state and the reason, although it has no source.
@@ -336,7 +336,7 @@ These land in the same PRs as the code they describe (D36): the PR of Tasks 2–
   - turning OTEL on in Settings → OTEL: off after an upgrade (ADR-25), and what the switch does when `PMM_ENABLE_OTEL` is set;
   - the retention, size-cap and watermark fields, the status card and Purge;
   - parser presets: cloning a built-in, the validation errors;
-  - log sources: adding and removing one, changing its preset, the states and their reasons, the node's allow-list and its default (D38), and why a discovered source has no actions;
+  - log sources: adding and removing one, changing its preset, the states and their reasons, the node's allow-list and its default (D38), and what removing a discovered source does;
   - the collector health dashboard and the three alert templates.
 - `next.md` gets one entry each under `## 📈 Improvements`, for PMM-15574 and PMM-15593, each opening with the linked ticket key and linking to `../configure-pmm/otel.md`.
 

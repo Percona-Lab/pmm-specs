@@ -24,8 +24,8 @@
 
 **Release gating** (D25, D29, D30 and D32, re-targeted at 3.13.0 by D36):
 - Phase 0, plans 01, 02, 03 and 08 (Tasks 1–6), and plan 04 Tasks 2–5 make up the **3.13.0** Technical Preview. 3.12.0 was branched on 2026-12-11 without OTel code. Plan 08 is required: the native explorer is the only log UI (D26, ADR-23).
-- **Release criterion** (D29, D30): Add a MySQL, PostgreSQL or MongoDB service with `pmm-admin add` on the same host as its database; within a few minutes its log shows in the explorer, filtered to that service, with no log source configured by hand. It must also hold when the database is down at add time: once it is back, its log appears within one discovery-retry interval (plan 04, Task 3). Packaged pmm-agent runs as root, and so does the collector (D35), so it reads every database log. When pmm-agent runs as a non-root user and can't read a log (D30), it passes when the request's reason and `pmm-admin` give the exact command, and the log appears within one retry interval after the user runs it.
-- **Release condition** (D32): QA (PMM-15578) runs that workflow on a Feature Build, on Ubuntu 24.04 and on one RHEL 9-family OS, with MySQL 8.4, PostgreSQL 17 and MongoDB 7 in their default configuration, and records the packages used. Numbered marker lines are written through each database while ClickHouse is stopped for 10 minutes, and while pmm-agent, the server collector and PMM Server are each restarted. It passes when every marker is in `otel.logs` at least once; duplicates are allowed (D31).
+- **Release criterion** (D29, D30): Add a MySQL, PostgreSQL or MongoDB service with `pmm-admin add` on the same host as its database; within a few minutes its log shows in the explorer, filtered to that service, with no log source configured by hand. It must also hold when the database is down at add time: once it is back, its log appears within one retry interval: at most 10 minutes during the first hour, at most one hour after that (plan 04, Task 3). Packaged pmm-agent runs as root, and so does the collector (D35), so it reads every database log. When pmm-agent runs as a non-root user and can't read a log (D30), it passes when the request's reason and `pmm-admin` give the exact command, and the log appears within one retry interval after the user runs it.
+- **Release condition** (D32): QA (PMM-15578) runs that workflow on a Feature Build, on Ubuntu 24.04 and on one RHEL 9-family OS, with MySQL 8.4, PostgreSQL 17 and MongoDB 7 in their default configuration, and records the packages used. Numbered marker lines are written through each database while ClickHouse is stopped for 10 minutes, and while pmm-agent, the server collector and PMM Server are each restarted. It passes when every marker is in `otel.logs` at least once; duplicates are allowed (D31). Writing a marker into MySQL's error log needs `log_error_verbosity = 3` [I], the one recorded deviation from the default configuration.
 - **Default** (ADR-25): upgraded installs stay off until an Admin turns OTEL on. New installs are on only if the capacity test (PMM-15592) has passed by 3.13.0 code freeze; the build-time constant `OtelOnForNewInstalls` records the result.
 - Plan 04 Tasks 1, 6 and 7 are Phase 1b. Plan 08 Task 7 (the Patterns view) follows in the release after 3.13.0 (D27).
 - Plan 05 is Phase 2.
@@ -42,7 +42,7 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - who can read logs;
 - redaction is best-effort: what it masks and what it doesn't (plan 01, Task 8's corpus);
 - the default: off after upgrade, on for new installs if the capacity test passed (ADR-25), and how to turn it on;
-- `pmm-admin add` collects the database's own log by default, and what it prints when OTEL is off;
+- `pmm-admin add` collects the database's own log by default; on the default it prints nothing about logs when OTEL is off or the service is remote, and with `--collect-logs` typed it prints the state and the reason; `pmm-admin update` turns collection on or off later;
 - the sizing guide;
 - log collection across collector restarts is best-effort: what survives a rotation while the collector is down, and what doesn't (plan 02, Task 6);
 - where database log discovery works: native installs, and pmm-agent sharing the database's filesystem; what `not_local` means (plan 04, Task 2);
@@ -82,7 +82,7 @@ These names are fixed across all plans. A task that needs a name not listed here
 | Model constant | `models.OtelCollectorType AgentType = "otel-collector"` |
 | CLI type string | `types.AgentTypeOtelCollector = "AGENT_TYPE_OTEL_COLLECTOR"`, display name `"otel_collector"` |
 | Inventory message | `inventory.v1.OtelCollector { agent_id = 1; pmm_agent_id = 2; disabled = 3; map<string,string> custom_labels = 4; AgentStatus status = 10; string process_exec_path = 11; uint32 listen_port = 12; }`. `listen_port` is the collector's self-metrics port. |
-| Version gate | `version.OtelCollectorSupportVersion = version.MustParse("3.13.0-0")` in `version/features.go` (D36). Change it if the target release moves; its tests use 3.12.0, the newest version that must be refused. |
+| Version gate | `version.OtelCollectorSupportVersion = version.MustParse("3.13.0-0")` in `version/features.go` (D36). Change it if the target release moves; its tests use 3.12.0, the newest version that must be refused. Plan 04, Task 2 adds `version.CollectLogsSupportVersion`, also `3.13.0-0`. |
 
 **Agent channel** (`api/agent/v1/otel.proto`, new file in package `agent.v1`)
 
@@ -104,7 +104,21 @@ These messages are referenced from:
 - `SetStateRequest.AgentProcess.otel_collector = 9` (type `OtelCollectorParams`);
 - `StateChangedRequest.log_source_statuses = 7` (type `repeated LogSourceStatus`); 6 is `status_message`.
 
-Plan 05 adds `OtelTracesReceiver traces_receiver = 5` to `OtelCollectorParams`: `OtelTracesReceiver { bool enabled = 1; uint32 grpc_port = 2; uint32 http_port = 3; uint32 sampling_percent = 4; uint32 max_spans_per_second = 5; }`. It has no address field: the receiver binds loopback only. Plan 04 adds `LogDiscoveryRequest` and `LogDiscoveryResponse`.
+Plan 05 adds `OtelTracesReceiver traces_receiver = 5` to `OtelCollectorParams`: `OtelTracesReceiver { bool enabled = 1; uint32 grpc_port = 2; uint32 http_port = 3; uint32 sampling_percent = 4; uint32 max_spans_per_second = 5; }`. It has no address field: the receiver binds loopback only.
+
+Plan 04 adds `api/agent/v1/log_discovery.proto`, with `ServerMessage.log_discovery = 21` and `AgentMessage.log_discovery = 23` (the next free numbers at `95edead5cd`):
+
+```proto
+enum LogDiscoveryOutcome { LOG_DISCOVERY_OUTCOME_UNSPECIFIED = 0; LOG_DISCOVERY_OUTCOME_COLLECTABLE = 1; LOG_DISCOVERY_OUTCOME_NOT_LOCAL = 2;
+                           LOG_DISCOVERY_OUTCOME_NOT_COLLECTABLE = 3; LOG_DISCOVERY_OUTCOME_NOT_READABLE = 4; LOG_DISCOVERY_OUTCOME_NOT_FOUND = 5;
+                           LOG_DISCOVERY_OUTCOME_NOT_ALLOWED = 6; LOG_DISCOVERY_OUTCOME_ERROR = 7; }
+message LogDiscoveryRequest { string service_id = 1; inventory.v1.ServiceType service_type = 2;
+                              string dsn = 3 [(extensions.v1.sensitive) = REDACT_TYPE_DSN]; google.protobuf.Duration timeout = 4;
+                              TextFiles text_files = 5; bool tls = 6; bool tls_skip_verify = 7; repeated string kinds = 8; }
+message LogDiscoveryResponse { repeated LogDiscoveryEntry entries = 1; }
+message LogDiscoveryEntry { string kind = 1; LogDiscoveryOutcome outcome = 2; OtelLogSourceKind source_kind = 3; string path = 4;
+                            repeated string units = 5; string preset = 6; string time_zone = 7; string reason = 8; }
+```
 
 **Public API** (`api/otel/v1/otel.proto`, package `otel.v1`, service `OtelService`, auth rule `"/v1/otel": admin`)
 
@@ -118,6 +132,8 @@ Plan 05 adds `OtelTracesReceiver traces_receiver = 5` to `OtelCollectorParams`: 
 | `DiscoverLogSources` | `POST /v1/otel/log-sources:discover` | 04 |
 | `SuggestLogParserPreset` | `POST /v1/otel/log-sources/{log_source_id}:suggestPreset` | 04 |
 | `ChangeTracesReceiver` | `POST /v1/otel/traces-receiver` | 05 |
+
+`ListLogSourcesResponse.collection_requests`, and the results of adding or updating a service, carry `otel.v1.LogCollectionRequest { service_id, kind, state, reason, next_attempt_at, updated_at }`, where `state` is a `LogCollectionState`: `PENDING`, `CONFIGURED`, `FAILED`, `NOT_LOCAL` or `NOT_COLLECTABLE` (plan 04, Task 3). Removing a discovered source removes its request.
 
 `AddLogSource` updates the source that has the same collector, kind and path or units; the UI changes a source's preset this way, so there is no change RPC. A source's path, kind and owner are its identity.
 
