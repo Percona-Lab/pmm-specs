@@ -159,7 +159,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `func Check(operatorsYAML string, level Level) error`:
       - the YAML parses as a non-empty list of maps, each with a `type`;
       - at `Custom`, `type` is one of `regex_parser`, `json_parser`, `csv_parser`, `key_value_parser`, `syslog_parser`, `time_parser`, `severity_parser`, `trace_parser`, `scope_name_parser`, `move`, `copy`, `remove`, `retain`, `flatten`, `add`, `recombine`, `noop`. `Node` adds `filter` and `router`, which only built-ins use. No output operator (`file`, `stdout`) is in either list;
-      - a table in the package lists, for each allowed type, the keys it may carry, and marks which hold a field and which hold an expression. A key that isn't in the table is rejected, so a field-typed key that a newer collector adds can't slip through;
+      - a table in the package lists, for each allowed type, the keys it may carry, and marks which hold a field and which hold an expression. A key that isn't in the table is rejected, so a field-typed key that a newer collector adds can't slip through. The table includes `location` on a `timestamp` block: plan 04, Task 5 has pmm-managed set it;
       - a field is `body`, `body.<key>`, `attributes.<key>` or `attributes["<key>"]`. Anything rooted elsewhere is rejected, which covers `resource` in every spelling (`resource.x`, `$resource.x`, `$$resource.x`), for reading as well as writing;
       - a field under `attributes["log.file.…"]` or `attributes.log.file.…` is rejected: filelog owns those keys;
       - any string containing `EXPR(`, `${` or `env(` is rejected, at both levels. An expression-typed key (`is_first_entry`, `if`, a `filter` or `router` `expr`) holds a bare expression and needs none of them;
@@ -169,8 +169,8 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `type Validator interface { Validate(ctx context.Context, operatorsYAML string) error }`
   - `func NewValidator(otelcolPath string) Validator`. It writes a temp config, mode 0600, with one filelog receiver carrying the operators and an `otlphttp` exporter to `http://127.0.0.1:1`. Every scalar goes through `EscapeDollars` first. It runs `otelcol validate --config=<tmp>` with an empty environment and a 10 s timeout, and returns the collector's message on failure.
 - Built-in fixes from PMM-15574 (applied in Task 2b):
-  - `mysql_error` parses `log_timestamps=SYSTEM` offsets (`2026-10-10T12:00:00.123456+02:00`) as well as `Z`.
-  - `postgres` parses a non-UTC `log_timezone` abbreviation.
+  - `mysql_error` parses `log_timestamps=SYSTEM` offsets (`2026-10-10T12:00:00.123456+02:00`) as well as `Z`, and the MySQL 5.7 line format as well as the 8.x one.
+  - `postgres` cuts the timestamp without its zone abbreviation and parses it with a layout that has no zone. An abbreviation is ambiguous, so the preset never parses one. The zone comes from a `location` that pmm-managed sets on the operators it sends (plan 04, Task 5); until a source has one, a line's time is read in the collector's own zone, which is UTC on PMM Server.
   - Both use `recombine` so that a multi-line entry (an InnoDB deadlock dump, a stack trace) becomes one record.
   - `nginx_error` drops lines in the access-log format: a built-in may use a `filter` expression, a custom preset may not.
   - Built-ins pass `Check` at the `Node` level, so they differ from custom presets only in `filter` and `router`.
@@ -235,9 +235,9 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `TestValidatorEscapesDollar`: with the collector run replaced by a stub that reads the temp config, `Validate` of an operator whose value is `${file:/etc/hostname}` writes `$${file:/etc/hostname}`; with every `$$` removed, the temp config has no `$` left.
   - `TestContractValidator` (the real collector): a valid preset gives nil; an invalid regex (`(?P<x`), an unknown operator type and a bad `time_parser` layout each give an error that names the problem.
 
-  In `build/otelcol/presettest/main_test.go`, `TestPresetsParseSamples`: for each `testdata/<name>/`, build a stanza pipeline from the preset's operators, feed `input.log` line by line, and compare `[]{timestamp(UTC RFC3339Nano), severity_text, body}` with `expected.json`. Write the samples from real logs. This task writes the syslog and JSON samples; Task 2b writes the rest:
-  - MySQL 8.0 and 8.4 error logs, with both `log_timestamps` modes;
-  - PostgreSQL 13–17 stderr logs with `log_timezone=Europe/Berlin`;
+  In `build/otelcol/presettest/main_test.go`, `TestPresetsParseSamples`: for each `testdata/<name>/`, build a stanza pipeline from the preset's operators, feed `input.log` line by line, and compare `[]{timestamp(UTC RFC3339Nano), severity_text, body}` with `expected.json`. When a sample directory has a `time_zone` file, the harness first sets that IANA name as `location` on every `timestamp` block, the way pmm-managed does for a source with a zone (plan 04, Task 5) [I: stanza's `location` setting]. The harness runs with `TZ=America/New_York`, so a preset that depends on the host's zone fails. Write the samples from real logs. This task writes the syslog and JSON samples; Task 2b writes the rest:
+  - MySQL 5.7, 8.0 and 8.4 error logs, the 8.x ones with both `log_timestamps` modes;
+  - PostgreSQL 13–17 stderr logs with `log_timezone=Europe/Berlin` and a `time_zone` file that says so, with a `CET` and a `CEST` line;
   - nginx access and error logs;
   - the Grafana console format;
   - logrus text for pmm-managed, pmm-agent, qan-api2 and vmproxy;
@@ -330,7 +330,11 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - their tests
   - `api-tests/otel/log_sources_test.go`
 - Modify:
-  - `managed/models/database.go`: a migration with the next free number at merge time, after Task 3's, creating `log_sources` as described in analysis §6.2, with no column `DEFAULT`s. `units` and `custom_labels` are stored like `agents.custom_labels`. `state` holds the proto enum name (`LOG_SOURCE_STATE_COLLECTING`, …), and `state_reason` the agent's text.
+  - `managed/models/database.go`: a migration with the next free number at merge time, after Task 3's, creating `log_sources` as described in analysis §6.2, with no column `DEFAULT`s.
+    - `units` and `custom_labels` are stored like `agents.custom_labels`.
+    - `state` holds the proto enum name (`LOG_SOURCE_STATE_COLLECTING`, …), and `state_reason` the agent's text.
+    - `discovery` is `""`, `mysql_error`, `mysql_slow`, `mysql_general`, `postgresql`, `mongodb` or `valkey`.
+    - `time_zone VARCHAR NOT NULL` holds an IANA zone name, and is empty unless the source is a discovered PostgreSQL log. Nothing in this plan reads it; plan 04, Task 5 does, and so needs no `ALTER`.
   - `api/otel/v1/otel.proto` (the log source RPCs from the roadmap table)
 
 **Interfaces:**
@@ -340,17 +344,20 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - It locks the pmm-agent's row with `FindAgentByIDForUpdate` (`managed/models/agent_helpers.go:425-443`), then looks for that pmm-agent's `otel-collector` and returns it, or creates it with `CreateAgent`. A second transaction waits on the lock and then finds the first one's row, so both succeed. The partial unique index (Task 1) stays as the backstop.
     - The row has `pmm_agent_id`, `node_id` set to the pmm-agent's `runs_on_node_id`, and no `service_id` or `runs_on_node_id`: the check `node_id_or_service_id_for_non_pmm_agent` (`managed/models/database.go:314-315`) needs exactly one of node and service, and `MergeLabels` needs the node for the scrape labels (Task 9).
     - `ExporterOptions.PushMetrics` is true when the pmm-agent has a `vmagent` row, as every client node has, so the node's own vmagent scrapes the collector on loopback (Task 9). It is false on a PMM Server node with the internal VictoriaMetrics, which has no vmagent (`managed/services/agents/registry.go:532-535`).
-  - `func UpsertLogSource(q *reform.Querier, p UpsertLogSourceParams) (*LogSource, bool, error)` (the bool means "created"), with `UpsertLogSourceParams{ PMMAgentID string; Kind string; Path string; Units []string; PresetName string; ServiceID string; AppName string; Discovery string; CustomLabels map[string]string }`.
+  - `func UpsertLogSource(q *reform.Querier, p UpsertLogSourceParams) (*LogSource, bool, error)` (the bool means "created"), with `UpsertLogSourceParams{ PMMAgentID string; Kind string; Path string; Units []string; PresetName string; ServiceID string; AppName string; Discovery string; TimeZone string; CustomLabels map[string]string }`.
     - It calls `EnsureOtelCollector`.
     - It rejects a `ServiceID` whose `node_id` differs from the pmm-agent's `runs_on_node_id` with `InvalidArgument` "service %s runs on node %s, not on this node".
     - It rejects an unknown preset with `NotFound` naming it.
     - It rejects `ServiceID` and `AppName` together with `InvalidArgument`.
     - Adding the same `(collector, kind, path, units)` again updates the row, so the last preset wins.
-  - `func RemoveLogSources(q *reform.Querier, f LogSourceFilters) (int, error)` and `func FindLogSources(q *reform.Querier, f LogSourceFilters) ([]*LogSource, error)`, with `LogSourceFilters{ID, NodeID, PMMAgentID, ServiceID, Path string}`.
+    - On an existing row that has a `discovery`, a call with an empty `Discovery` changes only the preset and the custom labels: `discovery`, `service_id` and `time_zone` stay. So an Admin who changes the preset of a discovered source doesn't turn it into a hand-added one. With a different owner such a call returns `AlreadyExists`.
+  - `func RemoveLogSources(q *reform.Querier, f LogSourceFilters) (int, error)` and `func FindLogSources(q *reform.Querier, f LogSourceFilters) ([]*LogSource, error)`, with `LogSourceFilters{ID, NodeID, PMMAgentID, ServiceID, Path string}`. Plan 04, Task 3 makes the `RemoveLogSources` handler also delete a removed discovered source's collection request.
   - Removing a service deletes its sources through the foreign key.
   - `FindLogParserPresets` gains `UsageCount`, a `COUNT` over `log_sources`; removing a preset in use returns `FailedPrecondition` with the count.
   - **Preset changes** call `RequestStateUpdate` for each pmm-agent whose collector uses the preset (`SELECT DISTINCT pmm_agent_id …`), and for no other agent.
   - **gRPC:**
+    - `otel.v1.LogSource` has `log_source_id`, `node_id`, `kind`, `path`, `units`, `preset_name`, `service_id`, `app_name`, `discovered`, `state` and `state_reason`. `discovered` is true when the row's `discovery` is set; plan 03's UI reads it.
+    - `AddLogSource` is an upsert on `(collector, kind, path, units)`, as `UpsertLogSource` is. The UI changes a source's preset through it.
     - `AddLogSourceRequest` takes exactly one of `pmm_agent_id` (pmm-admin) or `node_id` (UI). A `node_id` resolves through `FindPMMAgentsRunningOnNode` (`agent_helpers.go:548`), which returns a slice. With none, the request fails with `FailedPrecondition` "node %s has no pmm-agent". With more than one, it fails with `FailedPrecondition` "node %s has %d pmm-agents; pass pmm_agent_id": the collector belongs to a pmm-agent, not to a node.
     - The handlers call `models.PMMAgentSupported(q, pmmAgentID, "OpenTelemetry log collection", models.PMMAgentMinVersionForOtelCollector)` before any write, and map the result to `FailedPrecondition`.
     - After the transaction they call `state.RequestStateUpdate(ctx, pmmAgentID)` for that pmm-agent only.
@@ -360,6 +367,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `TestUpsertLogSourceOwners`: a file source, a journald source, an app source and a service-bound source on one node give one collector agent, with 4 rows and the right owner columns. The collector row has the pmm-agent's node as `node_id`, a nil `service_id` and a nil `runs_on_node_id`.
     - `TestEnsureOtelCollectorPushMetrics`: true for a pmm-agent with a `vmagent` row, false for one without.
     - `TestUpsertLogSourceLastPresetWins`.
+    - `TestUpsertLogSourceKeepsDiscovery`: a row with `discovery: "postgresql"`, a service and `time_zone: "Europe/Prague"` is upserted again with another preset and an empty `Discovery`, `ServiceID` and `TimeZone`. The preset changes; `discovery`, `service_id` and `time_zone` don't. The same call with an `AppName` returns `AlreadyExists`.
     - `TestUpsertLogSourceRejectsForeignService`, asserting that the error contains both node ids.
     - `TestUpsertLogSourceRejectsServiceAndApp`.
     - `TestRemoveServiceRemovesItsSources`.
@@ -399,9 +407,9 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `OtelCollector.ResourceAttributes = {"pmm.node_id", "pmm.agent_id"}`;
   - for each source:
     - `Id = log_sources.id`, `Kind`, `Path`, `Units`;
-    - `OperatorsYaml` = the preset's operators. A journald source uses the hidden `journald` preset.
+    - `OperatorsYaml` = the preset's operators. A journald source uses the hidden `journald` preset. Plan 04, Task 5 adds the source's `time_zone` to them as a `location`.
     - `ResourceAttributes`: first the source's custom labels. Then the identity keys, written last so a custom label can't replace one: `pmm.log_source_id` = `log_sources.id` on every source (D43, ADR-27); for a service source, `pmm.service_id` and `pmm.service_name`, plus `service.name` set to the program (`mysqld`, `postgres`, `mongod`, by service type; D4); for an app source, `service.name = app_name`.
-    - `Discovered = discovery != ""`.
+    - `Discovered = discovery != ""`. It is a label for pmm-agent's log: pmm-agent trusts only its own discovery cache (Task 6).
   - `SendToLocalReceiver = isServerNode`, `SendingQueueMib = 1024`. `isServerNode` is true for a pmm-agent whose node is a PMM Server node: `models.PMMServerNodeID`, or `Node.IsPMMServerNode` for an HA pod.
   - Sources are sorted by id, and map keys are sorted on marshal, so equal input always gives an equal message.
   - `Args` and `TextFiles` are empty: pmm-agent renders the config itself (D11).
@@ -492,9 +500,10 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 **Interfaces:**
 - Consumes `agentv1.OtelCollectorParams` (Task 4), `config.LogSources` (Task 5), and `logoperators.Check` and `EscapeDollars` (Task 2).
 - Produces:
-  - `type RenderInput struct { ServerAddress string; WithoutTLS, InsecureTLS bool; Username, Password string; DataDir string; TelemetryPort uint16; AllowedPaths, AllowedUnits []string; Readable func(path string) error; JournalctlAvailable bool; DiscoveredPaths map[string]string; DiscoveredUnits map[string]bool }`.
+  - `type RenderInput struct { ServerAddress string; WithoutTLS, InsecureTLS bool; Username, Password string; DataDir string; TelemetryPort uint16; AllowedPaths, AllowedUnits []string; Readable func(path string) error; JournalctlAvailable bool; DiscoveredPaths, DiscoveredUnits map[string]bool }`.
     - The endpoint is built from `ServerAddress` and `WithoutTLS`, as the vmagent case does (`agent/agents/supervisor/supervisor.go:1139-1148`). `config.Server.URL()` (`agent/config/config.go:76-93`) is not used: it embeds `user:password` and always says `https`.
-    - `DiscoveredPaths` maps a path or pattern that pmm-agent's own discovery accepted to its containment root: the instance's data directory, which plan 04 verified with the same-instance marker (D37). Plan 04 fills it and `DiscoveredUnits`; they are nil here.
+    - `DiscoveredPaths` holds the paths and patterns that pmm-agent's own discovery accepted. Plan 04 fills it and `DiscoveredUnits` from its cache; they are nil here. Plan 04 puts a path there only after it proved, with the same-instance marker, that the path lies inside the instance's data directory (D37). A discovered path anywhere else is not in the map, and goes through `CheckAllowed` like a hand-typed one.
+    - A source is discovered only when `DiscoveredPaths[path]` is set. The server's `discovered` flag decides nothing.
   - `func Render(p *agentv1.OtelCollectorParams, in RenderInput) (yaml []byte, statuses []*agentv1.LogSourceStatus, err error)`. `yaml` is nil when no source is accepted.
   - `func CheckAllowed(path string, allowed []string) (resolved string, err error)`.
     - It cleans the path, and rejects a path that is not absolute or contains `..`.
@@ -512,7 +521,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - A blocked record keeps only the fixed body `[blocked by pmm-agent: the file resolves outside the allowed directories]`. The statements set that body, remove every attribute, set the timestamp to the observed time, clear the severity number and text, the trace ID, the span ID and the flags, and clear the scope name, version and attributes. Records of one file share a resource of their own, so clearing the scope touches no other file's records.
     - `resource/<id>` deletes `pmm.guard.path` after the guard, so it isn't stored.
     - It stops content leaving the node; it doesn't stop the read. While pmm-agent runs as root, so does the collector (ADR-26), and the allow-list and this guard are the only limits on what it reads and ships. The threat model (PMM-15591) records the guard as an egress control.
-    - `<roots>` is one regular expression, `^(…)$`, with one alternative per root. An allow-list entry gives `regexp.QuoteMeta(entry)` followed by `(/.*|[.-][^/]*)?`, the same rule as `CheckAllowed`. A discovered source has one root, its value in `DiscoveredPaths`, which gives `regexp.QuoteMeta(root)` followed by `/.*`. No directory the database can change at runtime is ever a root (D37). The expression then goes through `ottlString`, which escapes it for an OTTL string literal.
+    - `<roots>` is one regular expression, `^(…)$`, with one alternative per root. An allow-list entry gives `regexp.QuoteMeta(entry)` followed by `(/.*|[.-][^/]*)?`, the same rule as `CheckAllowed`. A discovered source has one root: the resolved directory of its path, or of its pattern, which gives `regexp.QuoteMeta(dir)` followed by `/.*`. Plan 04 cached that path only after proving it lies inside the instance's data directory, so the root is inside it too, and never comes from the server or from a database setting that nothing checked (D37). The expression then goes through `ottlString`, which escapes it for an OTTL string literal.
     - It covers files that the collector opens after `CheckAllowed` ran: a glob or a rotation pattern can match a symlink created later (ADR-08 resolves symlinks before the check).
   - **`resource/pmm` and `resource/<id>`:** `actions` with `upsert` for each attribute.
   - **`memory_limiter`:** `check_interval: 1s`, `limit_mib: 128`.
@@ -528,7 +537,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - **No `receivers.otlp`.**
   - **Escaping:** every string that comes from params, from local config or from credentials goes through `logoperators.EscapeDollars` before marshalling: paths, units, resource attribute keys and values, the server address, and each scalar in the operators. The binary has only the `file` confmap provider (plan 01, Task 1; D39), and `${file:…}` in a root collector's config would be a file read outside the allow-list.
   - **Statuses:**
-    - A file source that `CheckAllowed` refuses gives `NOT_ALLOWED`. A path in `DiscoveredPaths` is checked against its root instead of the allow-list.
+    - A file source that `CheckAllowed` refuses gives `NOT_ALLOWED`. A path in `DiscoveredPaths` skips the allow-list: plan 04 accepted it. A source the server marks as discovered whose path is not in `DiscoveredPaths` is checked like any other, so right after a pmm-agent restart, with the cache still empty, it is `NOT_ALLOWED` until discovery runs again (Task 7).
     - `Readable(resolved path)` failing gives `NOT_FOUND` when the error wraps `fs.ErrNotExist`, otherwise `NOT_READABLE`.
     - A journald source gives `JOURNALD_UNAVAILABLE` when `journalctl` is unavailable, and `NOT_ALLOWED` when a unit is in neither `AllowedUnits` nor `DiscoveredUnits`.
     - Operators that fail the check give `PRESET_REJECTED`.
