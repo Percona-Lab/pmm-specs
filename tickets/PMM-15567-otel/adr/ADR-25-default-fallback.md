@@ -22,8 +22,8 @@
 Option 3.
 
 - `OtelCollectorEnabledDefault = false` in `managed/models/settings.go`. `collector_enabled` is a `*bool` that stays unset until something sets it, and `IsOtelCollectorEnabled()` falls back to the default, as `IsAlertingEnabled()` does (`managed/models/settings.go:136-141`). An upgraded install therefore stays off until an Admin turns OTEL on.
-- **New installs:** when `SetupDB` starts from schema version 0, it stores `collector_enabled = OtelOnForNewInstalls`, a build-time constant. It is `true` if PMM-15592 has passed by 3.13.0 code freeze and `false` if not; that is the only thing the go/no-go flips.
-- **pmm-ha chart:** no default for `otel.enabled`. The chart renders `PMM_ENABLE_OTEL` only when the user sets the value, so a chart upgrade can't turn OTEL on behind the operator's back.
+- **New installs:** when the database is migrated from schema version 0, `seedOtelDefault` stores `collector_enabled = OtelOnForNewInstalls`, a build-time constant. It is `true` if PMM-15592 has passed by 3.13.0 code freeze and `false` if not; that is the only thing the go/no-go flips.
+- **pmm-ha chart:** no default for `otel.enabled`. The chart renders `PMM_ENABLE_OTEL` only when the user sets the value, so a chart upgrade can't turn OTEL on behind the operator's back. With `offlineRender.enabled`, the OTEL ClickHouse users exist only when `otel.enabled: true` and the secret holds their two passwords.
 - **Tests:** an upgrade with no `otel` key in the stored settings gives OTEL off; a new install stores `OtelOnForNewInstalls` (plan 01, Task 4).
 - **Docs and release note:** "on for new installs, off after upgrade; turn it on in Settings → OTEL, with `PMM_ENABLE_OTEL=true`, or with the Helm value".
 
@@ -38,4 +38,4 @@ Turning OTEL on at runtime is how every upgraded install opts in, so it must wor
 - 3.13.0 ships on time whether or not PMM-15592 passes.
 - Running deployments get no new workload on upgrade. Fewer installs try the Technical Preview, and its problems surface later.
 - A later release can turn OTEL on for upgrades; that needs its own decision, which amends this one.
-- An Admin who turned OTEL on keeps it on after any later upgrade, because the setting is stored.
+- An Admin who turned OTEL on keeps it on after any later upgrade, because the setting is stored. The exception is a server that ran a release older than 3.13.0 in between: that release rewrites the settings row without the `otel` key.

@@ -34,7 +34,7 @@ Details that keep the job correct (D42):
 - An unreachable replica is skipped, and the pass runs on the others [I].
 - "Today" is ClickHouse's date, and the disk is the one the table's storage policy uses.
 
-**Timestamps.** Before storing, the server collector replaces a record timestamp older than the logs retention, or more than one day ahead, with the time the record was observed, and keeps the original in the attribute `pmm.original_timestamp`.
+**Timestamps.** Before storing, the server collector replaces a record timestamp older than the logs retention, or more than one day ahead, with the time it received the record, and keeps the original in the attribute `pmm.original_timestamp`. A node's backlog can be older than the retention when it arrives, so the record's own observed time is not used. The `otel_writer` profile also raises `max_partitions_per_insert_block`, so a retention above about 100 days can't make an insert fail for good.
 
 QAN tables are never touched.
 
@@ -44,5 +44,5 @@ QAN tables are never touched.
 - Retention granularity is one day.
 - A flood can pause ingest until the next day or until an admin raises the cap. Clients keep the data in their queues meanwhile, up to 1 GiB each by default.
 - A disk filled by metrics or QAN pauses log ingest and keeps the stored logs. Ingest resumes when the disk has room again.
-- Every partition lies inside the retention window, so one insert can't span more partitions than ClickHouse allows, and no partition is dated in the future. A line with a wrong or very old timestamp is filed under the time it was read.
+- Every partition lies inside the retention window, so one insert can't span more partitions than ClickHouse allows, and no partition is dated in the future. A line with a wrong or very old timestamp is filed under the time the server received it.
 - The cap and watermark defaults come from the capacity test (PMM-15592).

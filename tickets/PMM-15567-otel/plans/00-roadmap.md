@@ -52,7 +52,8 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - delivery is at least once: nothing is lost across restarts and ClickHouse outages while the queues have room, and a retry can store a line twice (D31);
 - the `docker run` mounts for journald and database logs;
 - a correction of the 3.8.0/3.8.1 statement that PMM accepts no inbound OTel traffic;
-- downgrade behaviour: the `otel` database and the `log_sources` and `log_parser_presets` tables stay in place, unused; an older server ignores them, and an older client never receives the agent type.
+- external ClickHouse: the database, the two users and `PMM_CLICKHOUSE_OTEL_DATABASE`; the two new rows in `credentials_as_files.md`;
+- downgrade behaviour: the `otel` database and the `log_sources` and `log_parser_presets` tables stay in place, unused; an older server ignores them, and an older client never receives the agent type. After a downgrade below 3.13.0 and a later upgrade, OTEL is off and its settings are at their defaults; the logs stay.
 
 **Follow-ups** (not planned here):
 - Generated passwords for every built-in ClickHouse user (`default`, `grafana`, `otel_writer`, `otel_reader`), kept across upgrades (D34). No ticket yet.
@@ -176,7 +177,7 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 | Default | Value |
 |---|---|
 | `OtelCollectorEnabledDefault` | `false`: upgrades stay off (ADR-25) |
-| `OtelOnForNewInstalls` | `true` if PMM-15592 passed by code freeze, else `false`; stored by `SetupDB` on a new install |
+| `OtelOnForNewInstalls` | `true` if PMM-15592 passed by code freeze, else `false`; stored by `seedOtelDefault` in `migrateDB` on a new install |
 | `OtelLogsRetentionDaysDefault` | `7` |
 | `OtelTracesRetentionDaysDefault` | `7` |
 | `OtelMaxDiskGBDefault` | `10` (provisional until PMM-15592) |
@@ -185,15 +186,17 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 - **Env:** `PMM_ENABLE_OTEL`. Helm: `otel.enabled`, with no default; the chart renders the variable only when it is set.
 
 **ClickHouse**
-- Database `otel` (the name comes from `PMM_CLICKHOUSE_OTEL_DATABASE`, D46), tables `otel.logs` (plan 01), and `otel.otel_traces`, `otel.otel_traces_trace_id_ts`, `otel.otel_traces_service_name` (plan 05). The trace tables are partitioned by day with no TTL; `otel.otel_traces` has `PmmNodeId` only, with sort key `(PmmNodeId, ServiceName, SpanName, toDateTime(Timestamp))`.
+- Database `otel`. The name comes from `PMM_CLICKHOUSE_OTEL_DATABASE` (flag `--clickhouse-otel-name` in qan-api2 and pmm-managed, D46) and must match `^[A-Za-z_][A-Za-z0-9_]*$`. The built-in users' grants name `otel`; another name is for an external ClickHouse. Tables `otel.logs` (plan 01), and `otel.otel_traces`, `otel.otel_traces_trace_id_ts`, `otel.otel_traces_service_name` (plan 05). The trace tables are partitioned by day with no TTL; `otel.otel_traces` has `PmmNodeId` only, with sort key `(PmmNodeId, ServiceName, SpanName, toDateTime(Timestamp))`.
 - Materialized columns `PmmNodeId` and `PmmServiceId`, `PatternHash` (D27), `RecordNumber UInt64 MATERIALIZED toUInt64OrZero(LogAttributes['log.file.record_number'])` for reading order (D43), and `EventId UUID DEFAULT generateUUIDv4()` as the unique last paging key; the last three are outside the sort key. Sort key `(PmmNodeId, PmmServiceId, ServiceName, TimestampTime)`. Daily partitions `toDate(TimestampTime)`. A `minmax` index on `TimestampTime` (ADR-04).
-- Users `otel_writer` (INSERT on `otel.*`) and `otel_reader` (SELECT on `otel.*`), in one `users.d` drop-in: `build/ansible/roles/clickhouse/files/users.d/otel.xml`.
-- Env `PMM_CLICKHOUSE_OTEL_WRITER_USER/PASSWORD` and `PMM_CLICKHOUSE_OTEL_READER_USER/PASSWORD`. Defaults are user = password = the user name, with localhost-only networks, as for the existing `grafana` user. HA overrides them with generated secrets.
-- qan-api2 owns the schema: `migrations.RunOtel(dsn string, templateData map[string]any, isCluster bool, clusterName string) error`, with SQL in `qan-api2/migrations/otel/sql/` and migrations table `otel_schema_migrations`.
+- Users `otel_writer` (INSERT on `otel.*`) and `otel_reader` (SELECT on `otel.*`), in one `users.d` drop-in: `build/ansible/roles/clickhouse/files/users.d/otel.xml`. The `otel_writer` profile sets `max_partitions_per_insert_block = 400`.
+- Passwords come from the secrets catalog (F27): `secrets.ClickHouseOtelWriterPassword` (file `clickhouse-otel-writer-password`, `PMM_CLICKHOUSE_OTEL_WRITER_PASSWORD_FILE`, value variable `PMM_CLICKHOUSE_OTEL_WRITER_PASSWORD`) and `secrets.ClickHouseOtelReaderPassword` (`clickhouse-otel-reader-password`, `PMM_CLICKHOUSE_OTEL_READER_PASSWORD_FILE`, `PMM_CLICKHOUSE_OTEL_READER_PASSWORD`). Read them with `readCredential` or `secrets.Value`, never `envvars.GetEnv`. The user names are flags: `PMM_CLICKHOUSE_OTEL_WRITER_USER` and `PMM_CLICKHOUSE_OTEL_READER_USER`. Defaults are user = password = the user name, with localhost-only networks, as for the existing `grafana` user. HA overrides them with generated secrets.
+- qan-api2 owns the schema: `migrations.RunOtel(dsn string, templateData map[string]any, isCluster bool, clusterName string) error`, with SQL in `qan-api2/migrations/otel/sql/` and migrations table `otel_schema_migrations`. `RunOtel` expects the database to exist: `setupOtelDB` creates it with `createDB` (the PMM-15785 path when `PMM_CLICKHOUSE_NODES` is set) and runs in a retry loop after `NewDB`, so a failure never exits qan-api2.
 
 **Server collector**
-- supervisord program `otel-collector`, log `/srv/logs/otel-collector.log`.
-- Config `/etc/otel-collector/config.yaml`, mode 0600, owned by `pmm`.
+- supervisord program `otel-collector`, log `/srv/logs/otel-collector.log`. Its ini is always present, and `autostart` carries the state; `otel.Service` is its only writer (`supervisord.UpdateOtelCollector`).
+- Config `/etc/otel-collector/config.yaml`, mode 0600, owned by the UID PMM Server runs as; the directory is `pmm:root` 0775, so an arbitrary UID with gid 0 can write it.
+- Pipeline `otlp → memory_limiter → transform/timestamp → transform/redact → clickhouse`. `retry_on_failure.max_elapsed_time: 0`, and batching in the exporter after the disk queue (D41). A full queue answers 429 or 503, and node collectors retry.
+- `pmm.original_timestamp`: set by the server collector on a record whose time it replaced (D42), as Unix nanoseconds in a string.
 - OTLP/HTTP receiver on `127.0.0.1:4318`; self-metrics on `127.0.0.1:4319`. No gRPC.
 - Export queue on disk: `file_storage` in `/srv/otelcol/server-queue` (D31).
 - Binary `/usr/local/percona/pmm/tools/otelcol`, from the pmm-client tarball (the Nomad precedent).
@@ -227,7 +230,7 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 Every task follows `AGENTS.md`; the rules agents most often miss are repeated here:
 - **Git:** branch `PMM-<child ticket>-short-description`; commits titled `PMM-XXXX Short summary` and signed off (`git commit -s`). A new commit for each review round.
 - **Go:**
-  - reform only, and `go-sqlmock` for managed unit tests (`testdb.Open` only for migrations);
+  - reform only, and `go-sqlmock` for managed unit tests (`testdb.Open` only where migrations, fixtures or PostgreSQL's own behaviour, such as row locks, are what is tested);
   - `status.Error` with gRPC codes; `logrus` `*Entry` with fields;
   - no inline comments; no inline `err` checks; `any`; `t.Context()`;
   - the license header on every new Go file.
@@ -248,14 +251,16 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - logs and traces are readable by Admins only until plan 06's setting is turned on.
 - **Limits:**
   - nginx body limit 10 MB;
-  - server batches of at least 5 s or 10,000 records; the server's export queue on disk, sized in bytes at a tenth of `max_disk_gb`;
+  - the server exporter batches up to 10,000 records or 5 s, after the disk queue, and its retries never give up (D41); the queue is sized in bytes at a tenth of `max_disk_gb`;
   - client sending queue on disk, 1024 MiB by default;
   - retention 7 d; watermark 80 %.
 - **Supply chain:** the collector is built with OCB from pinned versions, with only these components:
   - receivers `filelog`, `journald`, `otlp`;
-  - processors `resource`, `memory_limiter`, `batch`, `transform`, `probabilistic_sampler`, `tail_sampling`;
+  - processors `resource`, `memory_limiter`, `transform`, `probabilistic_sampler`, `tail_sampling`; `batch`, which ADR-09 also lists, is built in only if plan 01, Task 1's spike shows the exporter can't batch after the queue (D41);
   - exporters `otlphttp`, `clickhouse`;
-  - extension `file_storage`.
+  - extension `file_storage`;
+  - config providers: `file` only (D39).
   No AGPL dependencies.
+- **Contract tests:** `.github/workflows/otelcol.yml` builds the collector with `build/otelcol/build.sh`, sets `PMM_OTEL_CONTRACT_BINARY` and `PMM_OTEL_CONTRACT_CLICKHOUSE` (an admin DSN), runs `-run '^TestContract'`, and fails on any skipped test. Plans 02 and 08 add their packages to it.
 - **UI:** the app's package is named `ui`. Run `cd ui && make test`, `make lint`, `make format-check` and `make check-types` before a UI task is called done.
 - **Product:** OTEL is labelled **Technical Preview** in the UI. It is off after upgrade, and on for new installs only if PMM-15592 passed (ADR-25).
