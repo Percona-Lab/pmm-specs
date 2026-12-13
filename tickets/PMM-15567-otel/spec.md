@@ -222,7 +222,7 @@ The collector reaches the network only through `otlphttp`. The OCB build include
 ### 6.4 Parsers in the UI
 
 - Presets are added in Settings → OTEL → Parser presets. Built-ins are read-only and can be cloned.
-- Settings → OTEL → Log sources lists every node's sources with their status. The same tab adds, edits and removes a source (node, file or journald, path, preset, owner) through the same `OtelService` API that pmm-admin uses (ADR-24). The path is still checked against the node's allow-list, so the UI can't widen what a node exposes.
+- Settings → OTEL → Log sources lists every node's sources with their status. The same tab adds and removes a source and changes its preset (node, file or journald, path, preset, owner) through the same `OtelService` API that pmm-admin uses (ADR-24). A source's path, kind and owner are its identity: to change one, remove the source and add it again. The path is still checked against the node's allow-list, so the UI can't widen what a node exposes.
 - A change reaches the node's collector through the normal `SetState` push. Only the agents that use the preset get it.
 - **Not in scope:** a preview that runs a preset on sample lines. It needs a parser on the server, either the stanza library in pmm-managed or a debug pipeline in the collector. Do it as a follow-up if users ask for it.
 
@@ -376,7 +376,7 @@ Plan 06 holds the task list. It is a design-level plan, to be re-planned once Ph
 | D4 | Columns and sort key (ADR-04; it can't change after release) | Keep `ServiceName` = `service.name`. Add `PmmNodeId` and `PmmServiceId` as materialized columns. `ORDER BY (PmmNodeId, PmmServiceId, ServiceName, TimestampTime)`. Database sources set `service.name` to the program (`mysqld`, `postgres`, `mongod`). | Plan 01 |
 | D5 | Where the cleanup job runs | pmm-managed, leader only, using the existing ClickHouse client (F10, F11). | Plan 01 |
 | D6 | A single day larger than the cap | Stop `otel-collector` and raise a health warning; clients buffer. | Plan 01 |
-| D7 | UI scope for log sources | Add, edit and remove sources in Settings → OTEL through the same API; checked against the allow-list. | Plan 03 |
+| D7 | UI scope for log sources | Add and remove sources, and change a source's preset, in Settings → OTEL through the same API (`AddLogSource` updates an existing source); checked against the allow-list. | Plan 03 |
 | D8 | Profiles and eBPF | No profiles work until the ClickHouse exporter supports them; record this as an ADR. eBPF stays in PMM-15588. | Roadmap |
 | D9 | `pmm-admin remove logs` shape | Make `remove` a Kong command group: `remove logs`, `remove traces`, and a default service form that keeps today's positional syntax. If Kong can't combine a default positional form with subcommands, add `logs` and `traces` to the service-type enum instead. Check with a spike in plan 04, task 1. | Plan 04 |
 | D10 | Where the server's own logs are collected | Through the server node's own pmm-agent collector, sending to `127.0.0.1:4318` (PMM-15575). This avoids a second filelog config in supervisord. | Plan 02 |
@@ -391,7 +391,7 @@ Plan 06 holds the task list. It is a design-level plan, to be re-planned once Ph
 | D19 | Which PMM Server logs are collected | Every file in `/srv/logs`, conditional on the component running, with a completeness test. | Plan 02 |
 | D20 | How users read logs | A native PMM UI Logs explorer built with peak-ui on a new `LogsService` API. It is Admin-only until plan 06, and it is the only log UI (D26). Ticket: PMM-15722. | Plan 08 |
 | D21 | Logs in unknown formats | The `auto` preset becomes the default for file sources, and an admin confirms preset suggestions computed from stored lines. Parsers are never applied silently. Ticket: PMM-15723. | Plan 04 |
-| D22 | Histogram drawing in the explorer | `@mui/x-charts` (MIT, built for MUI v7), themed with peak-ui's chart palette. Plan 05's Traces page reuses it. | Plan 08 |
+| D22 | Histogram drawing in the explorer | `@mui/x-charts@^7` (MIT; the MUI X line the repo is on), themed with peak-ui's chart palette. Plan 05's Traces page reuses it. | Plan 08 |
 | D23 | AI-drafted parsers for unknown formats | A follow-up after logs ship, filed as PMM-15725. It must be opt-in, run on redacted samples, use a model the admin configures, validate its output with the same checks as custom presets, and never apply anything without an admin's approval. | Follow-up |
 | D24 | Grafana Logs dashboard alongside the native explorer | Build both. Decide which one to keep after Technical Preview feedback; until then the explorer is the one service dashboards link to. Superseded by D26. | Plans 03, 08 |
 | D25 | Release target and the default | The Technical Preview targets 3.13.0 (D36; first set at 3.12.0) with Phase 0, plans 01, 02, 03 and 08, and plan 04 Tasks 2–5 (D29). Upgraded installs stay off until an Admin turns OTEL on; new installs are on only if PMM-15592 has passed by code freeze. Recorded as ADR-25, which amends ADR-12 for 3.13.0 (revised 2026-11-09). | Roadmap |

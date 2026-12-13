@@ -15,12 +15,12 @@
 | (Phase 0) | ADRs in [`adr/`](../adr/), threat model, capacity harness. These are not code plans; they run alongside plan 01. The ADRs are drafted there: ADR-01..14, plus ADR-17..27. Merge the ADRs and get the threat-model sign-off before plans 01 and 02 merge. | PMM-15590, 15591, 15592 | pmm | — |
 | [01](01-server-receiver.md) | OCB collector build; server receiver; `otel` schema; ClickHouse users; settings and `PMM_ENABLE_OTEL`; `/otlp/`; redaction; retention, size cap and watermark; status and purge; HA server bits | PMM-15571, 15577 (build, server image), 15594 (server side) | pmm, percona-helm-charts | D1, D4, D5, D6, D14 decided |
 | [02](02-node-collector.md) | `OTEL_COLLECTOR` agent type; `log_sources`; parser presets (backend, built-ins); config params and agent-side rendering; the collector under pmm-agent's user (ADR-26); status per source; PMM Server's own logs (all 14 files in `/srv/logs`); self-metrics scrape; telemetry | PMM-15572, 15574 (backend), 15575, 15577 (client packaging), 15593 (scrape) | pmm | 01 Tasks 1–4 and 9 |
-| [03](03-ui-and-grafana.md) | Settings → OTEL tab (settings, presets, log sources); collector health dashboard and alerts. No Grafana OTEL datasource or Logs dashboard (ADR-23) | PMM-15574 (UI), 15593 (dashboard, alerts) | pmm | 01, 02 |
+| [03](03-ui-and-grafana.md) | Settings → OTEL tab (settings, presets, log sources); collector health dashboard and alerts. No Grafana OTEL datasource or Logs dashboard (ADR-23) | PMM-15574 (UI), 15593 (dashboard, alerts) | pmm | 01, 02; Task 4b also needs 04, Task 3 |
 | [04](04-database-logs.md) | Tasks 2–5 in 3.13.0 (D29, D36): log discovery on the agent and in pmm-managed, `--collect-logs` on `add mysql/postgresql/mongodb`, on by default, database presets. Phase 1b: Task 1 (`pmm-admin add/remove logs`), Task 6 (Valkey, including its `--collect-logs` and preset) and Task 7 (the `auto` preset and preset suggestions for unknown formats) | PMM-15573, 15584, 15585, 15586, 15587, 15723 (auto-detection), 15724 (Valkey) | pmm | 02; Task 7 also needs 08, Task 1 |
 | [05](05-traces.md) | Trace schema; server traces pipeline; retention for the trace tables; node traces receiver (loopback only) and sampling; `pmm-admin add/remove traces`; the Admin-only `TracesService` and a native Traces page (D45); correlation inside the span's node (D44) | PMM-15579, 15580, 15582 | pmm | 01–03; 04, Task 1 (D9); 08, Tasks 1–3. Re-plan with writing-plans once 08 has merged |
 | [06](06-lbac.md) | LBAC for logs and traces: ingest identity, the shared selector evaluator, the LBAC predicate on `LogsService` and `TracesService`, the opt-in setting, failing closed (D44) | none yet: propose a follow-up epic | pmm | 05, 08, and node tokens without the Admin role (D44). Design-level; re-plan before execution |
 | [07](07-access-hardening.md) | Access hardening of existing surfaces found during research. Two parts shipped in 3.11.0 (PMM-15697, PMM-15339); the plan tracks the rest | filed in Jira per `SECURITY.md` | pmm, grafana | none: independent of 01–06; can start now |
-| [08](08-log-explorer.md) | Native Logs explorer in the PMM UI with peak-ui: the `LogsService` API (search, context, histogram, facets) and a page with filters, histogram, table, details pane, live tail, export and deep links. The only log UI (ADR-23). Task 7 (the Patterns view) follows in the release after 3.13.0 (D27) | PMM-15722 | pmm | 01 tasks 2–4, 02 |
+| [08](08-log-explorer.md) | Native Logs explorer in the PMM UI with peak-ui: the `LogsService` API (search, context, histogram, facets) and a page with filters, histogram, table, details pane, live tail, export and deep links. The only log UI (ADR-23). Task 7 (the Patterns view) follows in the release after 3.13.0 (D27) | PMM-15722 | pmm | 01 Tasks 2–4 and 8, 02 |
 
 **Release gating** (D25, D29, D30 and D32, re-targeted at 3.13.0 by D36):
 - Phase 0, plans 01, 02, 03 and 08 (Tasks 1–6), and plan 04 Tasks 2–5 make up the **3.13.0** Technical Preview. 3.12.0 was branched on 2026-12-11 without OTel code. Plan 08 is required: the native explorer is the only log UI (D26, ADR-23).
@@ -119,6 +119,8 @@ Plan 05 adds `OtelTracesReceiver traces_receiver = 5` to `OtelCollectorParams`: 
 | `SuggestLogParserPreset` | `POST /v1/otel/log-sources/{log_source_id}:suggestPreset` | 04 |
 | `ChangeTracesReceiver` | `POST /v1/otel/traces-receiver` | 05 |
 
+`AddLogSource` updates the source that has the same collector, kind and path or units; the UI changes a source's preset this way, so there is no change RPC. A source's path, kind and owner are its identity.
+
 **Logs read API** (`api/logs/v1/logs.proto`, package `logs.v1`, service `LogsService`, in pmm-managed, reading as `otel_reader`). The auth rule is `"/v1/logs": admin` in plan 08.
 
 | RPC | HTTP | Plan |
@@ -129,7 +131,13 @@ Plan 05 adds `OtelTracesReceiver traces_receiver = 5` to `OtelCollectorParams`: 
 | `Facets` | `POST /v1/logs:facets` | 08 |
 | `Patterns` | `POST /v1/logs:patterns` | 08 (Task 7, after 3.13.0) |
 
-Plan 08, Task 7 adds `uint64 pattern_hash = 9` and `repeated uint64 exclude_pattern_hashes = 10` to `Filters`. Plan 05 adds `string trace_id` to `Filters` at the next free number.
+Fixed across plans (plan 08, Task 1 holds the full messages):
+- **Cursors** are opaque and built only by the server. `SearchResponse` returns `older_cursor`, which pages back, and `newer_cursor`, which is always set and serves the live tail.
+- **Order:** `(Timestamp, RecordNumber, EventId)` (D43).
+- **Bodies:** list responses carry the first 2,048 characters of a body (`body_truncated`) and no attribute maps; `Context`'s record and a search with `full_records` return whole records.
+- **`Filters`:** `start = 1; end = 2; node_ids = 3; service_ids = 4; apps = 5; log_source_ids = 6; severities = 7; text = 8`. Plan 08, Task 7 adds `uint64 pattern_hash = 9` and `repeated uint64 exclude_pattern_hashes = 10`. Plan 05 adds `string trace_id` at the next free number after those.
+- **Sources:** a source is identified by `pmm.log_source_id` (ADR-27). `Context` takes the record's `event_id` and `timestamp`.
+- **`Facets`:** `nodes`, `services` and `sources` list every log source's owner from inventory; `apps` is the top 50 from the data.
 
 **Traces read API** (`api/traces/v1/traces.proto`, package `traces.v1`, service `TracesService`, in pmm-managed, reading as `otel_reader`; D45). The auth rule is `"/v1/traces": admin` in plan 05.
 
@@ -162,7 +170,7 @@ Plan 08, Task 7 adds `uint64 pattern_hash = 9` and `repeated uint64 exclude_patt
 
 **ClickHouse**
 - Database `otel` (the name comes from `PMM_CLICKHOUSE_OTEL_DATABASE`, D46), tables `otel.logs` (plan 01), and `otel.otel_traces`, `otel.otel_traces_trace_id_ts`, `otel.otel_traces_service_name` (plan 05). The trace tables are partitioned by day with no TTL; `otel.otel_traces` has `PmmNodeId` only, with sort key `(PmmNodeId, ServiceName, SpanName, toDateTime(Timestamp))`.
-- Materialized columns `PmmNodeId` and `PmmServiceId`, `PatternHash` (D27), and `EventId UUID DEFAULT generateUUIDv4()` for stable paging; the last two are outside the sort key. Sort key `(PmmNodeId, PmmServiceId, ServiceName, TimestampTime)`. Daily partitions `toDate(TimestampTime)`. A `minmax` index on `TimestampTime` (ADR-04).
+- Materialized columns `PmmNodeId` and `PmmServiceId`, `PatternHash` (D27), `RecordNumber UInt64 MATERIALIZED toUInt64OrZero(LogAttributes['log.file.record_number'])` for reading order (D43), and `EventId UUID DEFAULT generateUUIDv4()` as the unique last paging key; the last three are outside the sort key. Sort key `(PmmNodeId, PmmServiceId, ServiceName, TimestampTime)`. Daily partitions `toDate(TimestampTime)`. A `minmax` index on `TimestampTime` (ADR-04).
 - Users `otel_writer` (INSERT on `otel.*`) and `otel_reader` (SELECT on `otel.*`), in one `users.d` drop-in: `build/ansible/roles/clickhouse/files/users.d/otel.xml`.
 - Env `PMM_CLICKHOUSE_OTEL_WRITER_USER/PASSWORD` and `PMM_CLICKHOUSE_OTEL_READER_USER/PASSWORD`. Defaults are user = password = the user name, with localhost-only networks, as for the existing `grafana` user. HA overrides them with generated secrets.
 - qan-api2 owns the schema: `migrations.RunOtel(dsn string, templateData map[string]any, isCluster bool, clusterName string) error`, with SQL in `qan-api2/migrations/otel/sql/` and migrations table `otel_schema_migrations`.

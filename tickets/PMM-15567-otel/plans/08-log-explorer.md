@@ -44,7 +44,7 @@ The roadmap's constraints apply, together with `ui/AGENTS.md` and peak-ui's `AGE
 **Query safety:**
 - Clients send structured filters only, never SQL. No identifier, operator or SQL fragment comes from a request: the builder takes them from fixed lists.
 - Every value is a ClickHouse query parameter: a `{name:Type}` placeholder in the SQL and a `clickhouse.Named` argument. The server receives the values apart from the SQL text and parses each as its declared type [I: Task 1, Step 1 checks it with the pinned clickhouse-go over `database/sql`].
-- The builder never uses `?` placeholders. clickhouse-go formats those into the SQL text on the client (`bind.go`), so with them only the driver's escaping would stand between a value and the query.
+- The builder never uses `?` placeholders. clickhouse-go formats those into the SQL text on the client (`bind.go`, read at v2.51.0; `go.mod` pins v2.52.0), so with them only the driver's escaping would stand between a value and the query.
 - Every query has a time range: at most 31 days, and `end` after `start`. `Context` reads at most 24 hours on each side of its line.
 - Every query runs with `SETTINGS max_execution_time = 30`, as `otel_reader`. That user can only `SELECT` on `otel.*` (plan 01, Task 2).
 - The pool has 8 connections. A query first takes one of 8 slots with the request's context, and only then starts its 35 s deadline, so time spent waiting doesn't count against the query. One `Facets` call runs at most 2 of its queries at a time.
@@ -62,7 +62,7 @@ The roadmap's constraints apply, together with `ui/AGENTS.md` and peak-ui's `AGE
 - A log source is identified by `ResourceAttributes['pmm.log_source_id']` (ADR-27), for file and journald sources alike and across rotated file names. Records pushed over OTLP have none.
 
 **Wire format:**
-- `api.ts` wraps every `/v1` call in `axios-case-converter`, which also rewrites map keys: `log.file.path` would become `logFilePath`, and a `counts` key `ERROR` would become `error`. The logs API module therefore sends and reads its payloads as they are on the wire, with `RAW_REQUEST` and `RAW_RESPONSE` (`ui/apps/pmm/src/api/inventory.utils.ts:27-34`), and maps field names by hand. Map keys are never changed.
+- `api.ts` wraps every `/v1` call in `axios-case-converter`, which renames the keys of every object, map keys included. An attribute key such as `log.file.path`, or a `counts` key such as `ERROR`, would not arrive as sent. The logs API module therefore sends and reads its payloads as they are on the wire, with `RAW_REQUEST` and `RAW_RESPONSE` (`ui/apps/pmm/src/api/inventory.utils.ts:27-34`, which Inventory uses for the same reason), and maps field names by hand. Map keys are never changed.
 - grpc-gateway sends `uint64` as a JSON string. Counts are converted with `Number()` in the mapper; pattern hashes (Task 7) stay strings.
 - Timestamps are RFC 3339 strings with nanoseconds. The UI formats them for display, and sends one back (`Context`) as the string it received, never through `Date` or a number.
 - Cursors are opaque strings that only the server builds and reads.
@@ -307,6 +307,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - `ui/apps/pmm/src/pages/logs/filters/LogsFilters.test.tsx`
 - Modify:
   - `ui/apps/pmm/src/router.tsx`: route `logs`, next to `rta` (:136)
+  - `ui/apps/pmm/src/types/settings.types.ts`: `otel: OtelSettings` in `Settings`, unless plan 03, Task 1 has added it already; the page reads `collectorEnabled` from it
   - `ui/apps/pmm/src/contexts/navigation/navigation.constants.ts`: `NAV_LOGS`, next to `NAV_RTA` (:463), with url `${PMM_NEW_NAV_PATH}/logs`. Where the item is placed it gets the `<PreviewChip level="tech" />` badge (the pattern at `navigation.utils.tsx:370`) and is shown to Admins only.
 
 **Interfaces:**
@@ -320,7 +321,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - `useLogsHistogram(filters)` with key `['logs:histogram', filters]`, and `useLogsFacets(filters)` with key `['logs:facets', filters]`.
   - `useLogsContext(ref)` with key `['logs:context', ref]`, enabled only while the details pane is open. `ref` is `{ eventId, timestamp }`, both strings as received.
   - A relative range stays relative in the key and is resolved to `start` and `end` inside the query function.
-- **URL state.** The page calls `useTableUrlState({ paramPrefix: 'logs', sync: { sort: false, pagination: false }, defaults })` once. Every filter is a column filter of the lines table, and the text is its global filter:
+- **URL state.** The page calls `useTableUrlState({ paramPrefix: 'logs', sync: { sort: false, pagination: false } })` once. Every filter is a column filter of the lines table, and the text is its global filter:
 
   | Filter | Column id | URL parameter |
   |---|---|---|
@@ -332,7 +333,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   | severities | `severity` | `logs.f.severity=["SEVERITY_ERROR"]` |
   | text | (global filter) | `logs.q=…` |
 
-  - A time value is an ISO 8601 instant, `now`, or `now-<N><s|m|h|d>`. `parseTimeExpr` in `LogsExplorer.utils.ts` resolves it. The default range, `now-15m` to `now`, is in `defaults`, so it is left out of the URL.
+  - A time value is an ISO 8601 instant, `now`, or `now-<N><s|m|h|d>`. `parseTimeExpr` in `LogsExplorer.utils.ts` resolves it. A URL with no `timestamp` filter means the default range, `now-15m` to `now`: the page applies it when it reads the state. It is not a `defaults` entry, because the hook drops default filters as soon as the URL has any filter.
   - The filter bar reads `tableProps.state` and writes through `tableProps.onColumnFiltersChange` and `onGlobalFilterChange`, as Nodes' "PMM Server only" toggle does (`pages/inventory/nodes/Nodes.tsx:75-84`). The histogram, the facets and the table all read the same state.
   - `getLogsUrl({ serviceIds, nodeIds, from, to })` in `LogsExplorer.utils.ts` builds a link from `buildTableUrlParamKeys('logs')`, as `getFilteredTabUrl` does (`pages/inventory/Inventory.utils.ts:88-97`). It is the only code that writes these parameter names; Task 6's links use it.
 - **Filter bar:**
@@ -353,7 +354,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
     - `maps snake_case fields`: `node_name`, `log_source_id`, `body_truncated`, `older_cursor` and `newer_cursor` arrive as `nodeName`, `logSourceId`, `bodyTruncated`, `olderCursor` and `newerCursor`.
     - `sends the request as the API names it`: the body the adapter receives has `service_ids`, `log_source_ids` and `full_records`, and the cursor and the `Context` timestamp (`2026-12-13T10:00:00.123456789Z`) character for character.
   - `LogsExplorer.utils.test.ts`: `parseTimeExpr` for `now`, `now-15m`, an ISO instant and a bad value; `getLogsUrl` gives `logs.f.serviceId=["s1"]`.
-  - `reads filters from URL`, `writes filters to URL` (with `logs.f.*` and `logs.q`).
+  - `reads filters from URL`, `writes filters to URL` (with `logs.f.*` and `logs.q`), and `a link with only a service filter opens the last 15 minutes`.
   - `facet options show counts`, and `lists a service with no lines`.
   - `shows disabled state`, `shows empty state`.
   - `debounces text search`.
@@ -419,8 +420,9 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 **Files:**
 - Create:
   - `ui/apps/pmm/src/pages/logs/export/exportLogs.ts` and its test, following `pages/rta/overview/export/exportRtaQueriesToCsv.ts`
+  - `ui/apps/pmm/src/hooks/api/useLogs.test.tsx`
 - Modify:
-  - `ui/apps/pmm/src/hooks/api/useLogs.ts` and its test: `useLogsTail`
+  - `ui/apps/pmm/src/hooks/api/useLogs.ts`: `useLogsTail`
   - `ui/apps/pmm/src/pages/rta/overview/auto-refresh-select/AutoRefreshSelect.tsx`: an optional `options` prop; it defaults to `REFRESH_INTERVAL_OPTIONS`, so RTA is unchanged
   - `ui/apps/pmm/src/pages/logs/LogsExplorer.tsx`, `LogsExplorer.constants.ts` and `filters/LogsFilters.tsx`
 
@@ -433,7 +435,7 @@ The API needs no change: Task 1's `newer_cursor` and `full_records` already serv
   - `maxPages` keeps at most 1000 rows; the oldest pages drop off.
   - It stops while `document.visibilityState === 'hidden'`, and while the details pane is open (as `RealtimeOverview.tsx:146-160` pauses its refresh).
   - It can be on only while the range ends at `now`; an absolute range turns it off.
-  - The control is `AutoRefreshSelect` with the intervals 5 s, 10 s, 30 s and 1 m, default 5 s: the collectors send in batches of about 5 s, so a faster poll shows nothing sooner. While the tail is on, the histogram and the facets refetch every 30 s, or at the tail's interval when that is longer.
+  - The control is `AutoRefreshSelect` with the intervals 5 s, 10 s, 30 s and 1 m, default 5 s: the server collector stores records in batches of 5 s (roadmap, Limits), so a faster poll shows nothing sooner. While the tail is on, the histogram and the facets refetch every 30 s, or at the tail's interval when that is longer.
   - The tail follows record timestamps. A line that reaches the server after a newer line was shown (a node that was offline, a retried batch; D31) is not added to the tail; it is there after a reload. The tail's help text says so.
 - **Export:** `exportLogs(filters, loadedCount, format: 'csv' | 'ndjson')`.
   - It reads the current filters and range again from the newest line, with `full_records` and 200 rows per request, until it has as many lines as the table has loaded (at most 1000). So the file holds whole bodies and every attribute, and its toast names the number of lines and their time span.

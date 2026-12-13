@@ -44,7 +44,8 @@
 
 - The exporter and the Grafana plugin work against the table unchanged.
 - Filtering by PMM node and service, the common case and the shape LBAC needs (ADR-18), reads only the matching ranges.
-- A query across all nodes and services, which is how the explorer opens, can't use the sort key for its time range. Daily partitions and the `minmax` index on `TimestampTime` limit what it reads. The capacity test (PMM-15592) measures the explorer's opening queries.
+- A query across all nodes and services, which is how the explorer opens, can't use the sort key for its time range. Daily partitions and the `minmax` index on `TimestampTime` limit what it reads. The capacity test (PMM-15592) measures the explorer's opening queries, and plan 08, Task 2b measures the explorer's own queries against a budget.
+- Filtering by source reads the `ResourceAttributes` map. If that is over budget, a later migration adds `PmmLogSourceId LowCardinality(String) MATERIALIZED ResourceAttributes['pmm.log_source_id']`; it is additive.
 - A CI contract test runs the pinned collector against the migrated schema, so a collector upgrade can't break inserts unnoticed.
 - `PatternHash` costs about a dozen regex replacements per inserted row. The capacity test (PMM-15592) measures it.
 - `EventId` costs 16 bytes per row, and `RecordNumber` up to 8 before compression.
