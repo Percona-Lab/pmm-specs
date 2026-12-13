@@ -35,4 +35,4 @@ Option 3:
 
 - One read path that PMM controls: the place where LBAC (ADR-18) is enforced later, with no SQL from clients.
 - **The histogram uses `@mui/x-charts`** (MIT, built for MUI v7). It is a new UI dependency, and later charts, such as the trace view, reuse it.
-- It ships with 3.12.0 and is the only log UI, so it is on the release's critical path.
+- It ships with the first OTEL release, 3.13.0 (D36), and is the only log UI, so it is on the release's critical path.

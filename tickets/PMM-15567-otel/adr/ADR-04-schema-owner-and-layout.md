@@ -1,6 +1,6 @@
 # ADR-04: Schema owner and table layout
 
-- Status: Proposed. The schema owner was decided on 2026-09-24. The sort key and the `service.name` value for database sources were chosen on 2026-10-10, and wait for architect confirmation.
+- Status: Proposed. The schema owner was decided on 2026-09-24. The sort key and the `service.name` value for database sources were chosen on 2026-10-10, and wait for architect confirmation. Revised on 2026-12-13: the reading-order column, the database name and the create-database step (D43, D46).
 - Date: 2026-10-10
 - Tickets: PMM-15567, PMM-15590, PMM-15571
 
@@ -26,13 +26,15 @@
 ## Decision
 
 - **Owner:** qan-api2 owns the `otel` schema, in a separate embedded migration chain (`qan-api2/migrations/otel/sql/`) with its own migrations table, `otel_schema_migrations`. The collector runs with `create_schema: false`.
+- **Database** (decided on 2026-12-13, D46): its name comes from `PMM_CLICKHOUSE_OTEL_DATABASE`, default `otel`. qan-api2 creates it the way it creates the QAN database on a cluster today, reusing the UUID the other nodes have. A failure of this chain is reported in the OTEL status and never stops qan-api2.
 - **Columns:** keep the exporter's column set unchanged, and add two materialized columns:
   - `PmmNodeId LowCardinality(String) MATERIALIZED ResourceAttributes['pmm.node_id']`
   - `PmmServiceId LowCardinality(String) MATERIALIZED ResourceAttributes['pmm.service_id']`
 - **Layout:** `PARTITION BY toDate(TimestampTime)`, `ORDER BY (PmmNodeId, PmmServiceId, ServiceName, TimestampTime)`. There is no table TTL (ADR-05).
 - **`service.name` for database sources:** the server program (`mysqld`, `postgres`, `mongod`).
 - **Time index** (decided on 2026-11-10): `INDEX idx_timestamp TimestampTime TYPE minmax GRANULARITY 1`, unless the upstream template already indexes `TimestampTime`. The explorer opens across all nodes and services (ADR-23), and the sort key can't skip granules by time for such queries. Within a part each granule holds a short time range of one service, so the index can.
-- **Stable paging** (decided on 2026-11-09): `otel.logs` gets `EventId UUID DEFAULT generateUUIDv4()`, outside the sort key. ClickHouse doesn't order rows with equal timestamps the same way from one query to the next, so the explorer pages on `(Timestamp, EventId)`.
+- **Stable paging** (decided on 2026-11-09): `otel.logs` gets `EventId UUID DEFAULT generateUUIDv4()`, outside the sort key. ClickHouse doesn't order rows with equal timestamps the same way from one query to the next, so the explorer needs a unique last key.
+- **Reading order** (decided on 2026-12-13, D43): `otel.logs` gets `RecordNumber UInt64 MATERIALIZED toUInt64OrZero(LogAttributes['log.file.record_number'])`, outside the sort key. filelog sets the attribute for each line it reads [I]. A random `EventId` alone would shuffle lines that share a timestamp, which is common in formats with one-second or one-millisecond resolution. The explorer orders and pages on `(Timestamp, RecordNumber, EventId)`.
 - **Patterns** (D27, decided on 2026-11-05):
   - `otel.logs` gets `PatternHash UInt64 MATERIALIZED cityHash64(<masked Body>) CODEC(ZSTD(1))`. It is not in the sort key.
   - The masking rules live in one Go package, `utils/logpatterns`. The otel migration writes the expression out literally, and a qan-api2 test fails when the newest migration's expression differs from the package's. pmm-managed uses the same package to mask the sample line it shows for each pattern.
@@ -45,5 +47,7 @@
 - A query across all nodes and services, which is how the explorer opens, can't use the sort key for its time range. Daily partitions and the `minmax` index on `TimestampTime` limit what it reads. The capacity test (PMM-15592) measures the explorer's opening queries.
 - A CI contract test runs the pinned collector against the migrated schema, so a collector upgrade can't break inserts unnoticed.
 - `PatternHash` costs about a dozen regex replacements per inserted row. The capacity test (PMM-15592) measures it.
-- `EventId` costs 16 bytes per row.
+- `EventId` costs 16 bytes per row, and `RecordNumber` up to 8 before compression.
+- Lines that share a timestamp are read in file order within one file. Across files and for journald, which has microsecond timestamps, the order of such lines is stable but arbitrary.
+- Two PMM Servers can share one ClickHouse when each sets its own database name.
 - After a change of the masking rules, one pattern can appear twice, under its old and new hash, until retention drops the old rows.

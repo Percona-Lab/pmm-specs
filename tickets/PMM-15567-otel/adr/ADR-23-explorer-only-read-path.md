@@ -40,6 +40,6 @@ Option 2.
 - No Grafana fork change is needed for logs in each release.
 - One read path, the one where LBAC (ADR-18) is later enforced.
 - Admins can no longer run ad-hoc SQL over logs from Grafana Explore.
-- The explorer is the only log UI, so it is on the 3.12.0 critical path (D25).
-- The planned Grafana traces dashboard (PMM-15580) also loses its datasource; traces need a native view, decided when plan 05 is re-planned.
+- The explorer is the only log UI, so it is on the critical path of the first OTEL release, 3.13.0 (D25, D36).
+- The planned Grafana traces dashboard (PMM-15580) also loses its datasource. Traces get an Admin-only `TracesService` and a native view in plan 05 (D45).
 - PMM-15576 is re-scoped to the links into the explorer, or closed, once this ADR is accepted.
