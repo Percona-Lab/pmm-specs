@@ -53,7 +53,7 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - the `docker run` mounts for journald and database logs;
 - a correction of the 3.8.0/3.8.1 statement that PMM accepts no inbound OTel traffic;
 - external ClickHouse: the database, the two users and `PMM_CLICKHOUSE_OTEL_DATABASE`; the two new rows in `credentials_as_files.md`;
-- downgrade behaviour: the `otel` database and the `log_sources` and `log_parser_presets` tables stay in place, unused; an older server ignores them, and an older client never receives the agent type. After a downgrade below 3.13.0 and a later upgrade, OTEL is off and its settings are at their defaults; the logs stay.
+- downgrade behaviour: the `otel` database and the `log_sources`, `log_parser_presets` and `server_log_source_seeds` tables stay in place, unused; an older server ignores them, and an older client never receives the agent type. After a downgrade below 3.13.0 and a later upgrade, OTEL is off and its settings are at their defaults; the logs stay.
 
 **Follow-ups** (not planned here):
 - Generated passwords for every built-in ClickHouse user (`default`, `grafana`, `otel_writer`, `otel_reader`), kept across upgrades (D34). No ticket yet.
@@ -91,7 +91,7 @@ These names are fixed across all plans. A task that needs a name not listed here
 enum OtelLogSourceKind { OTEL_LOG_SOURCE_KIND_UNSPECIFIED = 0; OTEL_LOG_SOURCE_KIND_FILE = 1; OTEL_LOG_SOURCE_KIND_JOURNALD = 2; }
 enum LogSourceState { LOG_SOURCE_STATE_UNSPECIFIED = 0; LOG_SOURCE_STATE_COLLECTING = 1; LOG_SOURCE_STATE_NOT_ALLOWED = 2;
                       LOG_SOURCE_STATE_NOT_READABLE = 3; LOG_SOURCE_STATE_NOT_FOUND = 4; LOG_SOURCE_STATE_JOURNALD_UNAVAILABLE = 5;
-                      LOG_SOURCE_STATE_AGENT_TOO_OLD = 6; }
+                      LOG_SOURCE_STATE_AGENT_TOO_OLD = 6; LOG_SOURCE_STATE_PRESET_REJECTED = 7; }
 message OtelLogSource { string id = 1; OtelLogSourceKind kind = 2; string path = 3; repeated string units = 4;
                         string operators_yaml = 5; map<string,string> resource_attributes = 6; bool discovered = 7; }
 message OtelCollectorParams { repeated OtelLogSource log_sources = 1; map<string,string> resource_attributes = 2;
@@ -99,7 +99,7 @@ message OtelCollectorParams { repeated OtelLogSource log_sources = 1; map<string
 message LogSourceStatus { string log_source_id = 1; LogSourceState state = 2; string reason = 3; }
 ```
 
-Only pmm-managed sets `LOG_SOURCE_STATE_AGENT_TOO_OLD`: a source whose preset needs a newer pmm-agent is never sent (plan 02, Task 4).
+Only pmm-managed sets `LOG_SOURCE_STATE_AGENT_TOO_OLD`: a source whose preset needs a newer pmm-agent is never sent (plan 02, Task 4). pmm-agent sets `LOG_SOURCE_STATE_PRESET_REJECTED` when its own operator check refuses a source's operators (D39). `LOG_SOURCE_STATE_COLLECTING` is reported only while the collector process is running; until then an accepted source is `LOG_SOURCE_STATE_UNSPECIFIED` with a reason (D40). `OtelLogSource.discovered` is a label only: pmm-agent trusts its own discovery cache, never this flag.
 
 These messages are referenced from:
 - `SetStateRequest.AgentProcess.otel_collector = 9` (type `OtelCollectorParams`);
@@ -211,7 +211,9 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 | `managed/services/otel` | server config, `Service` (reconcile loop), `Cleaner` (leader job), the `OtelService` gRPC server |
 | `managed/services/otel/presets` | built-in YAML, loader, validator |
 | `managed/services/agents/otelcollector.go` | builds `OtelCollectorParams` |
-| `agent/agents/otelcollector` | YAML rendering, allow-list, readability check |
+| `agent/agents/otelcollector` | YAML rendering, allow-list, readability check, operator re-check |
+| `agent/agents/supervisor/otel_collector.go` | the collector's render worker and `RerenderOtelCollector()` (D40) |
+| `utils/logoperators` | operator allow-list, field rules and `$` escaping, shared by pmm-managed and pmm-agent (D39) |
 | `managed/services/traces` | the `TracesService` gRPC server (plan 05) |
 | `managed/services/lbac` | the selector evaluator shared with Real-Time Analytics (plan 06) |
 | `utils/logpatterns` | log-pattern masking rules and their ClickHouse expressions (D27), used by qan-api2's migration test and pmm-managed |
@@ -219,7 +221,7 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 **pmm-agent config** (`agent/config/config.go`)
 - `Paths.OtelCollector`: yaml `otelcol`, default `tools/otelcol`.
 - `Paths.OtelCollectorDataDir`: yaml `otelcol_data_dir`, default derived like `nomad_data_dir`.
-- `LogSources.AllowedPaths []string`: yaml `log-sources.allowed-paths`. Default (D38): `/var/log/mysql`, `/var/log/mysqld.log`, `/var/log/mariadb`, `/var/log/postgresql`, `/var/log/mongodb`, `/var/log/valkey`, `/var/log/redis`. PMM Server's own pmm-agent sets `/srv/logs`.
+- `LogSources.AllowedPaths []string`: yaml `log-sources.allowed-paths`. Default (D38): `/var/log/mysql`, `/var/log/mysqld.log`, `/var/log/mariadb`, `/var/log/postgresql`, `/var/log/mongodb`, `/var/log/valkey`, `/var/log/redis`. PMM Server's own pmm-agent sets `/srv/logs`. An entry admits the path itself, anything below it, and its rotated siblings.
 - `LogSources.AllowedJournaldUnits []string`: yaml `log-sources.allowed-journald-units`, default empty, which allows no hand-typed units.
 - Env vars `PMM_AGENT_PATHS_OTELCOL`, `PMM_AGENT_PATHS_OTELCOL_DATA_DIR`, `PMM_AGENT_LOG_SOURCES_ALLOWED_PATHS`, `PMM_AGENT_LOG_SOURCES_ALLOWED_JOURNALD_UNITS`.
 
@@ -239,7 +241,7 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - proto changes are additive only (`buf breaking`);
   - managed migrations are forward-only, numbered after `main`'s latest at merge time (131 at `95edead5cd`), and use no column `DEFAULT`s;
   - qan-api2 `otel` migrations are a separate chain starting at `01`;
-  - older pmm-agents get a clear `FailedPrecondition` and never receive the new type.
+  - older pmm-agents (3.12.0 and earlier) get a clear `FailedPrecondition` and never receive the new type.
 - **Security** (from the epic and PMM-15591):
   - no OTLP port on a non-loopback address unless an admin sets one;
   - no gRPC on the server;
@@ -248,6 +250,7 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - files that hold credentials are 0600;
   - no user string passes through `text/template`;
   - `$` in user strings is escaped as `$$`;
+  - pmm-agent re-checks every operator chain it receives and drops a source that fails (D39);
   - logs and traces are readable by Admins only until plan 06's setting is turned on.
 - **Limits:**
   - nginx body limit 10 MB;

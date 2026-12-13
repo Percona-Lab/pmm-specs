@@ -17,7 +17,7 @@ Marks used below:
 
 **What gets built.**
 - An OpenTelemetry Collector, built with OCB from pinned source, runs in two places:
-  - in PMM Server as a receiver: OTLP/HTTP on loopback → redaction → batch → ClickHouse database `otel`;
+  - in PMM Server as a receiver: OTLP/HTTP on loopback → redaction → disk queue → ClickHouse database `otel`;
   - on every PMM Client node, as a new pmm-agent–managed agent type: file and journald log sources → OTLP/HTTP → `https://<server>/otlp/`.
 - pmm-managed owns the node collector's config, log sources and parser presets.
 - qan-api2 migrations own the ClickHouse schema.
@@ -196,11 +196,12 @@ The collector reaches the network only through `otlphttp`. The OCB build include
   - `created_at`, `updated_at`
   - unique (`otel_collector_agent_id`, `kind`, `path`, `units`)
   - check: `service_id` and `app_name` are never both set
-- **One collector per pmm-agent:** a partial unique index on `agents(pmm_agent_id) WHERE agent_type = 'otel-collector'`, not a check-then-insert as in the prototype.
-- **State flow:** pmm-agent reports a `state` and `state_reason` for each source in a new repeated field on `StateChangedRequest`. For example: a path outside the allow-list, a file it can't read, or `journalctl` missing. It reports them even when no source is accepted and the collector isn't started, and it reports `COLLECTING` only once the process runs (D40).
+- **One collector per pmm-agent:** it is created under a row lock on the pmm-agent, with a partial unique index on `agents(pmm_agent_id) WHERE agent_type = 'otel-collector'` as the backstop, not a check-then-insert as in the prototype. A node with more than one pmm-agent is addressed by `pmm_agent_id`.
+- **PMM Server's default sources** are created once. A table, `server_log_source_seeds`, records which defaults a collector was given, so a preset an admin changed or a source an admin removed survives the next reconnect.
+- **State flow:** pmm-agent reports a `state` and `state_reason` for each source in a new repeated field on `StateChangedRequest`. For example: a path outside the allow-list, a file it can't read, or `journalctl` missing. It reports them even when no source is accepted and the collector isn't started, and it reports `COLLECTING` only once the process runs (D40). The server resets the states when the pmm-agent connects, and reports a disconnected pmm-agent's sources as not collecting.
 - **Allow-list:** pmm-agent checks paths before rendering. It drops sources that fail, and keeps the collector running for the rest. The readability check accepts regular files only and can't block on a FIFO or a hung mount (D39).
 - **Re-render:** pmm-agent compares the rendered config, not only what the server sent. It re-renders when a node-local input changes (the discovery cache, a file that appears or becomes readable) and restarts the collector only when the config changed (D40, F26).
-- **Files opened later:** a glob or a rotation pattern can match a file after the check, for example a symlink created in the log directory. The node collector records each file's resolved path, and a record from a file that resolves outside the source's directory and the allow-list keeps only a fixed "blocked" body, with its timestamp, severity, scope and attributes cleared (plan 02, Task 6). This applies ADR-08's rule, which ADR-26 keeps, that symlinks are resolved before the check. It stops content leaving the node, not the read itself: while the collector runs as root (D35), file permissions don't limit the read.
+- **Files opened later:** a glob or a rotation pattern can match a file after the check, for example a symlink created in the log directory. The node collector records each file's resolved path, and a record from a file that resolves outside the source's directory and the allow-list keeps only a fixed "blocked" body: its attributes, severity and scope are cleared, and its timestamp is the time it was read (plan 02, Task 6). The guard reads a value that pmm-agent's own first operator sets before any preset operator runs, so no preset can change it. This applies ADR-08's rule, which ADR-26 keeps, that symlinks are resolved before the check. It stops content leaving the node, not the read itself: while the collector runs as root (D35), file permissions don't limit the read.
 - **Presets on the node:** pmm-agent checks every operator chain it receives itself, and doesn't rely on the server's validation. Operators may write only to the body and to attributes other than `log.file.*`; they can't touch resource attributes or the attribute the guard reads (D39).
 
 ### 6.3 Default log collection on `pmm-admin add`
@@ -243,7 +244,8 @@ PMM-15572 says pmm-managed "generates the collector config and pushes it". Taken
 - pmm-managed decides everything and sends it as typed data: a new `OtelCollectorParams` message in `SetStateRequest.AgentProcess` (`api/agent/v1/agent.proto:56-66`). It carries the sources, the preset operator chains (validated on the server), the identity attributes, the queue size and, from Phase 2, the traces receiver.
 - pmm-agent turns that data into collector YAML with typed Go structs and `yaml.v3`. No `text/template` is involved.
   - It checks each source against its allow-list, and readability, and leaves out the sources that fail.
-  - It checks each operator chain against the operator allow-list itself (D39).
+  - It checks each operator chain against the operator rules itself, whatever the server validated (`utils/logoperators`, D39).
+  - It renders off the supervisor's lock and compares the rendered config with the last one (D40).
   - It fills in the exporter endpoint and credentials from its own config.
   - It escapes every `$` in user-supplied strings as `$$`, so the collector's `${env:…}` and `${file:…}` expansion can't run.
   - It reports a status for each source.
