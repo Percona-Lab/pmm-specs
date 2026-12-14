@@ -28,6 +28,6 @@ Option 2. Every record that comes from a log source carries the resource attribu
 ## Consequences
 
 - One source is one value, across rotated files and for journald.
-- A source that is removed and added again gets a new id, so its old and new lines are two sources in the explorer.
+- A source that is removed and added again gets a new id, so its old and new lines are two sources in the explorer. That includes a discovered source whose path changes, for example when a database's log directory moves.
 - The id is a few dozen bytes per record before compression, and the same in every record of a block.
 - Option 1 was rejected because rotation patterns differ per source, and option 3 because the mapping lives in PostgreSQL, not in ClickHouse.
