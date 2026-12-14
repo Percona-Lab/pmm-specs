@@ -1,7 +1,7 @@
 # ADR-19: Database logs collected by default
 
 - Status: Proposed. This changes PMM-15584, PMM-15585 and PMM-15586, which make collection opt-in, and adds Valkey, which PMM-15587 left out.
-- Date: 2026-10-11, revised 2026-12-13 (D33, D37)
+- Date: 2026-10-11, revised 2026-12-13 (D33) and 2026-12-14 (D47)
 - Tickets: PMM-15567, PMM-15573, PMM-15584, PMM-15585, PMM-15586, PMM-15724 (Valkey)
 
 ## Context
@@ -25,7 +25,7 @@ The epic adds `--collect-logs` to `pmm-admin add mysql|postgresql|mongodb` and l
 
 **What is collected by default:**
 - `--collect-logs` defaults to `error` for MySQL, and is on for PostgreSQL, MongoDB and Valkey, which have one log each.
-- This applies only when pmm-agent can show that it sees the same database instance: a marker file in the instance's data directory matches what the database reports. A socket or a loopback address alone is not enough, because a container can publish either (D33, D37).
+- This applies only when pmm-agent can show that it sees the same database instance: a marker file in the instance's data directory matches what the database reports. A socket or a loopback address alone is not enough, because a container can publish either (D33). The check keeps a log from being filed under the wrong service; it is not a security boundary (D47).
 - `--collect-logs=none` (MySQL) or `--no-collect-logs` opts out.
 - Slow and general logs stay opt-in.
 
@@ -37,7 +37,7 @@ The epic adds `--collect-logs` to `pmm-admin add mysql|postgresql|mongodb` and l
   - Valkey: `CONFIG GET` of `logfile`, `dir`, `daemonize` and `syslog-enabled`. PMM's documented Valkey user already has `+config|get`. A relative `logfile` is joined with `dir`, which Valkey reports as its working directory. Valkey has no marker file in a data directory, so pmm-agent confirms the instance from its process (`INFO server` and `/proc`) [I], and its log path always goes through the allow-list. An empty `logfile` means stdout (a journald source) with `daemonize no`, and no log at all with `daemonize yes`.
 - One path is derived, not read: Debian and Ubuntu run PostgreSQL with `logging_collector=off`, and pmm-agent derives `/var/log/postgresql/postgresql-<version>-<cluster>.log` from `cluster_name` (D30).
 - pmm-agent discovers them, because it connects to the database and can see the files.
-- A discovered path is accepted outside the node's allow-list only inside the data directory the marker proved. A log directory elsewhere is checked against the allow-list (D37, ADR-26).
+- A discovered path is checked against the node's allow-list like any other; its default covers the packages' log locations (D47, ADR-26). A database that logs elsewhere gets no source until the node's admin allows the directory, and the request's reason says which.
 - Discovery runs again on every pmm-agent reconnect, and on a schedule for services whose log isn't collected yet (plan 04, Task 3).
 
 **When nothing can be collected:**

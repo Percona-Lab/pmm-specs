@@ -1,7 +1,7 @@
 # ADR-18: LBAC for logs and traces
 
 - Status: Proposed
-- Date: 2026-10-10, revised 2026-12-13 (D44)
+- Date: 2026-10-10, revised 2026-12-13 (D44) and 2026-12-14 (D50)
 - Tickets: PMM-15567 (follow-up epic to be created)
 
 ## Context
@@ -31,10 +31,9 @@ Three facts on `main` shape the decision:
 Option 1, with node identity verified at ingest.
 
 1. **Ingest.**
-   - When PMM mints a node's service account, it stores which node the account belongs to. For a token of such an account, the auth server returns the node's id in a response header, and nginx passes it to the server collector.
-   - The collector sets `pmm.node_id` from it and marks the record `pmm.identity_verified=true`.
+   - When PMM creates a new service account for a node, it stores which node the account belongs to. It stores nothing when it takes over an existing account or when a node registers with a token it was given. For a token of such an account, the auth server returns the node's id in a response header, and nginx passes it to the server collector.
+   - The collector compares it with the record's `pmm.node_id`. When they are equal the record is marked `pmm.identity_verified=true`. It never overwrites `pmm.node_id`: a mismatch is stored as the sender wrote it, unverified, so it shows.
    - Any other credential, including a token that several nodes share, can't be tied to one node. Those records keep the sender's `pmm.node_id` and are marked `pmm.identity_verified=false`. The server sets the attribute in both cases.
-   - A node that registers with a token whose account already belongs to a node clears that mapping: the account now serves two nodes.
    - Verification is a security boundary only once node tokens lose the Admin role: an Admin token can change labels, roles and settings itself. That change is a prerequisite for opening logs to non-Admins.
 2. **Query.** `/v1/logs:search` and `/v1/traces:search` take structured filters only: time, node, service, app, severity and text. Both are LBAC-covered paths.
 3. **Resolution.**
@@ -46,10 +45,11 @@ Option 1, with node identity verified at ingest.
    - For restricted users it also requires `pmm.identity_verified=true`. Records without it, including everything stored before ingest verification ships, are visible to Admins only.
 4. **Fail closed.**
    - While access control is disabled (the default, `AccessControlEnabledDefault = false`), `/v1/logs` and `/v1/traces` stay Admin-only (ADR-23).
-   - Opening them to non-Admins is a setting of its own, `otel.access_roles_enabled`, off by default. Turning access control on doesn't do it: the default role has full access, and the pmm-ha chart turns access control on by default, so it would show every Viewer every log.
-   - `/v1/logs` and `/v1/traces` are LBAC-covered paths. On them the auth server sends the header in every state, with an explicit "no filters" value for full access. The services act on the header alone and deny a request that arrives without it. So a route that misses its nginx location fails closed.
+   - Opening them to non-Admins is a setting of its own, `otel.access_roles_enabled`, off by default. Until it is on, the two paths behave exactly as before this ADR: Admin-only, tokens accepted, no filters, whether access control is on or off. So an upgrade changes nothing for anyone.
+   - Non-Admins never see unverified records or PMM Server's own logs, whatever their role. The services learn from the auth server's existing `X-Proxy-Admin` header whether the caller is an Admin, and require `pmm.identity_verified=true` for everyone else, also for a user with full access. Turning access control on doesn't do it: the default role has full access, and the pmm-ha chart turns access control on by default, so it would show every Viewer every log.
+   - `/v1/logs` and `/v1/traces` are LBAC-covered paths. On them the auth server sends the header in every state, with an explicit "no filters" value for full access. The services act on the headers alone and deny a request that arrives without the filter header. The generic `/v1/` nginx location sets both headers from the auth response, so no route can pass a client's own value.
    - Any selector that doesn't parse means deny.
-   - Service-account tokens and anonymous requests get 403 on these paths while access control is enabled, as on every LBAC-covered path since 3.11.0. That includes Admin tokens.
+   - With the setting on, service-account tokens are refused on these paths, as on every LBAC-covered path since 3.11.0. That includes Admin tokens. An open branch, `PMM-15534-token-access-roles`, would filter tokens by role instead; if it merges, this rule follows it.
 5. **Defaults.** A PMM UI log explorer uses the API. There is no Grafana OTEL datasource (ADR-23).
 
 Options 2–4 were rejected for these reasons:
@@ -66,8 +66,9 @@ Options 2–4 were rejected for these reasons:
   - node-level logs need node labels, as node metrics do today. A negative matcher, such as `environment!="dev"`, matches every node that lacks the label, for logs as for metrics.
 - **Partial traces.** A trace that crosses nodes returns only the spans of nodes the user may see, and is marked partial. A role scoped to services sees a span only when its selector also matches the span's node.
 - **Shared code.** The selector evaluator is shared with Real-Time Analytics.
-- **Automation.** A script that reads logs with a service-account token stops working when access control is turned on.
-- **Existing fleets.** A node registered before the mapping exists, or with a shared token, sends unverified records until it gets a credential PMM minted for it: through the node-token change, which re-issues node credentials, or by registering again, which replaces the node and its services. Until then its logs stay Admin-only.
-- **Admins with roles.** With access control on and the setting off, the two paths are still LBAC-covered: an Admin whose role has a filter sees only what it allows.
+- **Automation.** A script that reads logs with a service-account token stops working when `otel.access_roles_enabled` is turned on.
+- **Existing fleets.** A node registered before the mapping exists, or with a shared token, sends unverified records until it gets a credential PMM minted for it: through the node-token change, which re-issues node credentials, or by unregistering and registering again with a user's credentials. Registering again in place keeps the old account and stores no mapping. Until then its logs stay Admin-only.
+- **Who sees what once the setting is on.** Every user sees the logs their roles match, an Admin with a filtered role included. A user with the default "Full access" role sees every verified log, so the settings page says what the switch does before it is turned.
+- **The mapping's limits.** A token someone adds by hand to a node's account is as verified as the one PMM minted, and a node that registers again with its own token loses its mapping until PMM mints it a new credential.
 - **Records stored before ingest verification** carry no `pmm.identity_verified`, so they stay Admin-only and need no migration.
 - **Spoofed rows.** The pair predicate means a record claiming another node's service never matches that service.

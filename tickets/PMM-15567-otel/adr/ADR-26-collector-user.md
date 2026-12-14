@@ -1,7 +1,7 @@
 # ADR-26: The collector's user
 
 - Status: Proposed. Supersedes ADR-08 once accepted: it changes ADR-08's choice of user and keeps its allow-list rules.
-- Date: 2026-11-17, revised 2026-12-13 (D37, D38, D39)
+- Date: 2026-11-17, revised 2026-12-13 (D38, D39) and 2026-12-14 (D47)
 - Tickets: PMM-15567, PMM-15572, PMM-15577, PMM-15591
 
 ## Context
@@ -22,21 +22,20 @@ Option 3 (D35).
 
 - The collector runs under pmm-agent's user, with no credential switch: root in today's packages, uid 1002 in the Docker image, and the non-root user pmm-agent moves to later.
 - ADR-08's rules on what the collector may read stay as they are:
-  - `pmm-agent.yaml` holds the allow-list: `log-sources.allowed-paths` and `log-sources.allowed-journald-units`, default empty. The server can't change it.
+  - `pmm-agent.yaml` holds the allow-lists, `log-sources.allowed-paths` and `log-sources.allowed-journald-units`. The server can't change them.
   - Symlinks are resolved before the check, and paths containing `..` are rejected.
-  - Database log paths that pmm-agent discovered itself (ADR-19) are accepted outside the allow-list; paths the server merely labels as discovered are not.
 - Three rules change, because the reader is now root:
-  - **The default of `allowed-paths`** is the database packages' log locations (`/var/log/mysql`, `/var/log/mysqld.log`, `/var/log/mariadb`, `/var/log/postgresql`, `/var/log/mongodb`, `/var/log/valkey`, `/var/log/redis`) [I], not all of `/var/log`. ADR-08 chose `/var/log` for a reader that file permissions still limited; a root reader would hand `/var/log/secure` or the audit log to any PMM Admin, and every node's token is an Admin. The node's admin adds directories for OS and application logs (D38).
-  - **A discovered path** is accepted outside the allow-list only inside the data directory of an instance pmm-agent has confirmed with a marker file. A log directory elsewhere is checked against the allow-list. A directory the database reports and can change at runtime is never the boundary (D37).
+  - **The defaults** are the database packages' log locations (`/var/log/mysql`, `/var/log/mysqld.log`, `/var/log/mariadb`, `/var/log/postgresql`, `/var/log/mongodb`, `/var/log/mongo`, `/var/log/valkey`, `/var/log/redis`, and `/var/lib/pgsql/*/data/log`, where `*` is one path segment) and the database units for journald [I], not all of `/var/log`. ADR-08 chose `/var/log` for a reader that file permissions still limited; a root reader would hand `/var/log/secure` or the audit log to any PMM Admin, and every node's token is an Admin. The node's admin adds directories for OS and application logs (D38, D47).
+  - **A discovered path bypasses nothing** (D47). ADR-08 accepted paths that pmm-agent discovered from the database outside the allow-list. That needs proof that the endpoint pmm-agent talks to is the instance that owns the file, and every value pmm-agent could compare comes from the endpoint itself. So a discovered path or unit is checked against the allow-lists like a hand-typed one. The marker-file check stays, to file a log under the right service; it is not a security boundary.
   - **Operators** are checked on the node, not only on the server: allowed types only, none that writes files, and no write to resource attributes or to the attribute the read-time guard uses (D39).
-- Files the collector opens later, through a glob or a rotation pattern, are checked when read: a record from a file that resolves outside the source's directory and the allow-list keeps only a fixed "blocked" body. The guard reads a value pmm-agent sets itself, which no preset can name (plan 02, Task 6).
+- Files the collector opens later, through a glob or a rotation pattern, are checked when read: a record from a file that resolves outside the source's directory and the allow-list keeps only a fixed "blocked" body. The guard reads a value pmm-agent sets itself, which no preset can name, and pmm-agent sets the grouping key of multi-line operators, so lines of two files are never merged (plan 02, Task 6). The guard is best-effort against a local user who can write in an allowed directory, and a hard link from an allowed directory passes unless the host sets `fs.protected_hardlinks=1`.
 - The packages don't add the `pmm-agent` user to `systemd-journal` or `adm`: nothing runs as that user today. The docs give the commands for when pmm-agent runs as a non-root user.
 
 ## Consequences
 
 - While pmm-agent runs as root, the collector runs as root. It parses log content that database users can influence, with full privileges. The allow-list, checked when the config is rendered, and the read-time guard are the only limits on what it reads and ships. The threat model (PMM-15591) records this.
 - A compromised collector has pmm-agent's privileges: its binaries, its configuration, and the exporter processes, with the database credentials they hold [I]. A compromised exporter has the same today.
-- Running as root, the collector reads every database log that lies in the confirmed data directory or in the allow-list, on every OS, so packaged installs with default layouts need no permission step. A database that logs to another directory needs that directory added to the allow-list, and the collection request's reason says so. When pmm-agent runs as a non-root user, a log its groups can't read needs one documented command per database and OS (D30).
+- Running as root, the collector reads every database log that lies in the allow-list, on every OS, so packaged installs with default layouts need no permission step. A database that logs to another directory needs that directory added to the allow-list, and the collection request's reason says so. When pmm-agent runs as a non-root user, a log its groups can't read needs one documented command per database and OS (D30).
 - The supervisor starts the collector as it starts an exporter: no per-process credential code.
 - PMM-15572's acceptance criterion "never as root" no longer holds, and the ticket is updated.
 - `pmm-admin add logs --path /var/log/syslog` is refused on a default install until the node's admin allows the path. That is the price of not letting the server choose what a root process reads.

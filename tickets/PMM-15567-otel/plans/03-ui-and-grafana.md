@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Admins turn OTEL on and manage its settings, parser presets and log sources in Settings → OTEL. They see collector health and get alerts when records are dropped. It ships in 3.13.0 (D36). Logs are read in the native explorer (plan 08); there is no Grafana OTEL datasource or Logs dashboard (ADR-23).
+**Goal:** Admins turn OTEL on and manage its settings, parser presets and log sources in Settings → OTEL. They see collector health and get alerts when records are dropped. It ships in 3.13.0 (D36). Logs are read in the native explorer (plan 08); there is no Grafana OTEL datasource or Logs dashboard (ADR-23), so this plan has no Task 5 or 6.
 
 **Architecture:**
 - **PMM UI** (`ui/apps/pmm`): a new Settings tab built on TanStack Query hooks over `/v1/otel/*` and `/v1/server/settings`.
 - **Grafana:** a collector-health dashboard on the Metrics datasource, in `dashboards/dashboards/OTel/`, and alert templates.
 
-**Tech Stack:** React, MUI, `@percona/peak-ui` (`workspace:*` in the monorepo), react-hook-form with zod, TanStack Query, Vitest; Grafana dashboards JSON; Go (pmm-managed alert templates).
+**Tech Stack:** React, MUI, `@percona/peak-ui`, react-hook-form with zod, TanStack Query, Vitest; Grafana dashboards JSON; Go (pmm-managed alert templates).
 
 **Spec:**
 - [analysis](../spec.md): §6.4, decisions D7, D26 and D36;
@@ -21,102 +21,63 @@
 - plan 02 (preset and source API, statuses, self-metrics);
 - Task 4b only: plan 04, Task 3 (`collection_requests` in `ListLogSourcesResponse`).
 
-**Code base:** re-checked against percona/pmm `main` at `95edead5cd` (2026-12-11). Line numbers in references this check did not touch may still be off.
+**Code base:** re-checked against percona/pmm `main` at `5be40ed6d3`. Line numbers in references this check did not touch may still be off.
 
 ## Global Constraints
 
 The roadmap's **Shared contract** and **Global constraints** apply, together with `ui/AGENTS.md` and `dashboards/dashboards/AGENTS.md`. In addition:
-- The tab shows a **Technical Preview** label: `<PreviewChip level="tech" />` (`ui/apps/pmm/src/components/preview-chip`).
-- Dashboards pass `cleanup-dash.py --check-only`.
-- No unsigned plugin.
-- **The UI doesn't edit custom labels in this plan.** `axios-case-converter` rewrites map keys (the prototype hit this); custom labels remain a pmm-admin feature. The UI types leave `custom_labels` out, so nothing shows a rewritten key.
-- **Tables** are peak-ui `Table`, each with its own `tableName` and its own `paramPrefix` through `useTableUrlState` (`ui/AGENTS.md`, Tables): `presets` and `sources`. Both tables sit on one page, so the prefixes keep their URL state apart.
-- **Query keys** follow `['domain:action', params]`: `['otel:status']`, `['otel:presets']`, `['otel:sources', params]`.
-- **Wire format.** grpc-gateway sends `uint64` as a JSON string, so `disk_bytes` arrives as `"10737418240"`. Its type is `string`, and only the status card turns it into a number, to format it. Enum values arrive as their names (`LOG_SOURCE_STATE_NOT_ALLOWED`). Task 1 has a test that reads the JSON as the gateway sends it.
-- **UI commands.** The app's package is named `ui` (`ui/apps/pmm/package.json:2`). Run `cd ui && make setup` once. Then:
-  - one test file or folder: `cd ui/apps/pmm && pnpm exec vitest run <path under src>`;
-  - before a task is called done: `cd ui && make format-check lint check-types test`, which is what CI runs (`.github/workflows/ui.yml`).
-- **Docs:** every PR that changes what users see carries its part of the docs page and its `release-notes/next.md` entry (Task 8; root `AGENTS.md`, "User documentation").
+- **The UI doesn't edit custom labels in this plan.** `axios-case-converter` rewrites map keys; custom labels remain a pmm-admin feature. The UI types leave `custom_labels` out and no request sends it, so the API keeps the stored labels.
+- **Tables** are peak-ui `Table`, each with its own `tableName` and its own `paramPrefix` through `useTableUrlState` (`ui/AGENTS.md`, Tables): `presets` and `sources`, which keeps the URL state of the page's two tables apart.
+- **Wire format.** grpc-gateway sends `uint64` as a JSON string, so `disk_bytes` arrives as `"10737418240"`. Its type is `string`, and only the status card turns it into a number, to format it. Enum values are their names, both ways (`LOG_SOURCE_STATE_NOT_ALLOWED`, `LOG_SOURCE_KIND_FILE`).
+- **UI commands.** Run `cd ui && make setup` once. Each UI task gives its `vitest` command, and ends with `cd ui && make format-check lint check-types test`, as CI does (`.github/workflows/ui.yml`).
 
 ## Review Focus
 
-1. **An upgraded install, where OTEL is off (ADR-25).** Expected: the tab opens with the switch off and the status card saying the collector is not running. Turning the switch on and pressing Apply sends `{ otel: { collectorEnabled: true } }`, and the card shows the collector running with no page reload. Test in Task 2 (`turns OTEL on`).
-2. **`PMM_ENABLE_OTEL` set in the environment while an Admin flips the switch.** Expected: the API returns `FailedPrecondition`, the UI shows that message in an error toast, and the switch goes back to the stored value. Test in Task 2 (`shows env lock error and reverts`).
-3. **A preset name that is valid YAML but a duplicate, or a built-in name.** Expected: the server error text is shown in the dialog, and the dialog stays open with the input kept. Test in Task 3 (`keeps dialog open on server validation error`).
-4. **A log source whose state is `NOT_READABLE` or `NOT_ALLOWED`.** Expected: the row shows the state and the reason text from the agent. Test in Task 4 (`renders source state reason`).
-5. **A log source whose path contains spaces or non-ASCII characters.** Expected: it is shown as stored, and changing its preset sends the same path, character for character, so the server updates that source and doesn't create a second one. Test in Task 4 (`changes a preset with the path unchanged`).
-6. **Purge while the collector is running.** Expected: a confirmation dialog, then status `disk_bytes` drops. Test in Task 2 (`purge requires confirmation`).
+1. **An upgraded install, where OTEL is off (ADR-25).** Expected: the tab opens with the switch off and the status card saying the collector is not running. Turning the switch on and pressing Apply sends `{ otel: { collectorEnabled: true } }`, and the card shows the collector running with no page reload. Test in Task 2.
+2. **`PMM_ENABLE_OTEL` set in the environment while an Admin flips the switch.** Expected: the API returns `FailedPrecondition`, the UI shows that message in one error toast, and the switch goes back to the stored value. Test in Task 2.
+3. **A preset name that is valid YAML but a duplicate, or a built-in name.** Expected: the server error text is shown in the dialog, and the dialog stays open with the input kept. Test in Task 3.
+4. **A log source whose state is `NOT_READABLE` or `NOT_ALLOWED`.** Expected: the row shows the state and the agent's reason. Test in Task 4.
+5. **A log source whose path contains spaces or non-ASCII characters.** Expected: it is shown as stored, and changing its preset sends the same path, character for character, so the server updates that source instead of adding one. Test in Task 4.
+6. **Purge while the collector is running.** Expected: a confirmation dialog, then status `disk_bytes` drops. Test in Task 2.
 
 ---
 
 ### Task 1: API module and TanStack hooks
 
 **Files:**
-- Create:
-  - `ui/apps/pmm/src/api/otel.ts`
-  - `ui/apps/pmm/src/api/otel.wire.test.tsx`
-  - `ui/apps/pmm/src/api/__mocks__/otel.ts`
-  - `ui/apps/pmm/src/hooks/api/useOtel.ts`
-  - `ui/apps/pmm/src/hooks/api/useOtel.test.tsx`
-  - `ui/apps/pmm/src/types/otel.types.ts`
+- Create, under `ui/apps/pmm/src/`: `api/otel.ts`, `api/otel.wire.test.tsx`, `api/__mocks__/otel.ts`, `hooks/api/useOtel.ts`, `hooks/api/useOtel.test.tsx` and `types/otel.types.ts`
 - Modify:
   - `ui/apps/pmm/src/types/settings.types.ts`: `otel: OtelSettings` in `Settings`, and `otel?: Partial<OtelSettings>` in `UpdateSettingsPayload`
 
 **Interfaces:**
 - Produces:
   - API functions:
-    - `getOtelStatus(): Promise<OtelStatus>`
-    - `purgeOtel(): Promise<void>`
+    - `getOtelStatus(): Promise<OtelStatus>` and `purgeOtel(): Promise<void>`
     - `listLogParserPresets(): Promise<LogParserPreset[]>`
-    - `addLogParserPreset(p: LogParserPresetInput)`
-    - `changeLogParserPreset(id: string, p: LogParserPresetInput)`
-    - `removeLogParserPreset(id: string)`
-    - `listLogSources(f?: { nodeId?: string; serviceId?: string }): Promise<LogSourcesList>`, with `LogSourcesList = { sources: LogSource[]; collectionRequests: LogCollectionRequest[] }`. `collectionRequests` is `[]` when the server doesn't send the field, which is the case until plan 04, Task 3 has merged.
-    - `addLogSource(p: LogSourceInput)`. The API adds a source, or updates the one with the same node, kind and path or units (`UpsertLogSource`; plan 02, Task 3b). Task 4 uses the second form to change a preset.
-    - `removeLogSources(p: { logSourceId: string })`
-  - Hooks:
-    - `useOtelStatus`
-    - `usePurgeOtel`
-    - `useLogParserPresets`
-    - `useAddLogParserPreset`
-    - `useChangeLogParserPreset`
-    - `useRemoveLogParserPreset`
-    - `useLogSources`
-    - `useAddLogSource`
-    - `useRemoveLogSources`
-  - Query keys are `['otel:status']`, `['otel:presets']` and `['otel:sources', params]`. Each mutation invalidates the keys it changes; a preset change also invalidates the sources key, because the preset name appears in the source rows.
-  - Types mirror the proto messages in camelCase, with two exceptions: `OtelStatus.diskBytes` is a `string` (Global Constraints, Wire format), and no type has `customLabels`.
-  - This plan reads these `LogSource` fields: `logSourceId`, `nodeId`, `kind`, `path`, `units`, `presetName`, `serviceId`, `appName`, `discovered`, `state` and `stateReason`.
+    - `addLogParserPreset(p: LogParserPresetInput)`, `changeLogParserPreset(id: string, p: LogParserPresetInput)` and `removeLogParserPreset(id: string)`. The add and change calls pass `disableNotifications: true` (as `api/advisors.ts:106`): Task 3's dialog shows their errors.
+    - `listLogSources(f?: { nodeId?: string; serviceId?: string }): Promise<LogSourcesList>`, with `LogSourcesList = { logSources: LogSource[]; collectionRequests: LogCollectionRequest[] }`.
+    - `addLogSource(p: LogSourceInput)`. The API adds a source, or updates the one with the same collector, kind and path or units (plan 02, Task 3b). `LogSourceInput` has `nodeId` to add a source, or `pmmAgentId` to change a preset (Task 4), never both.
+    - `removeLogSources(p: { logSourceIds: string[] })`
+  - Hooks: `useOtelStatus`, `usePurgeOtel`, `useLogParserPresets`, `useAddLogParserPreset`, `useChangeLogParserPreset`, `useRemoveLogParserPreset`, `useLogSources`, `useAddLogSource` and `useRemoveLogSources`.
+  - Query keys follow `['domain:action', params]`: `['otel:status']`, `['otel:presets']` and `['otel:sources', params]`. Each mutation invalidates the keys it changes; a preset change also invalidates the sources key, because the preset name appears in the source rows.
+  - Types mirror the roadmap's `otel.v1` messages in camelCase, with two exceptions: `OtelStatus.diskBytes` is a `string` (Global Constraints, Wire format), and no type has `customLabels`.
 
 - [ ] **Step 1: Write the failing tests.**
-  - In `useOtel.test.tsx`, following `useUpdates.test.tsx`:
-    - `useLogParserPresets` returns the mocked list;
-    - `useRemoveLogParserPreset` calls `removeLogParserPreset('id1')` and invalidates `['otel:presets']` and `['otel:sources']`.
+  - In `useOtel.test.tsx`, following `useUpdates.test.tsx`: `useLogParserPresets` returns the mocked list, and `useRemoveLogParserPreset` calls `removeLogParserPreset('id1')` and invalidates `['otel:presets']` and `['otel:sources']`.
   - In `otel.wire.test.tsx`, following `pages/rta/overview/export/exportRtaQueriesToCsv.wire.test.tsx:64-73`: it sets `api.defaults.adapter` to return what the gateway puts on the wire, and reads through the hooks.
     - `reads status as sent`: `{"collector_enabled": true, "disk_bytes": "10737418240", "disk_used_percent": 41.5, "ingest_paused_reason": ""}` gives `collectorEnabled === true` and `diskBytes === '10737418240'`, a string.
     - `reads source states by name`: `"state": "LOG_SOURCE_STATE_NOT_ALLOWED"` and `"state_reason"` arrive as `state` and `stateReason`.
-    - `lists sources without collection requests`: a response with no `collection_requests` gives `collectionRequests` equal to `[]`.
-    - `sends a source as the API names it`: `addLogSource({ nodeId: 'n1', kind: 'file', path: '/var/log/my app/журнал.log', presetName: 'json' })` puts `node_id`, `preset_name` and the path, character for character, in the body the adapter receives.
-- [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/hooks/api/useOtel.test.tsx src/api/otel.wire.test.tsx`. Expected: FAIL, the module is not found.
+    - `lists sources without collection requests`: a response with `log_sources` and no `collection_requests` gives `logSources`, and `collectionRequests` equal to `[]`.
+    - `sends a source as the API names it`: `addLogSource({ nodeId: 'n1', kind: 'LOG_SOURCE_KIND_FILE', path: '/var/log/my app/журнал.log', presetName: 'json' })` puts `node_id`, `preset_name` and the path, character for character, in the body the adapter receives; `removeLogSources({ logSourceIds: ['id1'] })` sends `log_source_ids`; and `addLogParserPreset` reaches the adapter with `disableNotifications: true`.
+- [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/hooks/api/useOtel.test.tsx src/api/otel.wire.test.tsx`. Expected: FAIL.
 - [ ] **Step 3: Implement** the API module, the types, the hooks and the mocks, following `api/rta.ts` and `hooks/api/useRealtime.ts`.
 - [ ] **Step 4: Run them again.** Same command, then `cd ui && make format-check lint check-types test`. Expected: PASS.
-- [ ] **Step 5: Commit.**
-  ```bash
-  git add ui/apps/pmm/src
-  git commit -s -m "PMM-15574 Add OTEL API hooks to PMM UI"
-  ```
+- [ ] **Step 5: Commit.** `git add ui/apps/pmm/src`, then `git commit -s -m "PMM-15574 Add OTEL API hooks to PMM UI"`.
 
 ### Task 2: Settings → OTEL tab: the switch, settings, status, purge
 
 **Files:**
-- Create:
-  - `ui/apps/pmm/src/pages/settings/components/otel/OtelTab.tsx`
-  - `ui/apps/pmm/src/pages/settings/components/otel/OtelSettingsForm.tsx`
-  - `ui/apps/pmm/src/pages/settings/components/otel/OtelSettingsForm.schema.ts`
-  - `ui/apps/pmm/src/pages/settings/components/otel/OtelSettingsForm.utils.ts`
-  - `ui/apps/pmm/src/pages/settings/components/otel/OtelStatusCard.tsx`
-  - `ui/apps/pmm/src/pages/settings/components/otel/OtelTab.messages.ts`
-  - `ui/apps/pmm/src/pages/settings/components/otel/OtelTab.test.tsx`
+- Create, under `ui/apps/pmm/src/pages/settings/components/otel/`: `OtelTab.tsx`, `OtelSettingsForm.tsx`, `OtelSettingsForm.schema.ts`, `OtelSettingsForm.utils.ts`, `OtelStatusCard.tsx`, `OtelTab.messages.ts`, `OtelTab.test.tsx` and `OtelSettingsForm.wire.test.tsx`
 - Modify:
   - `ui/apps/pmm/src/pages/settings/Settings.types.ts` (add `'otel'` to `TabValue`)
   - `ui/apps/pmm/src/pages/settings/Settings.tsx` (a `<Tab data-testid="settings-tab-otel" value="otel">` whose label holds the text and `<PreviewChip level="tech" />`, with the other tabs at :71-99, and the content switch at :103-111)
@@ -128,21 +89,12 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
   - peak-ui `SwitchInput` with `name="collectorEnabled"`, the label "Collect logs with OpenTelemetry", and a caption that says it starts a collector on PMM Server and on every node that has log sources;
   - it is a form field like the others: it is saved with the form's Apply button (`SettingsSubmitButton`), as `AdvancedSettingsForm.tsx` saves its switches (`onSubmit` at :88-123);
   - on success the form resets to the saved values and `['otel:status']` is invalidated, so the status card shows the collector starting;
-  - on an error the server's message goes to an error toast and the form resets to the stored settings (`reset(toFormValues(settings))`), which puts the switch back;
+  - on an error the form adds no toast: the axios interceptor already shows the response body's `message` (`api/api.interceptors.ts:49-68`). The form resets to the stored settings (`reset(toFormValues(settings))`), which puts the switch back;
   - the other fields stay editable while the switch is off.
-- The zod schema:
-  - `collectorEnabled`: a boolean;
-  - `logsRetentionDays` and `tracesRetentionDays`: integers 1–365;
-  - `maxDiskGb`: an integer ≥ 1;
-  - `diskWatermarkPercent`: an integer 50–95.
+- The zod schema: `collectorEnabled` is a boolean, `logsRetentionDays` and `tracesRetentionDays` are integers 1–365, `maxDiskGb` is an integer ≥ 1, and `diskWatermarkPercent` an integer 50–95.
 
   Submit sends only the changed fields under `otel`, so the partial update keeps everything else. `toFormValues` and `toPayload` live in `OtelSettingsForm.utils.ts`.
-- The status card reads `useOtelStatus` with a 10 s `refetchInterval` and shows:
-  - whether OTEL is on (`collectorEnabled`) and whether the server collector runs (`collectorRunning`);
-  - `diskBytes`, formatted from `Number(diskBytes)`;
-  - `diskUsedPercent`;
-  - a warning `Alert` with `ingestPausedReason` when paused;
-  - an error `Alert` with `lastError` when it is set.
+- The status card reads `useOtelStatus` with a 10 s `refetchInterval` and shows whether OTEL is on (`collectorEnabled`) and whether the server collector runs (`collectorRunning`), `diskBytes` formatted from `Number(diskBytes)`, `diskUsedPercent`, a warning `Alert` with `ingestPausedReason` when paused, and an error `Alert` with `lastError` when it is set.
 
   Purge asks for confirmation (copy `ServiceNowDisconnect.tsx:71-97`) before calling `usePurgeOtel`.
 
@@ -151,149 +103,106 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
   - `turns OTEL on`: with `collectorEnabled: false` in the settings, switch it on and apply; assert that `updateSettings` was called with `{ otel: { collectorEnabled: true } }` and that `['otel:status']` was refetched.
   - `submits only changed retention`: change logs retention to 3 and assert that `updateSettings` was called with `{ otel: { logsRetentionDays: 3 } }`.
   - `rejects retention 0`.
-  - `shows env lock error and reverts`: the stored value is on, the user switches it off and applies, and the mocked `updateSettings` rejects with a `FailedPrecondition` body; assert that the toast shows the message and the switch is back on.
+  - `shows env lock error and reverts`, in `OtelSettingsForm.wire.test.tsx`, which doesn't mock `api/settings`. As in `contexts/updates/updates.provider.test.tsx:14-19,66-72`, it imports `api/api.interceptors`, mocks `notistack`, and its adapter throws an `AxiosError` for the `PUT` (status 400, message "OTEL is configured via PMM_ENABLE_OTEL environment variable."). Switching the stored `true` off and applying calls `enqueueSnackbar` once, with that message, and the switch is on again.
   - `shows paused reason`.
   - `formats disk bytes from a string`: `diskBytes: '10737418240'` shows as 10 GiB.
   - `purge requires confirmation`.
 - [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/settings/components/otel`. Expected: FAIL.
 - [ ] **Step 3: Implement** the tab, the form, the status card and the messages, following `SshKeyForm.tsx` and `AdvancedSettingsForm.tsx`.
 - [ ] **Step 4: Run them again.** Same command, plus `pnpm exec vitest run src/pages/settings`, then `cd ui && make format-check lint check-types test`. Expected: PASS.
-- [ ] **Step 5: Commit.**
-  ```bash
-  git add ui/apps/pmm/src/pages/settings
-  git commit -s -m "PMM-15574 Add Settings → OTEL tab"
-  ```
+- [ ] **Step 5: Commit.** `git add ui/apps/pmm/src/pages/settings`, then `git commit -s -m "PMM-15574 Add Settings → OTEL tab"`.
 
 ### Task 3: Parser presets section
 
 **Files:**
-- Create:
-  - `ui/apps/pmm/src/pages/settings/components/otel/presets/PresetsSection.tsx`
-  - `ui/apps/pmm/src/pages/settings/components/otel/presets/PresetsSection.constants.tsx`
-  - `ui/apps/pmm/src/pages/settings/components/otel/presets/PresetDialog.tsx`
-  - `ui/apps/pmm/src/pages/settings/components/otel/presets/PresetDialog.schema.ts`
-  - `ui/apps/pmm/src/pages/settings/components/otel/presets/PresetsSection.test.tsx`
+- Create, under `ui/apps/pmm/src/pages/settings/components/otel/presets/`: `PresetsSection.tsx`, `PresetsSection.constants.tsx`, `PresetDialog.tsx`, `PresetDialog.schema.ts` and `PresetsSection.test.tsx`
 
 **Interfaces:**
 - Consumes the preset hooks (Task 1).
 - The table is a peak-ui `Table` with `tableName="otel-presets"` and `{...tableProps}` from `useTableUrlState({ paramPrefix: 'presets' })`. Its columns are name, description, a "Built-in" badge (a `select` column filter with `filterFn: 'equals'`) and usage count. The row actions:
-  - **Built-ins:** Clone. It opens `PresetDialog` with the name `<name>_copy` and the same operators.
+  - **Built-ins:** Clone, unless `cloneable` is false (a built-in that uses `filter` or `router`, D54). It opens `PresetDialog` with the name `<name>_copy` and the same operators.
   - **Custom presets:** Edit and Delete. Delete is disabled, with a tooltip, when `usageCount > 0`.
-- Dialog fields:
-  - `name`: `^[a-z][a-z0-9_]*$`, at most 64 characters;
-  - `description`;
-  - `operatorsYaml`: a multiline `TextInput` with 16 rows and a monospace font.
+- Dialog fields: `name` (`^[a-z][a-z0-9_]*$`, at most 64 characters), `description`, and `operatorsYaml` (a multiline `TextInput` with 16 rows and a monospace font).
 
-  The server error body (`message`) is shown under the field it names, or above the form.
+  On an error the dialog shows `error.response?.data?.message` whole, above the form. The preset calls turn the interceptor's toast off (Task 1), which would cut it at 120 characters.
 
 - [ ] **Step 1: Write the failing tests.**
   - `clone prefills name and operators`.
-  - `built-in has no edit or delete`.
+  - `built-in has no edit or delete`, and `no clone unless cloneable`.
   - `delete disabled when in use`.
-  - `keeps dialog open on server validation error`: the mocked add rejects with `{"message":"operator 0: type 'router' is not allowed"}`; assert that the message is shown and the YAML is still in the field.
+  - `keeps dialog open on server validation error`: the mocked add rejects with an `AxiosError` whose `response.data.message` is a 200-character operator error; assert that the whole message is shown and the YAML is still in the field.
   - `keeps its filter under the presets prefix`: filtering on "Built-in" writes `presets.f.builtIn` to the URL and no `sources.` parameter.
 - [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/settings/components/otel/presets`. Expected: FAIL.
 - [ ] **Step 3: Implement** the section and the dialog.
 - [ ] **Step 4: Run them again.** Same command, then `cd ui && make format-check lint check-types test`. Expected: PASS.
-- [ ] **Step 5: Commit.**
-  ```bash
-  git add ui/apps/pmm/src/pages/settings/components/otel/presets
-  git commit -s -m "PMM-15574 Manage log parser presets in the UI"
-  ```
+- [ ] **Step 5: Commit.** `git add ui/apps/pmm/src/pages/settings/components/otel/presets`, then `git commit -s -m "PMM-15574 Manage log parser presets in the UI"`.
 
 ### Task 4: Log sources section (D7)
 
-The UI adds and removes sources and changes a source's preset. It needs no RPC beyond `ListLogSources`, `AddLogSource` and `RemoveLogSources`: `AddLogSource` updates the source that has the same node, kind and path or units. A source's path, kind and owner are its identity; to change one of them, remove the source and add it again.
+The UI adds and removes sources, and changes a source's preset through `AddLogSource` (Task 1). A source's path, kind and owner are its identity; to change one of them, remove the source and add it again.
 
 **Files:**
-- Create:
-  - `ui/apps/pmm/src/pages/settings/components/otel/sources/LogSourcesSection.tsx`
-  - `ui/apps/pmm/src/pages/settings/components/otel/sources/LogSourcesSection.constants.tsx`
-  - `ui/apps/pmm/src/pages/settings/components/otel/sources/LogSourceDialog.tsx`
-  - `ui/apps/pmm/src/pages/settings/components/otel/sources/LogSourceDialog.schema.ts`
-  - `ui/apps/pmm/src/pages/settings/components/otel/sources/LogSourcesSection.test.tsx`
+- Create, under `ui/apps/pmm/src/pages/settings/components/otel/sources/`: `LogSourcesSection.tsx`, `LogSourcesSection.constants.tsx`, `LogSourceDialog.tsx`, `LogSourceDialog.schema.ts` and `LogSourcesSection.test.tsx`
 
 **Interfaces:**
-- Consumes `useLogSources`, `useAddLogSource`, `useRemoveLogSources` and `useLogParserPresets` (Task 1), and the existing `useNodes` hook (`hooks/api/useNodes.ts:16`). A `ManagedNode` carries its `agents` and its `services`, so the dialog's node list is the nodes that have a pmm-agent, and its service list is the chosen node's `services`.
-- The table is a peak-ui `Table` with `tableName="otel-log-sources"` and `{...tableProps}` from `useTableUrlState({ paramPrefix: 'sources', defaults })`. It is sorted by node by default. Its columns:
-  - node, with a `multi-select` column filter and an exact-match `filterFn` (`ui/AGENTS.md`, Tables: the default matches substrings);
-  - kind;
-  - path, or the journald units;
-  - preset;
-  - owner: "Node", "Service: <name>" or "App: <name>";
-  - state, as a coloured `Chip`, with the reason as text.
-- Row actions:
-  - **Every source:** Change preset (file sources only) and Remove, which asks for confirmation.
-  - **Discovered sources** (`discovered`): the same two actions. The confirmation says that removing the source also stops log collection for that service and kind, and that `pmm-admin update … --collect-logs` turns it back on. Discovery keeps both changes: a removed source is not created again, and a chosen preset stays (plan 04, Task 3).
+- Consumes `useLogSources`, `useAddLogSource`, `useRemoveLogSources` and `useLogParserPresets` (Task 1), and `useNodes` (`hooks/api/useNodes.ts:16`). A `ManagedNode` carries its `agents` and its `services`, so the dialog's node list is the nodes that have a pmm-agent, and its service list is the chosen node's `services`.
+- The table is a peak-ui `Table` with `tableName="otel-log-sources"` and `{...tableProps}` from `useTableUrlState({ paramPrefix: 'sources', defaults })`. It is sorted by node by default. Its columns: node, with a `multi-select` column filter and an exact-match `filterFn` (`ui/AGENTS.md`, Tables: the default matches substrings); kind; path, or the journald units; preset; owner ("Node", "Service: <name>" or "App: <name>"); and state, as a coloured `Chip` with the reason as text.
+- Row actions: Change preset (file sources only) and Remove, which asks for confirmation. For a discovered source (`discovered`) the confirmation says that removing it also stops log collection for that service and kind, and that `pmm-admin update … --collect-logs` turns it back on. Discovery keeps both changes: a removed source is not created again, and a chosen preset stays (plan 04, Task 3).
 - Dialog fields, when adding:
-  - node;
-  - kind: file or journald;
+  - node, and kind (file or journald);
   - for a file: the path, with help text "Must be under an allowed path in pmm-agent.yaml on that node. By default those are the database packages' log directories; add other directories there first" (D38);
   - for journald: the units, as a comma list;
   - preset: only selectable presets, and only for files;
   - owner: node, service or app. The service list is filtered to the chosen node, and the app name is free text.
 
   Submit calls `addLogSource({ nodeId, … })`.
-- **Change preset** opens the same dialog with node, kind, path and owner shown read-only and only the preset editable. Submit calls `addLogSource` with the row's `nodeId`, `kind`, `path`, owner and the new `presetName`.
+- **Change preset** opens the same dialog with node, kind, path and owner shown read-only and only the preset editable. Submit calls `addLogSource` with the row's `pmmAgentId`, `kind`, `path`, owner and the new `presetName`.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `renders source state reason`: a row with state `NOT_ALLOWED` and the reason "path /opt/x is not under an allowed path" shows both.
+  - `renders source state reason`: a row with state `LOG_SOURCE_STATE_NOT_ALLOWED` and the reason "path /opt/x is not under an allowed path" shows both.
   - `service list filtered by node`.
-  - `submits node-bound app source`: assert the payload `{ nodeId: 'n1', kind: 'file', path: '/var/log/app.log', presetName: 'json', appName: 'billing' }`.
+  - `submits node-bound app source`: assert the payload `{ nodeId: 'n1', kind: 'LOG_SOURCE_KIND_FILE', path: '/var/log/app.log', presetName: 'json', appName: 'billing' }`.
   - `remove asks for confirmation`.
-  - `changes a preset with the path unchanged`: a source with path `/var/log/my app/журнал.log` shows that path; Change preset opens the dialog with it read-only; picking `json` calls `addLogSource` with exactly that path, the row's node, kind and owner, and `presetName: 'json'`.
-  - `removing a discovered source says collection stops`: the confirmation for a row with `discovered` names the service and the `pmm-admin update` command; confirming calls `removeLogSources` with the row's id.
+  - `changes a preset with the path unchanged`: a source with path `/var/log/my app/журнал.log` shows that path; Change preset opens the dialog with it read-only; picking `json` calls `addLogSource` with exactly that path, the row's `pmmAgentId`, kind and owner, and `presetName: 'json'`.
+  - `removing a discovered source says collection stops`: the confirmation for a row with `discovered` names the service and the `pmm-admin update` command; confirming calls `removeLogSources` with `{ logSourceIds: [<the row's id>] }`.
   - `journald source has no change preset`.
   - `keeps its filter under the sources prefix`: filtering on a node writes `sources.f.nodeName` to the URL and no `presets.` parameter.
 - [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/settings/components/otel/sources`. Expected: FAIL.
 - [ ] **Step 3: Implement** the section and the dialog.
 - [ ] **Step 4: Run them again.** Same command, then `cd ui && make format-check lint check-types test`. Expected: PASS. Then on a Feature Build: change the preset of a source added by hand, and check with `GET /v1/otel/log-sources` that the node still has one source for that path, with the new preset.
-- [ ] **Step 5: Commit.**
-  ```bash
-  git add ui/apps/pmm/src/pages/settings/components/otel/sources
-  git commit -s -m "PMM-15574 Manage log sources in the UI"
-  ```
+- [ ] **Step 5: Commit.** `git add ui/apps/pmm/src/pages/settings/components/otel/sources`, then `git commit -s -m "PMM-15574 Manage log sources in the UI"`.
 
 ### Task 4b: Pending log discovery in the sources table
 
-This task needs plan 04, Task 3, which adds `collection_requests` to `ListLogSourcesResponse`. Tasks 1–4 don't.
+Only this task needs plan 04, Task 3 (`collection_requests`).
 
 **Files:**
 - Modify:
   - `ui/apps/pmm/src/pages/settings/components/otel/sources/LogSourcesSection.tsx`, `LogSourcesSection.constants.tsx` and `LogSourcesSection.test.tsx`
+  - `ui/apps/pmm/src/hooks/api/useOtel.ts` and `useOtel.test.tsx`
 
 **Interfaces:**
-- Consumes `collectionRequests` from `useLogSources` (Task 1): `serviceId`, `kind`, `state` (a `LogCollectionState`), `reason`, `nextAttemptAt` and `updatedAt`.
-- A request in any state but `configured` has no source yet. It shows as a row of its own: the service's node, the requested kind, the owner "Service: <name>", the state and the reason. It has no path, no preset and no actions.
+- Consumes `collectionRequests` from `useLogSources` (Task 1): `serviceId`, `kind` (the requested log, such as `slow`), `state` (an enum name), `reason`, `nextAttemptAt` and `updatedAt`.
+- A request is a row of its own only when its service has no discovered source in the list: the service's node, the owner "Service: <name>", the requested log in the path column, the state, and the reason as the server sent it. It has no preset and no actions.
+- Otherwise it is shown with its source, which plan 04 keeps through a `FAILED` or `NOT_LOCAL` answer (Task 3): a `LOG_COLLECTION_STATE_CONFIGURED` request adds nothing, and any other adds its kind, state and reason to its service's discovered rows (a request carries no source id).
+- While a request is `PENDING` or `FAILED`, `useLogSources` refetches every 30 s (`refetchInterval` as a function, as `pages/advisors/runs/AdvisorRuns.tsx:132`).
 
 - [ ] **Step 1: Write the failing tests.**
-  - `shows pending discovery`: a `collectionRequests` entry in state `failed` with reason "database unreachable" shows as a row for its service, with the state and the reason, although it has no source.
-  - `hides configured requests`: an entry in state `configured` adds no row; its source is already listed.
-- [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/settings/components/otel/sources`. Expected: FAIL.
+  - `shows pending discovery`: a `LOG_COLLECTION_STATE_FAILED` entry with the reason "/opt/db/log is not under an allowed path; add it to log-sources.allowed-paths", for a service with no source, is a row with the state and the whole reason.
+  - `shows a failed request on its source's row`: the same entry for a service with a discovered source adds no row; that row shows the reason.
+  - `hides configured requests`: a `LOG_COLLECTION_STATE_CONFIGURED` entry changes nothing.
+  - `refetches while a request is pending` (`useOtel.test.tsx`): the list is fetched again after 30 s of fake time with a `PENDING` entry, and not with only `CONFIGURED` ones.
+- [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/settings/components/otel/sources src/hooks/api/useOtel.test.tsx`. Expected: FAIL.
 - [ ] **Step 3: Implement** the rows.
 - [ ] **Step 4: Run them again.** Same command, then `cd ui && make format-check lint check-types test`. Expected: PASS. Then on a Feature Build: add a MySQL service while its database is stopped, and see the request in the table with its reason; start the database, and within one retry interval the row becomes a source.
-- [ ] **Step 5: Commit.**
-  ```bash
-  git add ui/apps/pmm/src/pages/settings/components/otel/sources
-  git commit -s -m "PMM-15574 Show pending log discovery in the UI"
-  ```
-
-### Task 5: `ClickHouse-OTEL` datasource
-
-Removed by ADR-23.
-
-### Task 6: Logs dashboard and links
-
-Removed by ADR-23. Plan 08, Task 6 adds the dashboard links to the native explorer.
+- [ ] **Step 5: Commit.** `git add ui/apps/pmm/src/pages/settings/components/otel/sources ui/apps/pmm/src/hooks/api`, then `git commit -s -m "PMM-15574 Show pending log discovery in the UI"`.
 
 ### Task 7: Collector health dashboard and alert templates
 
 **Files:**
 - Create:
   - `dashboards/dashboards/OTel/OTel_Collectors.json` (uid `pmm-otel-collectors`, Metrics datasource)
-  - `managed/data/alerting-templates/otel_collector_dropping_records.yml`
-  - `managed/data/alerting-templates/otel_collector_queue_full.yml`
-  - `managed/data/alerting-templates/otel_ingest_paused.yml`
+  - in `managed/data/alerting-templates/`: `otel_collector_dropping_records.yml`, `otel_collector_queue_full.yml`, `otel_ingest_paused.yml` and `otel_logs_dropped_for_disk.yml`
 - Modify:
   - `dashboards/pmm-app/src/plugin.json` (the dashboard in its `includes` array)
   - `managed/services/alerting/provisioning_render_test.go`: its test of the shipped templates loads `managed/data/alerting-templates` with `loadBuiltinTemplatesFromDir` (:53; the loader is at `managed/services/alerting/service.go:196-254`)
@@ -308,24 +217,21 @@ Removed by ADR-23. Plan 08, Task 6 adds the dashboard links to the native explor
   - the server collector's ClickHouse insert errors: the `job="otel-collector-server"` series of the same failed-send metric;
   - `pmm_managed_otel_ingest_paused`.
 
-  Check each metric name against the pinned collector's `/metrics` on a Feature Build before you commit.
-- **Templates:**
+  Check each metric name against the pinned collector's `/metrics` on a Feature Build before you commit. The server collector's job carries `instance` and no `node_name`, like Nomad's (`managed/services/victoriametrics/scrape_configs.go:110-121`): the panels and the first two templates copy `instance` into `node_name` for it with `label_replace`, like `clickhouse_down.yml`.
+- **Templates**, each named `pmm_<file name without .yml>`, with exactly the annotations `summary` and `description` (the loader's rule, `service.go:233-241`):
   - dropping records: `sum by (node_name)(increase(otelcol_exporter_send_failed_log_records_total[10m])) > 0`, severity warning;
   - queue full: `max by (node_name)(otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.9 for 5m`, severity warning;
-  - ingest paused: `max(pmm_managed_otel_ingest_paused) == 1 for 1m`, severity critical.
+  - ingest paused: `max(pmm_managed_otel_ingest_paused) == 1 for 1m`, severity critical;
+  - logs dropped early for disk space (D49): `sum(increase(pmm_managed_otel_dropped_partitions_total{reason=~"cap|watermark"}[1h])) > 0` (plan 01, Task 10), severity warning.
 
-- [ ] **Step 1: Write the failing test.** Extend the shipped-templates test so it asserts that the three new template names load and that each expression parses (`promql.ParseExpr`). Run `cd managed && go test ./services/alerting/`. Expected: FAIL.
+- [ ] **Step 1: Write the failing test.** Extend the shipped-templates test so it asserts that the four new template names load and that each expression parses (`parser.ParseExpr`, from `github.com/prometheus/prometheus/promql/parser`). Run `cd managed && go test ./services/alerting/`. Expected: FAIL.
 - [ ] **Step 2: Implement** the templates and the dashboard. Run `cleanup-dash.py` on the dashboard.
 - [ ] **Step 3: Run the checks.** The same Go test, and `cleanup-dash.py --check-only`. Expected: PASS. Then, on a Feature Build, stop `otel-collector` on the server; within 1 minute the queue panel grows on the clients, and it drains after a restart (PMM-15593 AC).
-- [ ] **Step 4: Commit.**
-  ```bash
-  git add dashboards managed/data/alerting-templates managed/services/alerting
-  git commit -s -m "PMM-15593 Add collector health dashboard and alerts"
-  ```
+- [ ] **Step 4: Commit.** `git add dashboards managed/data/alerting-templates managed/services/alerting`, then `git commit -s -m "PMM-15593 Add collector health dashboard and alerts"`.
 
 ### Task 8: Documentation and release notes
 
-These land in the same PRs as the code they describe (D36): the PR of Tasks 2–4b adds the Settings part, and the PR of Task 7 the dashboard and alerts part.
+These land in the same PRs as the code they describe (D36): the PR of Tasks 2–4 adds the Settings part, and the PR of Task 7 the dashboard and alerts part.
 
 **Files:**
 - Create: `documentation/docs/configure-pmm/otel.md`, linked from the "Logs & traces (OpenTelemetry)" section and marked Technical Preview
@@ -337,7 +243,7 @@ These land in the same PRs as the code they describe (D36): the PR of Tasks 2–
   - the retention, size-cap and watermark fields, the status card and Purge;
   - parser presets: cloning a built-in, the validation errors;
   - log sources: adding and removing one, changing its preset, the states and their reasons, the node's allow-list and its default (D38), and what removing a discovered source does;
-  - the collector health dashboard and the three alert templates.
+  - the collector health dashboard and the four alert templates.
 - `next.md` gets one entry each under `## 📈 Improvements`, for PMM-15574 and PMM-15593, each opening with the linked ticket key and linking to `../configure-pmm/otel.md`.
 
 - [ ] **Step 1: Write the page and the entries** with the PR whose behaviour they describe.

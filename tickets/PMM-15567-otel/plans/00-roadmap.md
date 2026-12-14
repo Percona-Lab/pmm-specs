@@ -4,7 +4,7 @@
 
 **Goal:** Collect database, OS, application and PMM Server logs, and later traces, through OpenTelemetry Collectors, and store them in ClickHouse next to QAN. The work follows epic [PMM-15567](https://perconadev.atlassian.net/browse/PMM-15567).
 
-**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D46: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0 and re-checks the plans against `main` at `95edead5cd`. If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20 or ADR-24 (the D12 API path), re-plan the tasks that decision lists under "Blocks".
+**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D54: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, and D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`. If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20 or ADR-24 (the D12 API path), re-plan the tasks that decision lists under "Blocks".
 
 ---
 
@@ -12,19 +12,19 @@
 
 | Plan | Scope | Tickets | Repos | Depends on |
 |---|---|---|---|---|
-| (Phase 0) | ADRs in [`adr/`](../adr/), threat model, capacity harness. These are not code plans; they run alongside plan 01. The ADRs are drafted there: ADR-01..14, plus ADR-17..27. Merge the ADRs and get the threat-model sign-off before plans 01 and 02 merge. | PMM-15590, 15591, 15592 | pmm | — |
+| (Phase 0) | ADRs in [`adr/`](../adr/), threat model, capacity harness. These are not code plans; they run alongside plan 01. The ADRs are drafted there: ADR-01..14, plus ADR-17..28. Merge the ADRs and get the threat-model sign-off before plans 01 and 02 merge. | PMM-15590, 15591, 15592 | pmm | — |
 | [01](01-server-receiver.md) | OCB collector build; server receiver; `otel` schema; ClickHouse users; settings and `PMM_ENABLE_OTEL`; `/otlp/`; redaction; retention, size cap and watermark; status and purge; HA server bits | PMM-15571, 15577 (build, server image), 15594 (server side) | pmm, percona-helm-charts | D1, D4, D5, D6, D14 decided |
 | [02](02-node-collector.md) | `OTEL_COLLECTOR` agent type; `log_sources`; parser presets (backend, built-ins); config params and agent-side rendering; the collector under pmm-agent's user (ADR-26); status per source; PMM Server's own logs (all 14 files in `/srv/logs`); self-metrics scrape; telemetry | PMM-15572, 15574 (backend), 15575, 15577 (client packaging), 15593 (scrape) | pmm | 01 Tasks 1–4 and 9 |
 | [03](03-ui-and-grafana.md) | Settings → OTEL tab (settings, presets, log sources); collector health dashboard and alerts. No Grafana OTEL datasource or Logs dashboard (ADR-23) | PMM-15574 (UI), 15593 (dashboard, alerts) | pmm | 01, 02; Task 4b also needs 04, Task 3 |
-| [04](04-database-logs.md) | Tasks 2–5 in 3.13.0 (D29, D36): log discovery on the agent and in pmm-managed, `--collect-logs` on `add mysql/postgresql/mongodb`, on by default, database presets. Phase 1b: Task 1 (`pmm-admin add/remove logs`), Task 6 (Valkey, including its `--collect-logs` and preset) and Task 7 (the `auto` preset and preset suggestions for unknown formats) | PMM-15573, 15584, 15585, 15586, 15587, 15723 (auto-detection), 15724 (Valkey) | pmm | 02; Task 7 also needs 08, Task 1 |
-| [05](05-traces.md) | Trace schema; server traces pipeline; retention for the trace tables; node traces receiver (loopback only) and sampling; `pmm-admin add/remove traces`; the Admin-only `TracesService` and a native Traces page (D45); correlation inside the span's node (D44) | PMM-15579, 15580, 15582 | pmm | 01–03; 04, Task 1 (D9); 08, Tasks 1–3. Re-plan with writing-plans once 08 has merged |
+| [04](04-database-logs.md) | Tasks 2–5 in 3.13.0 (D29, D36): log discovery on the agent and in pmm-managed, `--collect-logs` on `add mysql/postgresql/mongodb`, on by default, database presets. Phase 1b: Task 1 (`pmm-admin add/remove logs`), Task 6 (Valkey, including its `--collect-logs` and preset) and Task 7 (the `auto` preset and preset suggestions for unknown formats) | PMM-15573, 15584, 15585, 15586, 15587, 15723 (auto-detection), 15724 (Valkey) | pmm | 02; Task 7 also needs 03 and 08, Task 1 |
+| [05](05-traces.md) | Trace schema; server traces pipeline; retention for the trace tables; node traces receiver (loopback only) and sampling; `pmm-admin add/remove traces`; the Admin-only `TracesService` and a native Traces page (D45); correlation inside the span's node (D44) | PMM-15579, 15580, 15582 | pmm | 01–03; 04, Task 1 (D9); 08, Tasks 1–4. Re-plan with writing-plans once 08 has merged |
 | [06](06-lbac.md) | LBAC for logs and traces: ingest identity, the shared selector evaluator, the LBAC predicate on `LogsService` and `TracesService`, the opt-in setting, failing closed (D44) | none yet: propose a follow-up epic | pmm | 05, 08, and node tokens without the Admin role (D44). Design-level; re-plan before execution |
-| [07](07-access-hardening.md) | Access hardening of existing surfaces found during research. Two parts shipped in 3.11.0 (PMM-15697, PMM-15339); the plan tracks the rest | filed in Jira per `SECURITY.md` | pmm, grafana | none: independent of 01–06; can start now |
+| [07](07-access-hardening.md) | Access hardening of existing surfaces found during research. Two parts shipped in 3.11.0 (PMM-15697, PMM-15339); the plan tracks the rest | private PMM Jira tickets | pmm, grafana | none: independent of 01–06; can start now |
 | [08](08-log-explorer.md) | Native Logs explorer in the PMM UI with peak-ui: the `LogsService` API (search, context, histogram, facets) and a page with filters, histogram, table, details pane, live tail, export and deep links. The only log UI (ADR-23). Task 7 (the Patterns view) follows in the release after 3.13.0 (D27) | PMM-15722 | pmm | 01 Tasks 2–4 and 8, 02 |
 
 **Release gating** (D25, D29, D30 and D32, re-targeted at 3.13.0 by D36):
 - Phase 0, plans 01, 02, 03 and 08 (Tasks 1–6), and plan 04 Tasks 2–5 make up the **3.13.0** Technical Preview. 3.12.0 was branched on 2026-12-11 without OTel code. Plan 08 is required: the native explorer is the only log UI (D26, ADR-23).
-- **Release criterion** (D29, D30): Add a MySQL, PostgreSQL or MongoDB service with `pmm-admin add` on the same host as its database; within a few minutes its log shows in the explorer, filtered to that service, with no log source configured by hand. It must also hold when the database is down at add time: once it is back, its log appears within one retry interval: at most 10 minutes during the first hour, at most one hour after that (plan 04, Task 3). Packaged pmm-agent runs as root, and so does the collector (D35), so it reads every database log. When pmm-agent runs as a non-root user and can't read a log (D30), it passes when the request's reason and `pmm-admin` give the exact command, and the log appears within one retry interval after the user runs it.
+- **Release criterion** (D29, D30): Add a MySQL, PostgreSQL or MongoDB service with `pmm-admin add` on the same host as its database; within a few minutes its log shows in the explorer, filtered to that service, with no log source configured by hand. It must also hold when the database is down at add time, which needs `--skip-connection-check`: once it is back, its log appears within one retry interval, at most 13 minutes for the first ten failures and 73 minutes after them (plan 04, Task 3). Packaged pmm-agent runs as root, and so does the collector (D35), so it reads every database log the allow-list covers (D47). When pmm-agent runs as a non-root user and can't read a log (D30), it passes when the request's reason and `pmm-admin` give the exact command, and the log appears within one retry interval after the user runs it.
 - **Release condition** (D32): QA (PMM-15578) runs that workflow on a Feature Build, on Ubuntu 24.04 and on one RHEL 9-family OS, with MySQL 8.4, PostgreSQL 17 and MongoDB 7 in their default configuration, and records the packages used. Numbered marker lines are written through each database while ClickHouse is stopped for 10 minutes, and while pmm-agent, the server collector and PMM Server are each restarted. It passes when every marker is in `otel.logs` at least once; duplicates are allowed (D31). Writing a marker into MySQL's error log needs `log_error_verbosity = 3` [I], the one recorded deviation from the default configuration.
 - **Default** (ADR-25): upgraded installs stay off until an Admin turns OTEL on. New installs are on only if the capacity test (PMM-15592) has passed by 3.13.0 code freeze; the build-time constant `OtelOnForNewInstalls` records the result.
 - Plan 04 Tasks 1, 6 and 7 are Phase 1b. Plan 08 Task 7 (the Patterns view) follows in the release after 3.13.0 (D27).
@@ -43,17 +43,18 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - redaction is best-effort: what it masks and what it doesn't (plan 01, Task 8's corpus);
 - the default: off after upgrade, on for new installs if the capacity test passed (ADR-25), and how to turn it on;
 - `pmm-admin add` collects the database's own log by default; on the default it prints nothing about logs when OTEL is off or the service is remote, and with `--collect-logs` typed it prints the state and the reason; `pmm-admin update` turns collection on or off later;
-- the sizing guide;
+- the sizing guide, from the capacity test (PMM-15592);
 - log collection across collector restarts is best-effort: what survives a rotation while the collector is down, and what doesn't (plan 02, Task 6);
 - where database log discovery works: native installs, and pmm-agent sharing the database's filesystem; what `not_local` means (plan 04, Task 2);
-- the collector runs under pmm-agent's user, root on packaged installs (ADR-26); with a non-root pmm-agent, the commands that add its user to `adm` and `systemd-journal`, and the one command per database that `pmm-admin` prints: MongoDB on every OS, all three on RHEL (plan 04, Task 2; D30);
+- the collector runs under pmm-agent's user, root on packaged installs (ADR-26); with a non-root pmm-agent, the commands that add its user to `adm` and `systemd-journal`, and the one command per database that `pmm-admin` prints: plan 04, Task 2's spike fixes which databases need one (D30);
 - the allow-list: its default covers the database packages' log locations only, and how to add a directory for OS and application logs in `pmm-agent.yaml` (D38);
-- timestamps outside the retention window are stored under the time the line was read, with the original in `pmm.original_timestamp` (D42);
-- delivery is at least once: nothing is lost across restarts and ClickHouse outages while the queues have room, and a retry can store a line twice (D31);
+- timestamps outside the retention window are stored under the time the server received the line, with the original in `pmm.original_timestamp`; a line without a timestamp gets the time the node read it (D42, D49);
+- delivery is at least once: nothing is lost across restarts and while ClickHouse is unreachable for less than the queues hold; a batch ClickHouse rejects is dropped and counted; a retry can store a line twice (D31, D48);
+- Purge deletes stored logs, not what is still queued;
 - the `docker run` mounts for journald and database logs;
 - a correction of the 3.8.0/3.8.1 statement that PMM accepts no inbound OTel traffic;
 - external ClickHouse: the database, the two users and `PMM_CLICKHOUSE_OTEL_DATABASE`; the two new rows in `credentials_as_files.md`;
-- downgrade behaviour: the `otel` database and the `log_sources`, `log_parser_presets` and `server_log_source_seeds` tables stay in place, unused; an older server ignores them, and an older client never receives the agent type. After a downgrade below 3.13.0 and a later upgrade, OTEL is off and its settings are at their defaults; the logs stay.
+- downgrade behaviour: the `otel` database and the `log_sources`, `log_parser_presets`, `server_log_source_seeds` and `log_collection_requests` tables stay in place, unused; an older server ignores them, and an older client never receives the agent type. After a downgrade below 3.13.0 and a later upgrade, OTEL is off and its settings are at their defaults; the logs stay.
 
 **Follow-ups** (not planned here):
 - Generated passwords for every built-in ClickHouse user (`default`, `grafana`, `otel_writer`, `otel_reader`), kept across upgrades (D34). No ticket yet.
@@ -99,7 +100,7 @@ message OtelCollectorParams { repeated OtelLogSource log_sources = 1; map<string
 message LogSourceStatus { string log_source_id = 1; LogSourceState state = 2; string reason = 3; }
 ```
 
-Only pmm-managed sets `LOG_SOURCE_STATE_AGENT_TOO_OLD`: a source whose preset needs a newer pmm-agent is never sent (plan 02, Task 4). pmm-agent sets `LOG_SOURCE_STATE_PRESET_REJECTED` when its own operator check refuses a source's operators (D39). `LOG_SOURCE_STATE_COLLECTING` is reported only while the collector process is running; until then an accepted source is `LOG_SOURCE_STATE_UNSPECIFIED` with a reason (D40). `OtelLogSource.discovered` is a label only: pmm-agent trusts its own discovery cache, never this flag.
+Only pmm-managed sets `LOG_SOURCE_STATE_AGENT_TOO_OLD`: a source whose preset needs a newer pmm-agent is never sent (plan 02, Task 4). pmm-agent sets `LOG_SOURCE_STATE_PRESET_REJECTED` when its own operator check refuses a source's operators (D39). `LOG_SOURCE_STATE_COLLECTING` is reported only while the collector process is running; until then an accepted source is `LOG_SOURCE_STATE_UNSPECIFIED` with a reason (D40). `OtelLogSource.discovered` is a label only: every source goes through the node's allow-lists, discovered or not (D47). pmm-agent sends the full list with every process status of the collector, when a render changes it, and once per connection, never for an unchanged `SetState`. With no accepted source the collector reports `AGENT_STATUS_DONE` and runs no process. `PRESET_REJECTED` also covers a source that the node's own `otelcol validate` refuses.
 
 These messages are referenced from:
 - `SetStateRequest.AgentProcess.otel_collector = 9` (type `OtelCollectorParams`);
@@ -121,6 +122,8 @@ message LogDiscoveryEntry { string kind = 1; LogDiscoveryOutcome outcome = 2; Ot
                             repeated string units = 5; string preset = 6; string time_zone = 7; string reason = 8; }
 ```
 
+A refused discovery is an empty `LogDiscoveryResponse` with a gRPC status, never a bare status. `NOT_ALLOWED` covers a path outside `allowed-paths` and a unit outside `allowed-journald-units`. A journald entry carries its database's preset.
+
 **Public API** (`api/otel/v1/otel.proto`, package `otel.v1`, service `OtelService`, auth rule `"/v1/otel": admin`)
 
 | RPC | HTTP | Plan |
@@ -134,9 +137,32 @@ message LogDiscoveryEntry { string kind = 1; LogDiscoveryOutcome outcome = 2; Ot
 | `SuggestLogParserPreset` | `POST /v1/otel/log-sources/{log_source_id}:suggestPreset` | 04 |
 | `ChangeTracesReceiver` | `POST /v1/otel/traces-receiver` | 05 |
 
-`ListLogSourcesResponse.collection_requests`, and the results of adding or updating a service, carry `otel.v1.LogCollectionRequest { service_id, kind, state, reason, next_attempt_at, updated_at }`, where `state` is a `LogCollectionState`: `PENDING`, `CONFIGURED`, `FAILED`, `NOT_LOCAL` or `NOT_COLLECTABLE` (plan 04, Task 3). Removing a discovered source removes its request.
+`ListLogSourcesResponse.collection_requests`, and the results of adding or updating a service, carry `otel.v1.LogCollectionRequest { service_id, kind, state, reason, next_attempt_at, updated_at }`, where `state` is a `LogCollectionState`: `PENDING`, `CONFIGURED`, `FAILED`, `NOT_LOCAL` or `NOT_COLLECTABLE` (plan 04, Task 3). Removing a discovered source removes its request. An add, an update or `DiscoverLogSources` for a service on another node than its pmm-agent stores nothing and answers `LOG_COLLECTION_STATE_NOT_LOCAL`.
 
-`AddLogSource` updates the source that has the same collector, kind and path or units; the UI changes a source's preset this way, so there is no change RPC. A source's path, kind and owner are its identity.
+`AddLogSource` takes exactly one of `pmm_agent_id` and `node_id`, and is an upsert on (collector, kind, path, units): the UI changes a source's preset this way, so there is no change RPC. A source's path, kind and owner are its identity. An absent `custom_labels` keeps the stored labels. pmm-admin removes sources by listing them first and sending their ids.
+
+The messages, in `api/otel/v1/otel.proto` (plan 02, Tasks 3 and 3b):
+
+```proto
+enum LogSourceKind { LOG_SOURCE_KIND_UNSPECIFIED = 0; LOG_SOURCE_KIND_FILE = 1; LOG_SOURCE_KIND_JOURNALD = 2; }
+// LogSourceState: the same names and numbers as agent.v1.LogSourceState.
+message LogSource { string log_source_id = 1; string pmm_agent_id = 2; string node_id = 3; LogSourceKind kind = 4; string path = 5;
+                    repeated string units = 6; string preset_name = 7; string service_id = 8; string app_name = 9;
+                    map<string, string> custom_labels = 10; bool discovered = 11; LogSourceState state = 12; string state_reason = 13; }
+message ListLogSourcesRequest { string node_id = 1; string service_id = 2; string pmm_agent_id = 3; }
+message ListLogSourcesResponse { repeated LogSource log_sources = 1; repeated LogCollectionRequest collection_requests = 2; }
+message AddLogSourceRequest { string pmm_agent_id = 1; string node_id = 2; LogSourceKind kind = 3; string path = 4; repeated string units = 5;
+                              string preset_name = 6; string service_id = 7; string app_name = 8; optional common.StringMap custom_labels = 9; }
+message AddLogSourceResponse { LogSource log_source = 1; bool created = 2; }
+message RemoveLogSourcesRequest { repeated string log_source_ids = 1; }
+message RemoveLogSourcesResponse {}
+message LogParserPreset { string preset_id = 1; string name = 2; string description = 3; string operators_yaml = 4; bool built_in = 5;
+                          bool selectable = 6; bool cloneable = 7; string min_agent_version = 8; uint32 usage_count = 9; }
+```
+
+On the wire enums are names (`LOG_SOURCE_KIND_FILE`, `LOG_SOURCE_STATE_COLLECTING`, `LOG_COLLECTION_STATE_FAILED`). A source's custom labels are inventory data and are not copied onto records (D52). `cloneable` is false for a built-in that uses `filter` or `router` (ADR-28). A collection request whose source exists is shown with that source; only a request without a source stands alone.
+
+**Time zones:** pmm-managed adds `location` to a source's `timestamp` operators only when the source has a `time_zone` (a discovered PostgreSQL log). Without one the operators are sent unchanged, and the time is read in the collector's own zone.
 
 **Logs read API** (`api/logs/v1/logs.proto`, package `logs.v1`, service `LogsService`, in pmm-managed, reading as `otel_reader`). The auth rule is `"/v1/logs": admin` in plan 08.
 
@@ -149,12 +175,14 @@ message LogDiscoveryEntry { string kind = 1; LogDiscoveryOutcome outcome = 2; Ot
 | `Patterns` | `POST /v1/logs:patterns` | 08 (Task 7, after 3.13.0) |
 
 Fixed across plans (plan 08, Task 1 holds the full messages):
-- **Cursors** are opaque and built only by the server. `SearchResponse` returns `older_cursor`, which pages back, and `newer_cursor`, which is always set and serves the live tail.
+- **Cursors** are opaque and built only by the server. `SearchResponse` returns `older_cursor`, which pages back; there is no forward cursor. The live tail re-reads the last 60 seconds with a `Search` that has no `end` (D53).
+- **Time:** only `Search` may omit `end`, which then has no upper bound. One 25 s deadline bounds each RPC; past it the RPC returns `DeadlineExceeded`.
+- **Severity** is the `Severity` enum name (`SEVERITY_ERROR`) in filters, histogram keys and facet values; unknown is `SEVERITY_UNSPECIFIED`.
 - **Order:** `(Timestamp, RecordNumber, EventId)` (D43).
 - **Bodies:** list responses carry the first 2,048 characters of a body (`body_truncated`) and no attribute maps; `Context`'s record and a search with `full_records` return whole records.
 - **`Filters`:** `start = 1; end = 2; node_ids = 3; service_ids = 4; apps = 5; log_source_ids = 6; severities = 7; text = 8`. Plan 08, Task 7 adds `uint64 pattern_hash = 9` and `repeated uint64 exclude_pattern_hashes = 10`. Plan 05 adds `string trace_id` at the next free number after those.
 - **Sources:** a source is identified by `pmm.log_source_id` (ADR-27). `Context` takes the record's `event_id` and `timestamp`.
-- **`Facets`:** `nodes`, `services` and `sources` list every log source's owner from inventory; `apps` is the top 50 from the data.
+- **`Facets`:** `nodes`, `services` and `sources` list every log source's owner from inventory, plus any id that has rows in the range; `apps` is the top 50 from the data.
 
 **Traces read API** (`api/traces/v1/traces.proto`, package `traces.v1`, service `TracesService`, in pmm-managed, reading as `otel_reader`; D45). The auth rule is `"/v1/traces": admin` in plan 05.
 
@@ -166,13 +194,13 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 | `Facets` | `POST /v1/traces:facets` | 05 |
 | `ServiceMap` | `POST /v1/traces:serviceMap` | 05 |
 
-**Access to both read APIs.** Plan 06 puts `/v1/logs` and `/v1/traces` into `lbacPrefixes` and opens them to viewers only while access control and `otel.access_roles_enabled` are both on (D44). On both, the auth server always sends `X-Proxy-Filter` (`[]` for full access), and the services deny a request without it.
+**Access to both read APIs.** Until `otel.access_roles_enabled` is on, both stay Admin-only as plans 08 and 05 ship them, whether access control is on or off (D50). With it on, plan 06 treats `/v1/logs` and `/v1/traces` as LBAC paths: filters apply to every user, and non-Admins get only verified records. The auth server always sends `X-Proxy-Filter` on both (`[]` for full access), the services deny a request without it, and the generic `/v1/` nginx location sets `X-Proxy-Filter` and `X-Proxy-Admin` from the auth response.
 
 **Settings**
 - **Proto:** `server.v1.OtelSettings { bool collector_enabled = 1; uint32 logs_retention_days = 2; uint32 traces_retention_days = 3; uint32 max_disk_gb = 4; uint32 disk_watermark_percent = 5; }` as `Settings.otel`, at the next free number at merge time (27 on `main` at `95edead5cd`).
 - **Partial updates:** `server.v1.ChangeOtelSettings` holds the same fields, each `optional`, as `ChangeSettingsRequest.otel`, at the next free number at merge time (21 on `main` at `95edead5cd`).
 - **Model:** `models.OtelSettings` (JSON key `otel`), with `(*Settings).IsOtelCollectorEnabled() bool`.
-- **Plan 06** adds `bool access_roles_enabled` to `OtelSettings`, `ChangeOtelSettings` (optional) and `ReadOnlySettings`, at the next free numbers, with `OtelAccessRolesEnabledDefault = false`. It can be turned on only while access control is enabled.
+- **Plan 06** adds `bool access_roles_enabled` to `OtelSettings`, `ChangeOtelSettings` (optional) and `ReadOnlySettings`, at the next free numbers, with `OtelAccessRolesEnabledDefault = false`. It can be turned on only while access control is enabled. It has no effect while access control is disabled.
 
 | Default | Value |
 |---|---|
@@ -186,23 +214,24 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 - **Env:** `PMM_ENABLE_OTEL`. Helm: `otel.enabled`, with no default; the chart renders the variable only when it is set.
 
 **ClickHouse**
-- Database `otel`. The name comes from `PMM_CLICKHOUSE_OTEL_DATABASE` (flag `--clickhouse-otel-name` in qan-api2 and pmm-managed, D46) and must match `^[A-Za-z_][A-Za-z0-9_]*$`. The built-in users' grants name `otel`; another name is for an external ClickHouse. Tables `otel.logs` (plan 01), and `otel.otel_traces`, `otel.otel_traces_trace_id_ts`, `otel.otel_traces_service_name` (plan 05). The trace tables are partitioned by day with no TTL; `otel.otel_traces` has `PmmNodeId` only, with sort key `(PmmNodeId, ServiceName, SpanName, toDateTime(Timestamp))`.
+- Database `otel`. The name comes from `PMM_CLICKHOUSE_OTEL_DATABASE` (flag `--clickhouse-otel-name` in qan-api2 and pmm-managed, D46) and must match `^[A-Za-z_][A-Za-z0-9_]*$`. The built-in users' grants name `otel`; another name is for an external ClickHouse, and `pmm-managed-init` checks the name at container start and refuses any other name with the built-in ClickHouse (D48). Tables `otel.logs` (plan 01), and `otel.otel_traces`, `otel.otel_traces_trace_id_ts`, `otel.otel_traces_service_name` (plan 05). The trace tables are partitioned by day with no TTL; `otel.otel_traces` has `PmmNodeId` only, with sort key `(PmmNodeId, ServiceName, SpanName, toDateTime(Timestamp))`.
 - Materialized columns `PmmNodeId` and `PmmServiceId`, `PatternHash` (D27), `RecordNumber UInt64 MATERIALIZED toUInt64OrZero(LogAttributes['log.file.record_number'])` for reading order (D43), and `EventId UUID DEFAULT generateUUIDv4()` as the unique last paging key; the last three are outside the sort key. Sort key `(PmmNodeId, PmmServiceId, ServiceName, TimestampTime)`. Daily partitions `toDate(TimestampTime)`. A `minmax` index on `TimestampTime` (ADR-04).
 - Users `otel_writer` (INSERT on `otel.*`) and `otel_reader` (SELECT on `otel.*`), in one `users.d` drop-in: `build/ansible/roles/clickhouse/files/users.d/otel.xml`. The `otel_writer` profile sets `max_partitions_per_insert_block = 400`.
-- Passwords come from the secrets catalog (F27): `secrets.ClickHouseOtelWriterPassword` (file `clickhouse-otel-writer-password`, `PMM_CLICKHOUSE_OTEL_WRITER_PASSWORD_FILE`, value variable `PMM_CLICKHOUSE_OTEL_WRITER_PASSWORD`) and `secrets.ClickHouseOtelReaderPassword` (`clickhouse-otel-reader-password`, `PMM_CLICKHOUSE_OTEL_READER_PASSWORD_FILE`, `PMM_CLICKHOUSE_OTEL_READER_PASSWORD`). Read them with `readCredential` or `secrets.Value`, never `envvars.GetEnv`. The user names are flags: `PMM_CLICKHOUSE_OTEL_WRITER_USER` and `PMM_CLICKHOUSE_OTEL_READER_USER`. Defaults are user = password = the user name, with localhost-only networks, as for the existing `grafana` user. HA overrides them with generated secrets.
-- qan-api2 owns the schema: `migrations.RunOtel(dsn string, templateData map[string]any, isCluster bool, clusterName string) error`, with SQL in `qan-api2/migrations/otel/sql/` and migrations table `otel_schema_migrations`. `RunOtel` expects the database to exist: `setupOtelDB` creates it with `createDB` (the PMM-15785 path when `PMM_CLICKHOUSE_NODES` is set) and runs in a retry loop after `NewDB`, so a failure never exits qan-api2.
+- Passwords come from the secrets catalog (F27): `secrets.ClickHouseOtelWriterPassword` (file `clickhouse-otel-writer-password`, `PMM_CLICKHOUSE_OTEL_WRITER_PASSWORD_FILE`, value variable `PMM_CLICKHOUSE_OTEL_WRITER_PASSWORD`) and `secrets.ClickHouseOtelReaderPassword` (`clickhouse-otel-reader-password`, `PMM_CLICKHOUSE_OTEL_READER_PASSWORD_FILE`, `PMM_CLICKHOUSE_OTEL_READER_PASSWORD`). Read them with `readCredential` or `secrets.Value`, never `envvars.GetEnv`. The user names are flags: `PMM_CLICKHOUSE_OTEL_WRITER_USER` and `PMM_CLICKHOUSE_OTEL_READER_USER`. Defaults are user = password = the user name, with localhost-only networks, as for the existing `grafana` user. The pmm-ha chart generates them and passes them as files: the secret's password keys are mounted at `/etc/pmm-otel` and named by the two `_FILE` variables, never by value variables, because older images log unknown variables with their values.
+- qan-api2 owns the schema: `migrations.RunOtel(dsn string, templateData map[string]any, isCluster bool, clusterName string) error`, with SQL in `qan-api2/migrations/otel/sql/` and migrations table `otel_schema_migrations`. `RunOtel` expects the database to exist: `setupOtelDB` connects first and calls `createDB` only when the database is missing (the PMM-15785 path when `PMM_CLICKHOUSE_NODES` is set) and runs in a retry loop after `NewDB`, so a failure never exits qan-api2.
 
 **Server collector**
 - supervisord program `otel-collector`, log `/srv/logs/otel-collector.log`. Its ini is always present, and `autostart` carries the state; `otel.Service` is its only writer (`supervisord.UpdateOtelCollector`).
 - Config `/etc/otel-collector/config.yaml`, mode 0600, owned by the UID PMM Server runs as; the directory is `pmm:root` 0775, so an arbitrary UID with gid 0 can write it.
-- Pipeline `otlp → memory_limiter → transform/timestamp → transform/redact → clickhouse`. `retry_on_failure.max_elapsed_time: 0`, and batching in the exporter after the disk queue (D41). A full queue answers 429 or 503, and node collectors retry.
-- `pmm.original_timestamp`: set by the server collector on a record whose time it replaced (D42), as Unix nanoseconds in a string.
+- Pipeline `otlp → memory_limiter → transform/timestamp → transform/redact → clickhouse`. `retry_on_failure.max_elapsed_time: 0`, or `1h` if plan 01, Task 1's spike finds that the exporter retries a batch ClickHouse rejects (D48), and batching in the exporter after the disk queue (D41). A full queue answers 429 or 503, and node collectors retry.
+- `pmm.original_timestamp`: set by the server collector on a record whose time it replaced (D42), as Unix nanoseconds in a string. A record with no timestamp gets its observed time and no attribute (D49).
+- `supervisord.ProgramStatus(ctx, program) string` returns supervisord's state word. `GetStatus.collector_running` is true only for `RUNNING`, and `last_error` is the first of: a missing schema, the writer's failed insert probe, inserts ClickHouse refused in the last 10 minutes, no disk numbers, the reconcile error (D48, D49).
 - OTLP/HTTP receiver on `127.0.0.1:4318`; self-metrics on `127.0.0.1:4319`. No gRPC.
 - Export queue on disk: `file_storage` in `/srv/otelcol/server-queue` (D31).
 - Binary `/usr/local/percona/pmm/tools/otelcol`, from the pmm-client tarball (the Nomad precedent).
 - nginx `location /otlp/ → http://127.0.0.1:4318/`.
 
-**Identity attributes** (analysis §3): `pmm.node_id`, `pmm.agent_id`, `pmm.service_id`, `pmm.service_name`, `service.name`, `log.file.path`, and `pmm.log_source_id` on every record from a log source (D43, ADR-27). Plan 06 adds `pmm.identity_verified`, which only the server sets, the `X-PMM-Node-Id` header and the column `nodes.service_account_id`.
+**Identity attributes** (analysis §3): `pmm.node_id`, `pmm.agent_id`, `pmm.service_id`, `pmm.service_name`, `service.name`, `log.file.path`, and `pmm.log_source_id` on every record from a log source (D43, ADR-27). Plan 06 adds `pmm.identity_verified`, which only the server sets, by comparing the sender's `pmm.node_id` with the `X-PMM-Node-Id` header (it never overwrites `pmm.node_id`), and the column `nodes.service_account_id`, written only when PMM creates a new account.
 
 **Packages**
 
@@ -211,7 +240,7 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 | `managed/services/otel` | server config, `Service` (reconcile loop), `Cleaner` (leader job), the `OtelService` gRPC server |
 | `managed/services/otel/presets` | built-in YAML, loader, validator |
 | `managed/services/agents/otelcollector.go` | builds `OtelCollectorParams` |
-| `agent/agents/otelcollector` | YAML rendering, allow-list, readability check, operator re-check |
+| `agent/agents/otelcollector` | YAML rendering, allow-list (`CheckAllowed`, `UnitAllowed`), readability check, operator re-check, validation of a new config on the node |
 | `agent/agents/supervisor/otel_collector.go` | the collector's render worker and `RerenderOtelCollector()` (D40) |
 | `utils/logoperators` | operator allow-list, field rules and `$` escaping, shared by pmm-managed and pmm-agent (D39) |
 | `managed/services/traces` | the `TracesService` gRPC server (plan 05) |
@@ -221,8 +250,9 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 **pmm-agent config** (`agent/config/config.go`)
 - `Paths.OtelCollector`: yaml `otelcol`, default `tools/otelcol`.
 - `Paths.OtelCollectorDataDir`: yaml `otelcol_data_dir`, default derived like `nomad_data_dir`.
-- `LogSources.AllowedPaths []string`: yaml `log-sources.allowed-paths`. Default (D38): `/var/log/mysql`, `/var/log/mysqld.log`, `/var/log/mariadb`, `/var/log/postgresql`, `/var/log/mongodb`, `/var/log/valkey`, `/var/log/redis`. PMM Server's own pmm-agent sets `/srv/logs`. An entry admits the path itself, anything below it, and its rotated siblings.
-- `LogSources.AllowedJournaldUnits []string`: yaml `log-sources.allowed-journald-units`, default empty, which allows no hand-typed units.
+- `LogSources.AllowedPaths []string`: yaml `log-sources.allowed-paths`. Default (D38): `/var/log/mysql`, `/var/log/mysqld.log`, `/var/log/mariadb`, `/var/log/postgresql`, `/var/log/mongodb`, `/var/log/mongo`, `/var/log/valkey`, `/var/log/redis`, `/var/lib/pgsql/*/data/log` (D47). In an entry `*` matches one path segment; there is no other wildcard. PMM Server's own pmm-agent sets `/srv/logs`. An entry admits the path itself, anything below it, and its rotated siblings.
+- `LogSources.AllowedJournaldUnits []string`: yaml `log-sources.allowed-journald-units`. Default (D47): `mysql.service`, `mysqld.service`, `mariadb.service`, `postgresql.service`, `postgresql@*.service`, `postgresql-*.service`, `mongod.service`, `valkey.service`, `valkey-server.service`, `redis.service`, `redis-server.service`. In a unit entry `*` stands for any run of characters. A discovered path or unit gets no bypass.
+- Each list's flag and environment variable take one comma-separated value that replaces the file's list.
 - Env vars `PMM_AGENT_PATHS_OTELCOL`, `PMM_AGENT_PATHS_OTELCOL_DATA_DIR`, `PMM_AGENT_LOG_SOURCES_ALLOWED_PATHS`, `PMM_AGENT_LOG_SOURCES_ALLOWED_JOURNALD_UNITS`.
 
 ---
@@ -243,18 +273,19 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - qan-api2 `otel` migrations are a separate chain starting at `01`;
   - older pmm-agents (3.12.0 and earlier) get a clear `FailedPrecondition` and never receive the new type.
 - **Security** (from the epic and PMM-15591):
-  - no OTLP port on a non-loopback address unless an admin sets one;
+  - no OTLP port on a non-loopback address (ADR-28);
   - no gRPC on the server;
   - `/otlp/` needs Admin;
   - the collector runs under pmm-agent's user (ADR-26);
   - files that hold credentials are 0600;
   - no user string passes through `text/template`;
   - `$` in user strings is escaped as `$$`;
-  - pmm-agent re-checks every operator chain it receives and drops a source that fails (D39);
+  - pmm-agent re-checks every operator chain it receives and drops a source that fails (D39); it rejects preset YAML with anchors, aliases, merge keys or tags, and sets `recombine`'s `source_identifier` itself;
+  - the collector's agent id and every `log_sources.id` are canonical UUIDs, and pmm-agent ignores any other;
   - logs and traces are readable by Admins only until plan 06's setting is turned on.
 - **Limits:**
   - nginx body limit 10 MB;
-  - the server exporter batches up to 10,000 records or 5 s, after the disk queue, and its retries never give up (D41); the queue is sized in bytes at a tenth of `max_disk_gb`;
+  - the server exporter batches up to 10,000 records or 5 s, after the disk queue, and its retries never give up while ClickHouse is unreachable; a batch ClickHouse rejects is dropped and counted, at once or after one hour (D41, D48); the queue is sized in bytes at a tenth of `max_disk_gb`;
   - client sending queue on disk, 1024 MiB by default;
   - retention 7 d; watermark 80 %.
 - **Supply chain:** the collector is built with OCB from pinned versions, with only these components:
@@ -264,6 +295,7 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - extension `file_storage`;
   - config providers: `file` only (D39).
   No AGPL dependencies.
-- **Contract tests:** `.github/workflows/otelcol.yml` builds the collector with `build/otelcol/build.sh`, sets `PMM_OTEL_CONTRACT_BINARY` and `PMM_OTEL_CONTRACT_CLICKHOUSE` (an admin DSN), runs `-run '^TestContract'`, and fails on any skipped test. Plans 02 and 08 add their packages to it.
+- **Contract tests** need the real collector or a real ClickHouse. They are named `TestContract…` and skip when their variable is unset. `.github/workflows/otelcol.yml` builds the collector with `build/otelcol/build.sh`, sets `PMM_OTEL_CONTRACT_BINARY` and `PMM_OTEL_CONTRACT_CLICKHOUSE` (an admin DSN, `clickhouse://default:clickhouse@127.0.0.1:19000/default`), runs `-run '^TestContract'`, and fails on any skipped test. That job has no shared `otel` database and no built-in `otel_*` user: every test gets its own through `oteltest.NewContractDB(t)` (package `managed/services/otel/oteltest`, plan 01), which migrates a database with a random name, creates a writer and a reader with the shipped profiles and grants, and exposes `AdminDSN`, `WriterDSN`, `ReaderDSN` and `Database`. Plans 02, 05, 06 and 08 add their packages to the workflow. The collector's version is pinned in `build/otelcol/manifest.yaml` and `build/otelcol/build.sh` only.
+- **Database name:** no SQL and no query builder writes `otel.` literally; the name comes from `--clickhouse-otel-name` (D46).
 - **UI:** the app's package is named `ui`. Run `cd ui && make test`, `make lint`, `make format-check` and `make check-types` before a UI task is called done.
 - **Product:** OTEL is labelled **Technical Preview** in the UI. It is off after upgrade, and on for new installs only if PMM-15592 passed (ADR-25).

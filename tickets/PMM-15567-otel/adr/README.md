@@ -51,3 +51,4 @@ ADR-01 to ADR-14 record the OpenTelemetry decisions of the 24 Sep 2026 architect
 | [25](ADR-25-default-fallback.md) | Default state in the first OTEL release | Proposed |
 | [26](ADR-26-collector-user.md) | The collector's user | Proposed; supersedes ADR-08 once accepted |
 | [27](ADR-27-log-source-id.md) | A log-source id on every record | Proposed; extends ADR-02 |
+| [28](ADR-28-amendments-to-accepted-records.md) | Amendments to accepted records | Proposed; amends ADR-03, 06, 09 and 11 |
