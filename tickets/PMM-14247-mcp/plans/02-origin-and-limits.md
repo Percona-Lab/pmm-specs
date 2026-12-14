@@ -4,7 +4,7 @@
 
 **Goal:** Refuse cross-site browser requests and anonymous callers to `/mcp` (ADR-10); bound the live-inspection calls one caller and one replica can have in flight, and cancel the pmm-agent actions a call leaves behind (ADR-05).
 
-**Architecture:** `auth_request` refuses `/mcp` to a caller that Grafana resolves as anonymous (403). `Handler` then checks, in order: loopback peer (404), the enabled switch (404), Go's `http.CrossOriginProtection` (403), then the SDK handler. A small in-memory `limiter` counts calls in flight per caller key and per replica; plan 05 reuses it for metric calls. `runAction` cancels its action on every path that leaves it unfinished.
+**Architecture:** `auth_request` refuses `/mcp` to a caller that Grafana resolves as anonymous (403). `Handler` then checks, in order: loopback peer (404), the enabled switch (404), Go's `http.CrossOriginProtection` (403), then the SDK handler. A small in-memory `limiter` counts calls in flight per caller key and per replica; plan 05 reuses it for metric calls. `runAction` cancels its action on every path that leaves it unfinished. Amended 2026-12-14: `auth_request` answers an anonymous caller 401 on `/mcp`, through its ordinary role check: with percona/pmm#5771 merged in, Grafana's anonymous access grants no role on PMM's APIs (ADR-10, amended 2026-11-22; Task 2).
 
 **Tech Stack:** Go 1.27 `net/http` (`CrossOriginProtection`, Go 1.25+), go-sdk v1.8.0, nginx, PMM's auth server (`managed/services/grafana`).
 
@@ -14,9 +14,9 @@
 
 - Two tickets, two branches, two PRs into `PMM-MCP-GA` ([00](00-roadmap.md#branch-and-pr-rules)): Tasks 1 and 2 on `PMM-15528-origin-and-credentials`, Tasks 3 and 4 on `PMM-15529-live-inspection-limits`. Both are cut from `PMM-MCP-GA` after plan 01 and don't depend on each other.
 - A disabled endpoint stays invisible to every caller that passes `auth_request`: 404 before the Origin check, whatever the request carries.
-- `auth_request` refuses `/mcp` with 403 to a caller that Grafana resolves as anonymous, also one that sends a cookie that is not a session (ADR-10). Other paths are unchanged for anonymous callers.
+- `auth_request` refuses `/mcp` with 403 to a caller that Grafana resolves as anonymous, also one that sends a cookie that is not a session (ADR-10). Other paths are unchanged for anonymous callers. Amended 2026-12-14: the answer is 401, and every other path that needs a role refuses an anonymous caller too (#5771; Task 2).
 - Live inspection: at most 2 calls in flight per caller and 8 per replica ([spec §8](../spec.md#8-phase-3-output-contract)); the next call answers `rate_limited` at once, never waits.
-- **Caller** and **replica** as in [00](00-roadmap.md#terms). The caller key is a SHA-256 hash of the service-account token when the request carries one (`auth.GetTokenFromHeaders`, `managed/utils/auth/token.go:33-52`), else of the user name of Basic credentials, else of the Grafana session cookie (`pmm_session`, `login_cookie_name` in `build/ansible/roles/grafana/files/grafana.ini:75`). A request with none of the three shares one key with all such requests.
+- **Caller** and **replica** as in [00](00-roadmap.md#terms). The caller key is a SHA-256 hash of the service-account token when the request carries one (`auth.GetTokenFromHeaders`, `managed/utils/auth/token.go:33-52`), else of the user name of Basic credentials, else of the Grafana session cookie (`pmm_session`, `login_cookie_name` in `build/ansible/roles/grafana/files/grafana.ini:75`). A request with none of the three shares one key with all such requests. Amended 2026-12-14: a request with both Basic credentials and a `pmm_session` cookie also shares one key with all such requests, so such callers share one allowance: Grafana falls back from the Basic credentials to the session, so neither value alone identifies the caller, and a key on the Basic user name would key on a name Grafana may not have checked. The Basic user name is lower-cased, as Grafana logins are case-insensitive (`callerKey`; #6282).
 - The key is never the raw `Authorization` and `Cookie` headers, so an extra cookie or another token form gets no new allowance. No credential is logged or stored in clear.
 - A call that times out, is cancelled, or ends with some of its actions still running cancels each unfinished action it started with `POST /v1/actions:cancelAction`, and holds its slot until then. Actions that finished are not cancelled.
 - In `Stateless` mode an MCP `notifications/cancelled` never reaches the handler: each request gets its own temporary session (go-sdk v1.8.0 `mcp/streamable.go:367-369`). Only the call's timeout, or an HTTP disconnect with `PropagateRequestCancellation` (protocol 2026-07-28 and later), cancels a call. Amended 2026-11-22: an HTTP disconnect cancels a call on every protocol version: the option is no longer set, and a wrapper around the SDK handler ends the call's context with its HTTP request (percona/pmm#6381).
@@ -84,6 +84,8 @@ Expected: PASS, including `TestHandlerOnlyServesLoopbackPeers`, `TestServesReque
   - `authenticate`: when the matched rule prefix is `/mcp` and `user.anonymous` is set, it returns `&authError{code: codes.PermissionDenied, message: "Access denied"}` before the role checks, so `auth_request` answers 403 (`httpStatusForAuthError`). Every other path is unchanged for anonymous callers.
 - `/mcp`'s own handler gets no credentials check: every request it serves came through `auth_request`.
 
+Amended 2026-12-14: with #5771 merged in, `getAuthUser` gives a request without valid credentials no role, whatever Grafana's anonymous access says, so `auth_request` answers it 401 on `/mcp` through the ordinary role check, a junk cookie included. `authUser` has no `anonymous` field, and `authenticate` has no `/mcp` case. The tests are `TestGetAuthUserWithoutCredentials` (`client_test.go`) and `TestUnauthenticatedCallerOnMCP` (`auth_server_test.go`), which expects `Unauthenticated` on `/mcp` and `/mcp/` and lets a Viewer's session through.
+
 - [ ] **Step 1: Write the failing tests**
   - `TestGetAuthUserAnonymousFallback`: the subtests that fall back to the anonymous role, cookie-only included, return `anonymous: true`; a request whose `/api/user` call succeeds returns `anonymous: false`.
   - `TestAnonymousCallerOnMCP` in `auth_server_test.go`, with a fake Grafana as in `client_test.go` (`/api/user` answers 401, `/api/frontend/settings` answers `{"anonymousEnabled":true,"anonymousOrgRole":"Viewer"}`) and an `AuthServer` on it. `s.authenticate` for a request without credentials, and for one with only `Cookie: junk=1`:
@@ -103,7 +105,7 @@ Expected: FAIL to compile (`anonymous` undefined).
 Run: `go test ./managed/services/grafana/ -run 'TestGetAuthUserAnonymousFallback|TestAnonymousCallerOnMCP|TestResolveRule' -v && go test ./managed/services/mcp/...`
 Expected: PASS. Not the whole `grafana` package: several of its tests, `TestAuthServerAuthenticate` among them, dial a live Grafana at `127.0.0.1:3000`; CI runs them.
 
-- [ ] **Step 5: Document it** in `### Errors` of `documentation/docs/api/mcp.md`, after the sentence on HTTP 401: "When Grafana's anonymous access is on, PMM refuses `/mcp` to an anonymous caller with HTTP 403."
+- [ ] **Step 5: Document it** in `### Errors` of `documentation/docs/api/mcp.md`, after the sentence on HTTP 401: "When Grafana's anonymous access is on, PMM refuses `/mcp` to an anonymous caller with HTTP 403." Amended 2026-12-14: `mcp.md` says that an anonymous caller gets HTTP 401, as a request without a valid token does.
 
 - [ ] **Step 6: Commit** `PMM-15528 Refuse /mcp to anonymous callers`.
 
@@ -119,7 +121,7 @@ Expected: PASS. Not the whole `grafana` package: several of its tests, `TestAuth
     post -H "Authorization: Bearer $TOKEN"                                                                     # 200
     ```
 
-  - Restart the container with `-e GF_AUTH_ANONYMOUS_ENABLED=true`. Then `post` without credentials answers 403, `post -H 'Cookie: junk=1'` answers 403, and `curl -sk -o /dev/null -w '%{http_code}\n' "https://$PMM/v1/server/version"` without credentials answers as before this plan. Claude Code connected with the token still completes the triage ([00](00-roadmap.md#verification-before-each-pr)).
+  - Restart the container with `-e GF_AUTH_ANONYMOUS_ENABLED=true`. Then `post` without credentials answers 403, `post -H 'Cookie: junk=1'` answers 403, and `curl -sk -o /dev/null -w '%{http_code}\n' "https://$PMM/v1/server/version"` without credentials answers as before this plan. Claude Code connected with the token still completes the triage ([00](00-roadmap.md#verification-before-each-pr)). Amended 2026-12-14: both `post` calls answer 401, and so does `/v1/server/version` without credentials (#5771).
   - Open the PR `PMM-15528 Refuse cross-site and anonymous requests to /mcp` into `PMM-MCP-GA`, with the Feature Build link.
 
 ### Task 3: Live-inspection limits (ADR-05)
@@ -138,6 +140,8 @@ Expected: PASS. Not the whole `grafana` package: several of its tests, `TestAuth
   - `const maxLiveCallsPerCaller = 2`, `maxLiveCallsPerReplica = 8` in `limits.go`; `New` sets `s.live = newLimiter(maxLiveCallsPerCaller, maxLiveCallsPerReplica)`.
   - `func (s *Service) startLive(a callerAuth) (func(), error)`: on `limitPerCaller` or `limitPerReplica`, the error is a `*toolError` with `codeRateLimited` and that cap's message. Per caller: "at most 2 live-inspection calls can be in flight for these credentials; retry when one finishes". Per replica: "this replica already has 8 live-inspection calls in flight; retry when one finishes".
 - Plan 05 reuses `limiter`, `callerKey` and `codeRateLimited`.
+
+Amended 2026-12-14: `newLimiter(kind, perCaller, total)` takes the kind of call that its refusals name, and one `refusal` method builds the messages above from it (#6404). `callerKey(token, authorization, cookie string)` runs once, in `callerAuthFromHeader`, which keeps the key in `callerAuth.key` (#6404). `startLive(ctx, a, serviceID)` also takes the service's slot (plan 04) and a live-call token (plan 05) (#6365).
 
 - [ ] **Step 1: Write `TestLimiter` and `TestCallerKey` in `limits_test.go`**
 
@@ -167,6 +171,8 @@ require.Empty(t, l.byKey) // keys at 0 are deleted
 - Basic `alice:pw` with and without a cookie give the same key; Basic `alice:pw` and `bob:pw` differ;
 - `Cookie: pmm_session=s1` and `Cookie: pmm_session=s2` differ; `pmm_session=s1` with and without `other=1` give the same key;
 - no key contains the token, the user name or the cookie value.
+
+Amended 2026-12-14: Basic `alice:pw` with a `pmm_session` cookie gives the key that every request with Basic credentials and a session cookie shares (Global Constraints), so `alice:pw` and `bob:x`, each with a session cookie, give one key, which differs from that of `alice:pw` alone, of the session alone and of a request without credentials. A cookie other than `pmm_session` doesn't change a Basic key. `ALICE:pw` gives the key of `alice:pw`, and `pmm_session=%61bc` that of `pmm_session=abc` (`limits_test.go`; #6282).
 
 - [ ] **Step 2: Write `TestLiveInspectionRateLimited` in `tools_actions_test.go`**
 
@@ -207,6 +213,8 @@ Expected: PASS.
   - `runAction`: once `StartServiceAction` has returned an action ID, every return before the action is `Done` (the context ended, or `GetAction` failed) first calls `CancelAction` with `context.WithTimeout(context.WithoutCancel(ctx), cancelTimeout)`. A failed cancel is logged at warning level with the action ID, and the call's own error is returned unchanged. The caller's `defer release()` runs after `runAction` returns, so the slot is held until the cancel was sent.
   - `New` sets `PropagateRequestCancellation: true` in `StreamableHTTPOptions`, so an AI client that disconnects (protocol 2026-07-28 and later) cancels its call and, through `runAction`, its unfinished actions. On older protocol versions, and for a `notifications/cancelled`, which never reaches the handler in `Stateless` mode, the call runs to `PMM_MCP_ACTION_TIMEOUT` and then cancels them. Amended 2026-11-22: `New` no longer sets `PropagateRequestCancellation`; a wrapper around the SDK handler ends the call's context with its HTTP request, so a client that disconnects cancels its call and its unfinished actions on every protocol version. A `notifications/cancelled` still doesn't reach the handler (percona/pmm#6381).
 - pmm-agent registers the cancel before an action waits for a slot (`agent/runner/runner.go:349-350`), so a cancel also clears queued work.
+
+Amended 2026-12-14: `CancelAction` sends `POST v1/actions:cancelAction` through MCP's plain `net/http` client, with the generated body types, not through the generated `actions_service` client (#6404). `runAction` starts no action for a call that has already ended (#6452). The start of an action runs on a context that the call's end doesn't cancel, for at most `cancelTimeout` after it, and an action ID that arrives after the call ended is cancelled at once (#6416).
 
 - [ ] **Step 1: Write the failing tests**
   - `newActionStub` answers `POST /v1/actions:cancelAction` with `{}` and records each `action_id` and the request's `Authorization`.

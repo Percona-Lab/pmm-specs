@@ -17,7 +17,7 @@
 ## Terms
 
 - **Plan 0N:** a plan in this folder, by its number. **Step:** only a "Step N" checkbox inside a full-depth plan.
-- **Caller:** one set of credentials, identified by the caller key: the service-account token when the request carries one, else the user name of Basic credentials, else the Grafana session cookie ([plan 02](02-origin-and-limits.md), Task 3).
+- **Caller:** one set of credentials, identified by the caller key: the service-account token when the request carries one, else the user name of Basic credentials, else the Grafana session cookie ([plan 02](02-origin-and-limits.md), Task 3). Amended 2026-12-14: a request that carries both Basic credentials and a `pmm_session` cookie gets one key, shared by every such request: Grafana falls back from the Basic credentials to the session, so neither value alone identifies the caller, and a key on the Basic user name would key on a name Grafana may not have checked. Such callers share one allowance. A token, Basic credentials alone and a session cookie alone key as above (`callerKey`, `limits.go`; #6282).
 - **Replica:** one pmm-managed instance; a non-HA server has one.
 - **Grafana role** (Viewer, Editor, Admin) and **Access Role** (a PMM role with a label filter): always say which one.
 - **AI client** (Claude Code, Cursor, …) and **pmm-agent**: never just "agent".
@@ -43,7 +43,7 @@
 | [08 Release](08-release.md) | PMM-15532 | plans 01 to 07; the release gate of [spec §10](../spec.md#10-phase-5-release), PMM-15534 on `main` and merged into `PMM-MCP-GA` included | Task-level |
 
 - **Plan 06** builds the caller's service list from the metric series of the call's window (at most 7 days; the last hour without a window), which vmproxy filters by the caller's Access Roles (ADR-08), uses it for every service lookup, and checks Access Roles end to end. It removes the Viewer rules for `GET /v1/inventory/services` and `/nodes` from #5942. Its branch is cut from plan 05's, and it lands in two PRs: the service list now, and the service-account token checks once PMM-15534 is merged in.
-- **Plan 07** reads alerts from Grafana's folder-scoped rules API and narrows them to the caller's service list (ADR-03, ADR-17). No plan changes `lbacPrefixes` or adds a pmm-managed API for them. `pmm_advisors` is out of the Tech Preview (ADR-18), so no plan builds it.
+- **Plan 07** reads alerts from Grafana's folder-scoped rules API and narrows them to the caller's service list (ADR-03, ADR-17). No plan changes `lbacPrefixes` or adds a pmm-managed API for them. `pmm_advisors` is out of the Tech Preview (ADR-18), so no plan builds it. Amended 2026-12-14: `pmm_alerts` doesn't narrow alerts and reads no service list: it lists the alerts that the rules API returns to the caller, as PMM's Alerts page does (ADR-17, amended 2026-11-21; #6381).
 - **PMM-15534** (ADR-12) is not a plan here. It lands on `main` through its own ticket and PR, and reaches `PMM-MCP-GA` with the next merge of `main`. Plan 08 waits for it.
 - ADR-16 is deferred to its own ticket on `main`. ADR-13 (`mcp:use`) ships on PMM-15791 after the MCP release. Neither has a plan here.
 

@@ -129,6 +129,8 @@ Expected: `PMM-MCP-GA`, and the PR shows three commits; no review has been submi
 
 Runs after Task 2 has merged, so D10 is in `DECISIONS.md` before the file is replaced, and after [pmm-specs#4](https://github.com/Percona-Lab/pmm-specs/pull/4) merges, so the links resolve on `main`. If `DECISIONS.md` conflicts with a later change to it, keep the pointer, and move that change's decision into this folder through a pmm-specs PR.
 
+Amended 2026-12-14: `PMM-MCP-GA` holds neither file. #6280 replaced `DECISIONS.md` with the pointer and deleted the proposal; #6404 deleted the pointer, so the decisions live only in this folder.
+
 **Files:**
 - Modify: `managed/services/mcp/DECISIONS.md` (replace the content)
 - Delete: `dev/docs/managed/mcp-access-roles-proposal.md`
