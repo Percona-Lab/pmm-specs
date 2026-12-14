@@ -177,6 +177,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - Built-ins pass `Check` at the `Node` level, so they differ from custom presets only in `filter` and `router`. One that uses either can't be cloned (D54).
 
 - [ ] **Step 0: Spike [I].** Nothing below about stanza or `otelcol validate` has been checked against the pinned version. Check it with the binary from plan 01, Task 1, and with stanza at the manifest's version, and record the results in the PR description:
+  - the body of a record from the journald receiver, which the `journald` preset turns into a text body and a severity (Task 4 puts a database preset after it);
   - the operator types the pinned filelog receiver registers, and which of them write somewhere other than the record (`file`, `stdout`, any other output). Each one gets a row in `TestCheckRejects`;
   - the config keys of each allowed operator type, to fill the key table;
   - every spelling stanza accepts for a field (`resource`, `$resource`, `$$resource`, `$body`, `$attributes`, bracket and dot forms). Each spelling that isn't plain `body…` or `attributes…` gets a row in `TestCheckRejects`;
@@ -427,7 +428,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `OtelCollector.ResourceAttributes = {"pmm.node_id", "pmm.agent_id"}`;
   - for each source:
     - `Id = log_sources.id`, `Kind`, `Path`, `Units`;
-    - `OperatorsYaml` = the preset's operators. A journald source uses the hidden `journald` preset. Plan 04, Task 5 adds a `location` to the `timestamp` blocks of a source that has a `time_zone`; without one the operators are sent as they are.
+    - `OperatorsYaml` = the preset's operators. For a journald source they follow the hidden `journald` preset's, which make a text body and a severity of a journal entry [I, Task 2's spike], so a discovered journald entry keeps its database's preset (plan 04); the preset `journald` gives those alone. Plan 04, Task 5 adds a `location` to the `timestamp` blocks of a source that has a `time_zone`; without one the operators are sent as they are.
     - `ResourceAttributes`: the identity keys only (D52); a source's custom labels stay in inventory. `pmm.log_source_id` = `log_sources.id` on every source (D43, ADR-27); for a service source, `pmm.service_id` and `pmm.service_name`, plus `service.name` set to the program (`mysqld`, `postgres`, `mongod`, by service type; D4); for an app source, `service.name = app_name`.
     - `Discovered = discovery != ""`. It is a label for pmm-agent's log and decides nothing (D47).
   - `SendToLocalReceiver = isServerNode`, `SendingQueueMib = 1024`. `isServerNode` is true for a pmm-agent whose node is a PMM Server node: `models.PMMServerNodeID`, or `Node.IsPMMServerNode` for an HA pod.
@@ -460,6 +461,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   ```
   Add:
   - `TestOtelCollectorConfigSendsNoCustomLabels`: a source with the custom label `team=dba` has only its identity keys in `ResourceAttributes`.
+  - `TestOtelCollectorConfigJournaldOperators`: a journald source with the preset `valkey` gets the `journald` operators, then `valkey`'s; one with the preset `journald` gets them once.
   - `TestOtelCollectorConfigLeavesOutTooOldPreset`: a preset with `min_agent_version: 3.14.0` and a pmm-agent at 3.13.0 give a process without that source, and its id in the second result.
   - `TestSendSetStateStoresOtelAgentTooOld` (sqlmock, exact SQL and arguments, once): the same case through `sendSetStateRequest` gives one UPDATE on `log_sources` that sets `LOG_SOURCE_STATE_AGENT_TOO_OLD` for that id and collector.
   - `TestSendSetStateWithholdsOtelFromOldAgent`: with a pmm-agent at 3.12.0, the newest version that must be refused (D36), the request has no `otel-collector` process. With one at 3.13.0 it has.
@@ -527,10 +529,10 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `type RenderInput struct { ServerAddress string; WithoutTLS, InsecureTLS bool; Username, Password string; DataDir string; TelemetryPort uint16; AllowedPaths, AllowedUnits []string; Readable func(path string) error; Validate func(yaml []byte) error; JournalctlAvailable bool }`.
     - The endpoint is built from `ServerAddress` and `WithoutTLS`, as the vmagent case does (`agent/agents/supervisor/supervisor.go:1139-1148`). `config.Server.URL()` (`agent/config/config.go:76-93`) is not used: it embeds `user:password` and always says `https`.
   - `func Render(p *agentv1.OtelCollectorParams, in RenderInput) (yaml []byte, statuses []*agentv1.LogSourceStatus, err error)`. `yaml` is nil when no source is accepted.
-  - `func CheckUnit(unit string, allowed []string) error`: the unit must match an entry, in which `*` matches any run of characters. Plan 04's discovery uses it too.
+  - `func UnitAllowed(unit string, allowed []string) bool`: the unit matches an entry, in which `*` stands for any run of characters. `Render` and plan 04's discovery both use it.
   - `func CheckAllowed(path string, allowed []string) (resolved string, err error)`.
     - It rejects a path that is not absolute or has a `..` element, then cleans it.
-    - It resolves symlinks with `filepath.EvalSymlinks` on the longest part of the path that exists, and keeps the rest as written. For a glob it does so for the static directory prefix. It resolves an entry the same way, up to its first `*`.
+    - It resolves symlinks with `filepath.EvalSymlinks` on the longest part of the path that exists, and keeps the rest as written. For a glob it does so for the static directory prefix, so a pattern with a glob in the file name only, as plan 04's `PostgresLogGlob` builds, is accepted in a directory an entry covers. It resolves an entry the same way, up to its first `*`.
     - The resolved path must be admitted by an entry. An entry admits the path itself, anything below it, and its rotated siblings: the entry followed by `.` or `-` and no further `/`. So `/var/log/mysqld.log` admits `/var/log/mysqld.log-20261109`, and `/var/log/mysql` admits `/var/log/mysql/error.log` and `/var/log/mysql.err`, but not `/var/log/mysql-x/y` or `/var/log/mysqlx`. In an entry `*` matches exactly one path segment, and nothing else is a wildcard (D47).
 - Rendering rules (D11):
   - **One pipeline per accepted source,** `logs/<id>`: receivers `[filelog/<id>]` or `[journald/<id>]`, processors `[memory_limiter, resource/pmm, resource/<id>]`, with `transform/guard-<id>` after `memory_limiter` for a file source, exporters `[otlphttp]`. There is no `batch` processor: batching happens in the exporter, after the disk queue (D41).
@@ -564,7 +566,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - **Statuses:**
     - A file source that `CheckAllowed` refuses gives `NOT_ALLOWED`, with a reason that names the directory and the key to add it to, `log-sources.allowed-paths` (D47).
     - `Readable(resolved path)` failing gives `NOT_FOUND` when the error wraps `fs.ErrNotExist`, otherwise `NOT_READABLE`.
-    - A journald source gives `JOURNALD_UNAVAILABLE` when `journalctl` is unavailable, and `NOT_ALLOWED` when `CheckUnit` refuses a unit, with a reason that names the unit and `log-sources.allowed-journald-units`.
+    - A journald source gives `JOURNALD_UNAVAILABLE` when `journalctl` is unavailable, and `NOT_ALLOWED` when `UnitAllowed` is false for a unit, with a reason that names the unit and `log-sources.allowed-journald-units`.
     - Operators that fail the check, or that the node's collector refuses, give `PRESET_REJECTED`.
     - An accepted source gives `COLLECTING`. It means "accepted"; the supervisor reports it as `COLLECTING` only while the process runs (Task 7b).
   - **No accepted sources:** `yaml` is nil and every status is still returned. The caller (Task 7) starts no process.
@@ -668,7 +670,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 - Consumes `Render` (Task 6) and `config.Paths` and `LogSources` (Task 5).
 - Produces `func Readable(path string) error`, for `RenderInput.Readable` and for plan 04's discovery (D39).
   - It calls `os.Lstat` and accepts a regular file only. A FIFO, a socket, a device or a symlink gives "not a regular file", which `Render` reports as `NOT_READABLE`. `Render` passes the path `CheckAllowed` resolved, so a symlink here is one that appeared after the check.
-  - It opens the file with `O_RDONLY|O_NONBLOCK|O_NOFOLLOW`, checks with `Fstat` that what it opened is still a regular file, and closes it. For a pattern it does the same for the pattern's directory, which must be a directory.
+  - It opens the file with `O_RDONLY|O_NONBLOCK|O_NOFOLLOW`, checks with `Fstat` that what it opened is still a regular file, and closes it. For a pattern it does the same for the pattern's directory, which must be a directory; a pattern that matches no file yet gives nil.
   - pmm-agent and the collector share a user, so the answer is what the collector can read. A missing file gives an error that wraps `fs.ErrNotExist`.
   - It never runs under the supervisor's lock: only the render worker calls it.
 - **Supervisor contract (D40).** The collector doesn't go through `filter` (:697-730), which compares only the server's parameters, or through `tryStartProcess` (:745-780), which treats "nothing to run" as a failed start and retries it.
@@ -697,7 +699,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestReadable`: a readable file gives nil; a missing file wraps `fs.ErrNotExist`; a file with mode 0000 gives an error (skipped when the test runs as root); a pattern whose directory exists gives nil; a symlink and a directory at a file path give "not a regular file"; a FIFO with no writer gives "not a regular file" within one second, so the test fails if the open blocks.
-  - In `otel_collector_test.go`, with the worker's pass called directly. A helper, `stubCollector(t) string`, writes a shell script that sleeps into `t.TempDir()` and returns its path for `Paths.OtelCollector`; plan 04's supervisor tests reuse it.
+  - In `otel_collector_test.go`, with the worker's pass called directly. A helper, `stubCollector(t) string`, writes a shell script that sleeps into `t.TempDir()` and returns its path for `Paths.OtelCollector`.
     - `TestRerenderOtelCollectorBeforeSetState`: on a new supervisor, `RerenderOtelCollector()` and one pass start nothing, send nothing and write no file.
     - `TestOtelCollectorStartsFromRenderedConfig`: a `SetState` with one accepted source, then one pass: the `<agentID>` directory has mode 0700, `config.yaml` has mode 0600, the process runs with `--config=` pointing at it and `Env` `["PATH=/usr/bin:/bin"]`, and the config's telemetry endpoint uses the reserved port.
     - `TestOtelCollectorRestartsOnlyWhenConfigChanges`: a second pass with the same inputs keeps the same process (same PID). After `Readable` starts to fail for one of two sources, the next pass restarts it once, and the config has one pipeline. A `SetState` whose params differ only in a rejected source's preset restarts nothing.
