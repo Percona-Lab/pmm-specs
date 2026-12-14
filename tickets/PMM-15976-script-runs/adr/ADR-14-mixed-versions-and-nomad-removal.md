@@ -1,6 +1,6 @@
 # ADR-14: Mixed versions, and the removal of Nomad in one release
 
-- Status: Proposed
+- Status: Accepted (2026-12-14), at the review of this design ([Percona-Lab/pmm-specs#25](https://github.com/Percona-Lab/pmm-specs/pull/25))
 - Date: 2026-11-18
 - Tickets: [PMM-15976](https://perconadev.atlassian.net/browse/PMM-15976), [PMM-15696](https://perconadev.atlassian.net/browse/PMM-15696)
 - Planned in: [plans 05](../plans/05-switch-over.md) and [07](../plans/07-remove-nomad.md), in one release

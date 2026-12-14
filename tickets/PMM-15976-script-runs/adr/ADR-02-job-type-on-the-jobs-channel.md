@@ -1,6 +1,6 @@
 # ADR-02: A `run_script` job type on the Jobs channel
 
-- Status: Proposed
+- Status: Accepted (2026-12-14), at the review of this design ([Percona-Lab/pmm-specs#25](https://github.com/Percona-Lab/pmm-specs/pull/25))
 - Date: 2026-11-18
 - Tickets: [PMM-15976](https://perconadev.atlassian.net/browse/PMM-15976)
 - Planned in: [plan 01](../plans/01-agent-run-script.md)

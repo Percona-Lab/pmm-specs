@@ -1,7 +1,7 @@
 # Script runs in pmm-agent, and the removal of Nomad
 
 - **Epic:** [PMM-15976](https://perconadev.atlassian.net/browse/PMM-15976). It follows the spike [PMM-15696](https://perconadev.atlassian.net/browse/PMM-15696), and belongs with [PMM-15254](https://perconadev.atlassian.net/browse/PMM-15254), "PMM Extensions (GA)".
-- **Status:** design in review. [ADR-01](adr/ADR-01-pmm-agent-replaces-nomad.md) is accepted: pmm-agent replaces Nomad as the way PMM Extensions runs tasks on PMM Client hosts. [ADR-02](adr/ADR-02-job-type-on-the-jobs-channel.md) to [ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md) are proposed. Nothing is implemented.
+- **Status:** design accepted on 2026-12-14. [ADR-01](adr/ADR-01-pmm-agent-replaces-nomad.md) to [ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md) are accepted: pmm-agent replaces Nomad as the way PMM Extensions runs tasks on PMM Client hosts, and the design in this folder is how. The security design review is still to come ([roadmap](plans/00-roadmap.md#plans-and-order)). Nothing is implemented.
 - **Target:** PMM 3.14.0, for script runs and for the removal of Nomad.
 - **Prototype:** branch `PMM-15696-proto` in percona/pmm ([percona/pmm#6414](https://github.com/percona/pmm/pull/6414)). A reference only; it is not merged.
 - **Repos touched:** percona/pmm (pmm-agent, pmm-managed, the API, packaging, documentation), percona/pmm-extensions, percona/pmm-qa.

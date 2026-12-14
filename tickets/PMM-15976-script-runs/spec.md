@@ -37,7 +37,7 @@ PMM Extensions runs its tasks (backups, MongoDB operations, diagnostics scripts)
 
 **Target release:** PMM 3.14.0, planned for February 2027, with every gate test of [§11](#11-tests) passed. Nomad is removed in the same release ([ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md)).
 
-**Decisions:** [§12](#12-decisions). [ADR-01](adr/ADR-01-pmm-agent-replaces-nomad.md) records the choice made on 2026-11-17. [ADR-02](adr/ADR-02-job-type-on-the-jobs-channel.md) to [ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md) are Proposed and wait for the review of this folder.
+**Decisions:** [§12](#12-decisions). [ADR-01](adr/ADR-01-pmm-agent-replaces-nomad.md) records the choice made on 2026-11-17. [ADR-02](adr/ADR-02-job-type-on-the-jobs-channel.md) to [ADR-14](adr/ADR-14-mixed-versions-and-nomad-removal.md) were accepted on 2026-12-14, at the review of this folder.
 
 ---
 
