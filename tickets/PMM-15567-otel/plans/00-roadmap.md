@@ -175,7 +175,9 @@ On the wire enums are names (`LOG_SOURCE_KIND_FILE`, `LOG_SOURCE_STATE_COLLECTIN
 | `Patterns` | `POST /v1/logs:patterns` | 08 (Task 7, after 3.13.0) |
 
 Fixed across plans (plan 08, Task 1 holds the full messages):
-- **Cursors** are opaque and built only by the server. `SearchResponse` returns `older_cursor`, which pages back, and `newer_cursor`, which is always set and serves the live tail.
+- **Cursors** are opaque and built only by the server. `SearchResponse` returns `older_cursor`, which pages back; there is no forward cursor. The live tail re-reads the last 60 seconds with a `Search` that has no `end` (D53).
+- **Time:** only `Search` may omit `end`, which then has no upper bound. One 25 s deadline bounds each RPC; past it the RPC returns `DeadlineExceeded`.
+- **Severity** is the `Severity` enum name (`SEVERITY_ERROR`) in filters, histogram keys and facet values; unknown is `SEVERITY_UNSPECIFIED`.
 - **Order:** `(Timestamp, RecordNumber, EventId)` (D43).
 - **Bodies:** list responses carry the first 2,048 characters of a body (`body_truncated`) and no attribute maps; `Context`'s record and a search with `full_records` return whole records.
 - **`Filters`:** `start = 1; end = 2; node_ids = 3; service_ids = 4; apps = 5; log_source_ids = 6; severities = 7; text = 8`. Plan 08, Task 7 adds `uint64 pattern_hash = 9` and `repeated uint64 exclude_pattern_hashes = 10`. Plan 05 adds `string trace_id` at the next free number after those.

@@ -364,7 +364,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 **Interfaces:**
 - **Live tail** (D53): `useLogsTail(filters, shown, { intervalMs, enabled })` keeps a buffer of its own. While it is on, the table shows the buffer, then the rows of `shown` (the rows of `useLogsSearch`) that are not in it, cut to 1,000 rows.
   - A tick is its own request (query key `['logs:tail', filters]`), not a page of `useLogsSearch`, so it never cancels a "Load older" in flight: `searchLogs` with `start` 60 seconds before the newest row shown (the range's start while there is none), no `end`, no cursor and `limit: 1000`.
-  - The new buffer is the response, then the old buffer's rows it lacks, by `eventId`. A response under 1,000 rows holds its whole window, so those rows are all older and the browser sorts nothing; a line from a slower source appears in its place.
+  - The new buffer is the response, then the old buffer's rows it lacks (by `eventId`), cut to 1,000. A response under 1,000 rows holds its whole window, so those rows are all older and the browser sorts nothing; a line from a slower source appears in its place.
   - A response of 1,000 rows without the row that was newest means lines were skipped: the tail says so, with a link that opens the skipped range in the table with the tail off.
   - It stops while `document.visibilityState === 'hidden'`, and while the details pane is open (as `RealtimeOverview.tsx:146-160` pauses its refresh).
   - It can be on only while the range ends at `now`; an absolute range turns it off.

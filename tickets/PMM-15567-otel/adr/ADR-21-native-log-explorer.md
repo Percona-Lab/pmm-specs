@@ -26,6 +26,7 @@ Option 3:
   - It reads `otel.logs` as `otel_reader`, and sends every filter value as a ClickHouse query parameter, apart from the SQL text [I; checked in plan 08, Task 1].
   - It orders and pages on `(Timestamp, RecordNumber, EventId)`, and identifies a source by `pmm.log_source_id` (ADR-04, ADR-27).
   - List responses carry cut bodies; the details pane fetches the whole record.
+  - The table holds at most 1,000 lines per view and pages back only. The live tail re-reads the last 60 seconds and removes duplicates, so a line from a slower source still appears (D53).
   - The node, service and source filters list inventory, not the data, so a new or quiet source can always be picked.
   - It caps the time range, result size and execution time.
   - It resolves node and service names from inventory.
