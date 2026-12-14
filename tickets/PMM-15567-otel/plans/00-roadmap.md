@@ -99,7 +99,7 @@ message OtelCollectorParams { repeated OtelLogSource log_sources = 1; map<string
 message LogSourceStatus { string log_source_id = 1; LogSourceState state = 2; string reason = 3; }
 ```
 
-Only pmm-managed sets `LOG_SOURCE_STATE_AGENT_TOO_OLD`: a source whose preset needs a newer pmm-agent is never sent (plan 02, Task 4). pmm-agent sets `LOG_SOURCE_STATE_PRESET_REJECTED` when its own operator check refuses a source's operators (D39). `LOG_SOURCE_STATE_COLLECTING` is reported only while the collector process is running; until then an accepted source is `LOG_SOURCE_STATE_UNSPECIFIED` with a reason (D40). `OtelLogSource.discovered` is a label only: every source goes through the node's allow-lists, discovered or not (D47).
+Only pmm-managed sets `LOG_SOURCE_STATE_AGENT_TOO_OLD`: a source whose preset needs a newer pmm-agent is never sent (plan 02, Task 4). pmm-agent sets `LOG_SOURCE_STATE_PRESET_REJECTED` when its own operator check refuses a source's operators (D39). `LOG_SOURCE_STATE_COLLECTING` is reported only while the collector process is running; until then an accepted source is `LOG_SOURCE_STATE_UNSPECIFIED` with a reason (D40). `OtelLogSource.discovered` is a label only: every source goes through the node's allow-lists, discovered or not (D47). pmm-agent sends the full list with every process status of the collector, when a render changes it, and once per connection, never for an unchanged `SetState`. With no accepted source the collector reports `AGENT_STATUS_DONE` and runs no process. `PRESET_REJECTED` also covers a source that the node's own `otelcol validate` refuses.
 
 These messages are referenced from:
 - `SetStateRequest.AgentProcess.otel_collector = 9` (type `OtelCollectorParams`);
@@ -236,7 +236,7 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 | `managed/services/otel` | server config, `Service` (reconcile loop), `Cleaner` (leader job), the `OtelService` gRPC server |
 | `managed/services/otel/presets` | built-in YAML, loader, validator |
 | `managed/services/agents/otelcollector.go` | builds `OtelCollectorParams` |
-| `agent/agents/otelcollector` | YAML rendering, allow-list, readability check, operator re-check |
+| `agent/agents/otelcollector` | YAML rendering, allow-list (`CheckAllowed`, `UnitAllowed`), readability check, operator re-check, validation of a new config on the node |
 | `agent/agents/supervisor/otel_collector.go` | the collector's render worker and `RerenderOtelCollector()` (D40) |
 | `utils/logoperators` | operator allow-list, field rules and `$` escaping, shared by pmm-managed and pmm-agent (D39) |
 | `managed/services/traces` | the `TracesService` gRPC server (plan 05) |
@@ -247,7 +247,8 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 - `Paths.OtelCollector`: yaml `otelcol`, default `tools/otelcol`.
 - `Paths.OtelCollectorDataDir`: yaml `otelcol_data_dir`, default derived like `nomad_data_dir`.
 - `LogSources.AllowedPaths []string`: yaml `log-sources.allowed-paths`. Default (D38): `/var/log/mysql`, `/var/log/mysqld.log`, `/var/log/mariadb`, `/var/log/postgresql`, `/var/log/mongodb`, `/var/log/mongo`, `/var/log/valkey`, `/var/log/redis`, `/var/lib/pgsql/*/data/log` (D47). In an entry `*` matches one path segment; there is no other wildcard. PMM Server's own pmm-agent sets `/srv/logs`. An entry admits the path itself, anything below it, and its rotated siblings.
-- `LogSources.AllowedJournaldUnits []string`: yaml `log-sources.allowed-journald-units`. Default (D47): `mysql.service`, `mysqld.service`, `mariadb.service`, `postgresql.service`, `postgresql@*.service`, `postgresql-*.service`, `mongod.service`, `valkey.service`, `valkey-server.service`, `redis.service`, `redis-server.service`. A discovered path or unit gets no bypass.
+- `LogSources.AllowedJournaldUnits []string`: yaml `log-sources.allowed-journald-units`. Default (D47): `mysql.service`, `mysqld.service`, `mariadb.service`, `postgresql.service`, `postgresql@*.service`, `postgresql-*.service`, `mongod.service`, `valkey.service`, `valkey-server.service`, `redis.service`, `redis-server.service`. In a unit entry `*` stands for any run of characters. A discovered path or unit gets no bypass.
+- Each list's flag and environment variable take one comma-separated value that replaces the file's list.
 - Env vars `PMM_AGENT_PATHS_OTELCOL`, `PMM_AGENT_PATHS_OTELCOL_DATA_DIR`, `PMM_AGENT_LOG_SOURCES_ALLOWED_PATHS`, `PMM_AGENT_LOG_SOURCES_ALLOWED_JOURNALD_UNITS`.
 
 ---
@@ -275,7 +276,8 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - files that hold credentials are 0600;
   - no user string passes through `text/template`;
   - `$` in user strings is escaped as `$$`;
-  - pmm-agent re-checks every operator chain it receives and drops a source that fails (D39);
+  - pmm-agent re-checks every operator chain it receives and drops a source that fails (D39); it rejects preset YAML with anchors, aliases, merge keys or tags, and sets `recombine`'s `source_identifier` itself;
+  - the collector's agent id and every `log_sources.id` are canonical UUIDs, and pmm-agent ignores any other;
   - logs and traces are readable by Admins only until plan 06's setting is turned on.
 - **Limits:**
   - nginx body limit 10 MB;

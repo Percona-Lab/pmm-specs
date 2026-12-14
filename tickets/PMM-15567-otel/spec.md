@@ -184,6 +184,8 @@ The collector runs under pmm-agent's own user, as the exporters do (D35, ADR-26,
 
 The collector reaches the network only through `otlphttp`. The OCB build includes no `file` exporter, and pmm-agent rejects operators that write files (D39), so a compromised config can't write files outside `file_storage`. The build lists only the `file` config provider, so a `${env:…}` or `${http:…}` reference has nothing to resolve it [I].
 
+The read-time guard (§6.2) is best-effort against a local user who can write in an allowed directory: it resolves a file's name after the file is opened, and a hard link from an allowed directory passes unless the host sets `fs.protected_hardlinks=1`.
+
 ### 6.2 Log sources
 
 - **Storage:** their own PostgreSQL table, `log_sources`:
@@ -198,11 +200,11 @@ The collector reaches the network only through `otlphttp`. The OCB build include
   - check: `service_id` and `app_name` are never both set
 - **One collector per pmm-agent:** it is created under a row lock on the pmm-agent, with a partial unique index on `agents(pmm_agent_id) WHERE agent_type = 'otel-collector'` as the backstop, not a check-then-insert as in the prototype. A node with more than one pmm-agent is addressed by `pmm_agent_id`.
 - **PMM Server's default sources** are created once. A table, `server_log_source_seeds`, records which defaults a collector was given, so a preset an admin changed or a source an admin removed survives the next reconnect.
-- **State flow:** pmm-agent reports a `state` and `state_reason` for each source in a new repeated field on `StateChangedRequest`. For example: a path outside the allow-list, a file it can't read, or `journalctl` missing. It reports them even when no source is accepted and the collector isn't started, and it reports `COLLECTING` only once the process runs (D40). The server resets the states when the pmm-agent connects, and reports a disconnected pmm-agent's sources as not collecting.
+- **State flow:** pmm-agent reports a `state` and `state_reason` for each source in a new repeated field on `StateChangedRequest`. For example: a path outside the allow-list, a file it can't read, or `journalctl` missing. It reports them with every process status, when they change and once per connection, also when no source is accepted and the collector isn't started, and it reports `COLLECTING` only once the process runs (D40). The server resets the states when the pmm-agent connects, and reports a disconnected pmm-agent's sources as not collecting.
 - **Allow-list:** pmm-agent checks paths before rendering. It drops sources that fail, and keeps the collector running for the rest. The readability check accepts regular files only and can't block on a FIFO or a hung mount (D39).
 - **Re-render:** pmm-agent compares the rendered config, not only what the server sent. It re-renders when a node-local input changes (a file that appears or becomes readable) and restarts the collector only when the config changed (D40, F26).
 - **Files opened later:** a glob or a rotation pattern can match a file after the check, for example a symlink created in the log directory. The node collector records each file's resolved path, and a record from a file that resolves outside the source's directory and the allow-list keeps only a fixed "blocked" body: its attributes, severity and scope are cleared, and its timestamp is the time it was read (plan 02, Task 6). The guard reads a value that pmm-agent's own first operator sets before any preset operator runs, so no preset can change it. This applies ADR-08's rule, which ADR-26 keeps, that symlinks are resolved before the check. It stops content leaving the node, not the read itself: while the collector runs as root (D35), file permissions don't limit the read.
-- **Presets on the node:** pmm-agent checks every operator chain it receives itself, and doesn't rely on the server's validation. Operators may write only to the body and to attributes other than `log.file.*`; they can't touch resource attributes or the attribute the guard reads (D39).
+- **Presets on the node:** pmm-agent checks every operator chain it receives itself, and doesn't rely on the server's validation. Operators may write only to the body and to attributes other than `log.file.*`; they can't touch resource attributes or the attribute the guard reads (D39). pmm-agent sets the grouping key of every multi-line (`recombine`) operator itself, so a merged record holds lines of one resolved file.
 
 ### 6.3 Default log collection on `pmm-admin add`
 
@@ -246,6 +248,7 @@ PMM-15572 says pmm-managed "generates the collector config and pushes it". Taken
   - It checks each source against its allow-list, and readability, and leaves out the sources that fail.
   - It checks each operator chain against the operator rules itself, whatever the server validated (`utils/logoperators`, D39).
   - It renders off the supervisor's lock and compares the rendered config with the last one (D40).
+  - It validates a new config with the node's collector before swapping it in. A source the collector refuses is dropped, and if no single source explains the failure the running config stays.
   - It fills in the exporter endpoint and credentials from its own config.
   - It escapes every `$` in user-supplied strings as `$$`, so the collector's `${env:…}` and `${file:…}` expansion can't run.
   - It reports a status for each source.
