@@ -3,7 +3,7 @@
 - Status: Accepted (2026-11-05), after the review in pmm-specs#4
 - Date: 2026-10-22
 - Tickets: PMM-14247, PMM-15528
-- Implemented: `PMM-MCP-GA`, percona/pmm#6068 (D5 in `DECISIONS.md`)
+- Implemented: `PMM-MCP-GA`, percona/pmm#6068 (D5 in the former `DECISIONS.md`)
 
 ## Context
 
@@ -18,6 +18,8 @@
 ## Decision
 
 Option 3. `PMM_ENABLE_MCP` (also the `enable_mcp` field of the settings API) defaults to `false`. The handler reads the setting on every request and answers 404 when it is off, so a disabled endpoint answers like an unknown path and can be disabled without a restart. A wiring mistake that supplies no setting also means off. The state shows in `GET /v1/server/settings/readonly`.
+
+Amended 2026-12-14: the settings API takes the setting as `enable_mcp` in `PUT /v1/server/settings` and reports it as `mcp_enabled` in `GET /v1/server/settings` and `GET /v1/server/settings/readonly`, the form of PMM's other read-side flags (#6416).
 
 ## Consequences
 

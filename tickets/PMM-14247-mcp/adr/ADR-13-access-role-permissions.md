@@ -24,6 +24,7 @@ The proposal on `PMM-MCP-GA` suggested `permissions` on Access Roles that **gran
 
 Option 3, delivered on PMM-15791 after the MCP release. It touches a migration, the proto, the auth path and the role editor, which is PMM-wide work the MCP release doesn't need.
 - **Vocabulary:** `mcp:use`. Reads such as the inventory, alerts and Advisor results need no permission of their own: MCP narrows them to the caller's service list (ADR-03, ADR-08).
+  - Amended 2026-12-14: MCP narrows the inventory to the caller's service list, but not alerts: `pmm_alerts` lists them as PMM's Alerts page does, under Grafana's folder permissions (ADR-17, #6381). MCP has no Advisor tool (ADR-18).
 - **Model:** `permissions text[]` on `roles` (forward-only migration); additive `repeated string permissions` on the role messages in `api/accesscontrol/v1beta1`.
 - **Rule:** with Access Control on, a caller who is not Admin needs `mcp:use` for `/mcp`; without it, 403. Admins always pass. A principal whose identity lookup yields no positive user ID is refused with 401 before this check, and Access Role filters are skipped only for the anonymous identity (ADR-12).
 - **Union, not per role:** a user's permissions are the union over their roles, independent of the roles' filters. A user with role A (`mcp:use`, filter `environment="prod"`) and role B (no permission, filter `environment="staging"`) can use MCP, and MCP returns prod and staging data, the same as their dashboards show. Permissions decide whether, never what.

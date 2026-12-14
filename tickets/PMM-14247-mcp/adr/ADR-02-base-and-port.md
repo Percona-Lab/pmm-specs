@@ -3,7 +3,7 @@
 - Status: Accepted (2026-11-05), after the review in pmm-specs#4
 - Date: 2026-10-22
 - Tickets: PMM-14247, PMM-15527, PMM-15529
-- Implemented: `PMM-MCP-GA`, percona/pmm#5942; phase 2 in progress
+- Implemented: `PMM-MCP-GA`, percona/pmm#5942; the ported parts in plan 01 (#6099, #6100, #6101) and resolve-first in plan 04 (#6290)
 
 ## Context
 

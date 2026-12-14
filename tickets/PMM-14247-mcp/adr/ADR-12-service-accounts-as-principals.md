@@ -11,6 +11,8 @@ The MCP documentation tells users to connect with a service-account token. PMM A
 
 Amended 2026-11-20: "unfiltered" holds only with Access Control off, where nothing is filtered for anyone. With it on, PMM refuses a token with 403 on the routes Access Roles filter, QAN and the metrics datasource, since #5771 (`maybeAddLBACFilters`, `auth_server.go`). Every MCP tool but `pmm_version` and `pmm_catalog` then answers `unauthorized` to a token, and `mcp.md` says to connect with a PMM user's credentials until this decision lands (#6376).
 
+Amended 2026-12-14: a token also gets `pmm_alerts`, which answers it as PMM's Alerts page does, under Grafana's folder permissions (ADR-17), so `pmm_version`, `pmm_catalog` and `pmm_alerts` answer a token under Access Control (#6381).
+
 ## Options
 
 1. Resolve the account ID from the response pmm-managed already fetches when it authenticates a token.
