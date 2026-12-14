@@ -126,7 +126,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `managed/utils/secrets/secrets.go` (names :59-67, `catalog` :127-186): two credentials.
   - `build/docker/server/entrypoint.sh` (:165-167): add both value variables to the `unset` list.
   - `managed/utils/envvars/parser.go` (:121-127): add `PMM_CLICKHOUSE_OTEL_DATABASE` and the two `_USER` and two `_PASSWORD` variables of the Interfaces below to the ClickHouse case. The `_FILE` names come from `secrets.EnvVarNames()` (:82). The "unknown environment variable" warning (:370) prints the name only; today it logs `KEY=value`.
-  - `managed/cmd/pmm-managed-init/main.go`: `checkOtelDatabase`, appended to `errs` next to the ClickHouse config check (:66-77).
+  - `managed/cmd/pmm-managed-init/main.go`: `checkOtelDatabase`, appended to `errs` next to the ClickHouse config check (:65-75).
 - Test:
   - `managed/utils/secrets/secrets_test.go`
   - `managed/utils/envvars/parser_test.go`
@@ -138,7 +138,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `otel_reader`: profile `otel_reader` (`readonly=1`, `max_execution_time` changeable in readonly, the same as the `datasource` profile at `default-users.xml:27-34`), `GRANT SELECT ON otel.*`.
   - Both profiles: `max_memory_usage` 1073741824 and `max_execution_time` 60. These values are provisional until PMM-15592.
   - The built-in drop-in grants on the database `otel`; another name is for an external ClickHouse (Task 12).
-- Produces `func checkOtelDatabase(name string, builtIn bool) error` in `pmm-managed-init`, called with `PMM_CLICKHOUSE_OTEL_DATABASE` and `!disableInternalClickhouse` (:66), so a bad name stops the container at start (D48). An empty name passes. A name that does not match `^[A-Za-z_][A-Za-z0-9_]*$` gets `PMM_CLICKHOUSE_OTEL_DATABASE: invalid database name '<name>'`. A name other than `otel` with the built-in ClickHouse, whose users have no grant on it, gets `PMM_CLICKHOUSE_OTEL_DATABASE: the built-in ClickHouse supports only the database 'otel'`.
+- Produces `func checkOtelDatabase(name string, builtIn bool) error` in `pmm-managed-init`, called with `PMM_CLICKHOUSE_OTEL_DATABASE` and `!disableInternalClickhouse` (:64), so a bad name stops the container at start (D48). An empty name passes. A name that does not match `^[A-Za-z_][A-Za-z0-9_]*$` gets `PMM_CLICKHOUSE_OTEL_DATABASE: invalid database name '<name>'`. A name other than `otel` with the built-in ClickHouse, whose users have no grant on it, gets `PMM_CLICKHOUSE_OTEL_DATABASE: the built-in ClickHouse supports only the database 'otel'`.
 - Produces two catalog entries, resolved by `pmm-managed-init secrets` like the others:
 
   | `secrets.Name` | File in `/run/pmm/secrets` and in `PMM_SECRETS_DIR` | File variable | Value variable | Default |
@@ -436,7 +436,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 - Modify:
   - `.mockery.yaml`: the `managed/services/otel` interfaces, and `otelService` under `managed/services/server` (:80-88).
   - `managed/services/server/deps.go` and `server.go`: `Params.Otel` (:91-108), and a call in `UpdateConfigurations` (:871-899) after the supervisord call.
-  - `managed/services/server/logs_test.go` (`TestFiles`, :178) and `api-tests/server/logs_test.go` (:85): skip `otel-collector.log` in the loop over the files, as `TestFiles` skips `extensions.conf` (:186). `logs.zip` takes every `/srv/logs/*.log` (`logs.go:157-160`), and this one exists only where supervisord has opened it. `logs.go` does not change: the collector config holds a password and stays out of `logs.zip`.
+  - `managed/services/server/logs_test.go` (`TestFiles`, :178) and `api-tests/server/logs_test.go` (:85): skip `otel-collector.log` in the loop over the files, as `TestFiles` skips `extensions.conf` (:186). `logs.zip` takes every `/srv/logs/*.log` (`logs.go:164`), and this one exists only where supervisord has opened it. `logs.go` does not change: the collector config holds a password and stays out of `logs.zip`.
   - `managed/cmd/pmm-managed/main.go`:
     - flags `--clickhouse-otel-name` (`PMM_CLICKHOUSE_OTEL_DATABASE`, default `otel`) and `--clickhouse-otel-writer-username` (`PMM_CLICKHOUSE_OTEL_WRITER_USER`, default `otel_writer`), next to the ClickHouse flags (:850-853). `pmm-managed-init` has checked the name before supervisord starts (Task 2);
     - the writer password, read once at startup with `readCredential(l, "", secrets.ClickHouseOtelWriterPassword, "otel_writer")` (:724-735), next to the ClickHouse password (:916);

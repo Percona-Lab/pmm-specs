@@ -26,7 +26,7 @@ Option 2. A leader-only job in pmm-managed runs every 2 minutes (revised on 2026
 2. While `otel` uses more than `max_disk_gb`, it drops the oldest remaining partition. It never drops today's partition.
 3. While the ClickHouse volume is used above `disk_watermark_percent` (default 80), it drops the oldest remaining partition, but only if dropping every partition except today's would bring the volume under 90 % of the watermark. If it would not, the disk is full of other data: it drops nothing.
 4. If a limit is still broken, it pauses ingest: it stops `otel-collector` on every replica and raises an alert whose reason names the limit, or says that the disk is full of other data. Node collectors buffer in their disk queues.
-5. While ingest is paused it drops the oldest partitions down to 90 % of the broken limit, as soon as partitions older than today's exist. It resumes ingest once both values are under 90 % of their limits, or when the limit that caused the pause was raised and usage is under the new one.
+5. While ingest is paused it drops the oldest partitions down to 90 % of the broken limit, as soon as partitions older than today's exist. It resumes ingest once both values are under 90 % of their limits, or when the limit that caused the pause was raised: raising a limit clears the pause, and the next pass pauses again if usage is still over it.
 
 Details that keep the job correct (D42):
 - Space a drop hasn't freed yet is not counted again: the job subtracts the inactive parts of partitions that have no active part left [I].
