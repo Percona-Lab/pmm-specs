@@ -1,7 +1,7 @@
 # ADR-20: Node collector config rendered by pmm-agent
 
 - Status: Proposed. This changes the wording of PMM-15572 ("pmm-managed generates the collector config and pushes it").
-- Date: 2026-10-10
+- Date: 2026-10-10, revised 2026-12-13 (D39, D40)
 - Tickets: PMM-15567, PMM-15572, PMM-15574
 
 ## Context
@@ -27,7 +27,9 @@ Option 2.
 - and later, the traces receiver.
 
 **pmm-agent:**
-- checks each source against its allow-list and for readability, and reports a state for each source;
+- checks each source against its allow-list and for readability, and reports a state for each source, also when no source is accepted and the collector isn't started;
+- checks each operator list against the operator allow-list itself, and doesn't rely on the server's validation; a source that fails is dropped with the state `PRESET_REJECTED` (D39);
+- re-renders when a node-local input changes, such as a file that appears or a refilled discovery cache, and restarts the collector only when the rendered config changed (D40);
 - builds the collector YAML from typed structs, with no templates;
 - fills in the server endpoint and credentials from its own config;
 - escapes `$` in user strings as `$$`, so the collector's `${…}` expansion can't run;
@@ -37,4 +39,5 @@ Option 2.
 
 - No user text passes through a template, so this class of credential leak is gone.
 - The allow-list is enforced per source, and each source reports why it is or isn't collecting.
+- The node trusts the server for neither paths nor operators: a compromised server can't make a root collector write files or strip the read-time guard.
 - New collector features need a pmm-agent release, as new exporter flags already do. The server decides what to send by agent version.

@@ -1,7 +1,7 @@
 # ADR-21: Native log explorer in the PMM UI
 
 - Status: Proposed
-- Date: 2026-10-11
+- Date: 2026-10-11, revised 2026-12-13 (D43)
 - Tickets: PMM-15567, PMM-15576, PMM-15722
 
 ## Context
@@ -23,7 +23,10 @@ The PMM UI already has native data pages built with `@percona/peak-ui` (for exam
 
 Option 3:
 - **API:** pmm-managed exposes `LogsService` (`Search`, `Context`, `Histogram`, `Facets`, `Patterns`) under `/v1/logs`.
-  - It reads `otel.logs` as `otel_reader`, and binds every filter value as a parameter.
+  - It reads `otel.logs` as `otel_reader`, and sends every filter value as a ClickHouse query parameter, apart from the SQL text [I; checked in plan 08, Task 1].
+  - It orders and pages on `(Timestamp, RecordNumber, EventId)`, and identifies a source by `pmm.log_source_id` (ADR-04, ADR-27).
+  - List responses carry cut bodies; the details pane fetches the whole record.
+  - The node, service and source filters list inventory, not the data, so a new or quiet source can always be picked.
   - It caps the time range, result size and execution time.
   - It resolves node and service names from inventory.
 - **Page:** a PMM UI page, `/logs`, built with peak-ui and TanStack Query, offers filters with counts, a severity histogram, a table, a details pane with surrounding lines, live tail, export, and shareable URLs.
@@ -34,5 +37,5 @@ Option 3:
 ## Consequences
 
 - One read path that PMM controls: the place where LBAC (ADR-18) is enforced later, with no SQL from clients.
-- **The histogram uses `@mui/x-charts`** (MIT, built for MUI v7). It is a new UI dependency, and later charts, such as the trace view, reuse it.
-- It ships with 3.12.0 and is the only log UI, so it is on the release's critical path.
+- **The histogram uses `@mui/x-charts@^7`** (MIT; the MUI X line the repo is on). It is a new UI dependency, and later charts, such as the trace view, reuse it.
+- It ships with the first OTEL release, 3.13.0 (D36), and is the only log UI, so it is on the release's critical path.

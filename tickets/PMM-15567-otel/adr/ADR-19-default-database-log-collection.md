@@ -1,7 +1,7 @@
 # ADR-19: Database logs collected by default
 
 - Status: Proposed. This changes PMM-15584, PMM-15585 and PMM-15586, which make collection opt-in, and adds Valkey, which PMM-15587 left out.
-- Date: 2026-10-11
+- Date: 2026-10-11, revised 2026-12-13 (D33, D37)
 - Tickets: PMM-15567, PMM-15573, PMM-15584, PMM-15585, PMM-15586, PMM-15724 (Valkey)
 
 ## Context
@@ -25,7 +25,7 @@ The epic adds `--collect-logs` to `pmm-admin add mysql|postgresql|mongodb` and l
 
 **What is collected by default:**
 - `--collect-logs` defaults to `error` for MySQL, and is on for PostgreSQL, MongoDB and Valkey, which have one log each.
-- This applies only when the service is on the same host as pmm-agent: a socket, a loopback address, or one of the host's own addresses.
+- This applies only when pmm-agent can show that it sees the same database instance: a marker file in the instance's data directory matches what the database reports. A socket or a loopback address alone is not enough, because a container can publish either (D33, D37).
 - `--collect-logs=none` (MySQL) or `--no-collect-logs` opts out.
 - Slow and general logs stay opt-in.
 
@@ -34,9 +34,11 @@ The epic adds `--collect-logs` to `pmm-admin add mysql|postgresql|mongodb` and l
   - MySQL: `@@log_error`, resolved against `@@datadir`;
   - PostgreSQL: `log_directory`, `log_filename`, `data_directory` and `log_destination`;
   - MongoDB: `getCmdLineOpts`;
-  - Valkey: `CONFIG GET` of `logfile`, `dir`, `daemonize` and `syslog-enabled`. PMM's documented Valkey user already has `+config|get`. A relative `logfile` is joined with `dir`, which Valkey reports as its working directory, so pmm-agent needs no `/proc` access. An empty `logfile` means stdout (a journald source) with `daemonize no`, and no log at all with `daemonize yes`.
+  - Valkey: `CONFIG GET` of `logfile`, `dir`, `daemonize` and `syslog-enabled`. PMM's documented Valkey user already has `+config|get`. A relative `logfile` is joined with `dir`, which Valkey reports as its working directory. Valkey has no marker file in a data directory, so pmm-agent confirms the instance from its process (`INFO server` and `/proc`) [I], and its log path always goes through the allow-list. An empty `logfile` means stdout (a journald source) with `daemonize no`, and no log at all with `daemonize yes`.
+- One path is derived, not read: Debian and Ubuntu run PostgreSQL with `logging_collector=off`, and pmm-agent derives `/var/log/postgresql/postgresql-<version>-<cluster>.log` from `cluster_name` (D30).
 - pmm-agent discovers them, because it connects to the database and can see the files.
-- Discovery runs again on every pmm-agent reconnect.
+- A discovered path is accepted outside the node's allow-list only inside the data directory the marker proved. A log directory elsewhere is checked against the allow-list (D37, ADR-26).
+- Discovery runs again on every pmm-agent reconnect, and on a schedule for services whose log isn't collected yet (plan 04, Task 3).
 
 **When nothing can be collected:**
 - The service is still added, and pmm-admin prints why: remote host, missing file, unreadable file, logs going only to syslog, Valkey writing no log, or Valkey's `CONFIG` not permitted.
@@ -45,6 +47,8 @@ The epic adds `--collect-logs` to `pmm-admin add mysql|postgresql|mongodb` and l
 ## Consequences
 
 - Most local database installs get error logs with no extra steps.
-- No default path is guessed. Guessing would attribute the wrong file whenever two instances share a host, or the layout is custom.
+- No default path is guessed, apart from the Debian PostgreSQL path, which is derived from the instance's own `cluster_name`. Guessing would attribute the wrong file whenever two instances share a host, or the layout is custom.
+- A database whose instance can't be confirmed gets no source, and pmm-admin says how to add the log by hand.
+- MariaDB gets no log collection in 3.13.0: it has no instance marker that pmm-agent can read [I; plan 04, Task 2's spike].
 - Remote and RDS services get no source.
 - The epic owner must agree, because this changes the tickets' acceptance criteria.
