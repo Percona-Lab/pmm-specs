@@ -18,7 +18,7 @@
 - PMM-15571, PMM-15577 (build and server image), PMM-15594 (server side);
 - the [roadmap](00-roadmap.md) for the shared names.
 
-**Code base:** the plan was re-checked against percona/pmm `main` at `95edead5cd` and percona-helm-charts at `a281dd9`. References that check changed carry current line numbers; untouched ones may still be off by a few lines.
+**Code base:** percona/pmm `main` at `5be40ed6d3` and percona-helm-charts at `a281dd9`. Line numbers may be off by a few lines.
 
 **`[I]`** marks behaviour of the collector, ClickHouse or supervisord that is inferred and was not run, as in the spec. Each one has a spike or a test that checks it at the pinned version before code depends on it.
 
@@ -34,7 +34,7 @@ The roadmap's **Shared contract** and **Global constraints** apply to every task
 - A failure to create or migrate the `otel` database never stops qan-api2 or QAN (D46).
 - `collector_enabled` is `optional bool` in the API, so a request that changes only retention keeps it as it was.
 - Settings changes run no DDL under the supervisord lock, and every ClickHouse call has a timeout.
-- Disable keeps the data. Purge deletes what is stored; records still in a queue, on the server or on a node, are stored afterwards.
+- Disable keeps the data. Purge deletes what is stored; what is still in a queue is stored afterwards.
 - The cleanup never touches QAN tables.
 - The release is 3.13.0 (D36). A task that changes what a user sees carries its docs in the same PR, with an entry in `documentation/docs/release-notes/next.md` (Task 12).
 
@@ -43,12 +43,12 @@ The roadmap's **Shared contract** and **Global constraints** apply to every task
 These inputs and conditions are implied by the spec but no task naturally tests them. Each line names the task that adds the test.
 
 1. **Upgrade from a release whose stored settings have no `otel` key.** Expected: OTEL is off (ADR-25), with the other defaults, until an Admin turns it on. Test in Task 4 (`TestSettings/otel defaults on upgrade`).
-2. **A ClickHouse password containing `$`, `'`, `"`, `#` or `${env:HOME}`.** Expected: the collector receives it verbatim, with no confmap expansion and no YAML breakage. Tests in Task 5 (`TestServerCollectorConfigEscapesSecrets`, at YAML level) and Task 8 (`TestContractRedactionAndSchema`, where the real collector must log in to ClickHouse with such a password).
-3. **External ClickHouse (`PMM_DISABLE_BUILTIN_CLICKHOUSE`) without the `otel_*` users, or where PMM's user may not create a database.** Expected: `GET /v1/otel/status` says what is missing, QAN keeps working, and the collector does not fail silently. Tests in Task 3 (`TestRunOtelSetupLoopRetriesUntilSuccess`) and Task 9 (`TestGetStatusReportsWriterProbeFailure`, `TestGetStatusReportsMissingSchema`).
+2. **A ClickHouse password containing `$`, `'`, `"`, `#` or `${env:HOME}`.** Expected: the collector receives it verbatim. Tests in Task 5 (`TestServerCollectorConfigEscapesSecrets`) and Task 8 (`TestContractRedactionAndSchema`, where the real collector logs in with such a password).
+3. **External ClickHouse (`PMM_DISABLE_BUILTIN_CLICKHOUSE`) without the `otel_*` users, or where PMM's user may not create a database.** Expected: `GET /v1/otel/status` says what is missing, and QAN keeps working. Tests in Task 3 (`TestRunOtelSetupLoopRetriesUntilSuccess`) and Task 9 (`TestGetStatusReportsWriterProbeFailure`, `TestGetStatusReportsMissingSchema`).
 4. **Clients pushing while the collector is disabled or paused.** Expected: `/otlp/` answers 502, the clients keep the data queued, and nothing reaches ClickHouse. Test in Task 7 (api-test `TestOTLPWhenCollectorDisabled`).
 5. **A cap smaller than one day's data, and a retention lowered below existing partitions.** Expected: the next pass drops the old partitions, never today's, and ingest pauses when today alone exceeds the cap. Test in Task 10 (`TestPlanCleanup`).
-6. **PMM Server is killed or restarted while ClickHouse is down, and ClickHouse stays down for longer than 10 minutes.** Expected: the server collector's queue is on disk and is never dropped for age, so everything it acknowledged is written once ClickHouse is back. Gaps are not allowed; duplicates are (D31, D41). Tests in Task 8 (`TestContractQueueSurvivesRestart`, `TestContractQueueSurvivesKill`, `TestContractLongOutage`).
-7. **The disk is above the watermark because of data that isn't logs** (VictoriaMetrics, PostgreSQL and QAN share `/srv` with ClickHouse). Expected: no log partition is dropped, ingest pauses with the reason "the disk is full of other data" (D42). Test in Task 10 (`TestPlanCleanup`).
+6. **PMM Server is killed or restarted while ClickHouse is down for longer than 10 minutes.** Expected: everything the server collector acknowledged is written once ClickHouse is back. Gaps are not allowed; duplicates are (D31, D41). Tests in Task 8 (`TestContractQueueSurvivesRestart`, `TestContractQueueSurvivesKill`, `TestContractLongOutage`).
+7. **The disk is above the watermark because of data that isn't logs.** Expected: no log partition is dropped, ingest pauses with the reason "the disk is full of other data" (D42). Test in Task 10 (`TestPlanCleanup`).
 8. **PMM Server runs as an arbitrary UID in group 0** (OpenShift, `docker run --user`). Expected: pmm-managed can write the collector config, and the collector starts. Check in Task 6 (Step 6, on a Feature Build).
 9. **A record whose timestamp is years old, in the future or missing, and a backfilled file whose lines span months.** Expected: the first is stored in today's partition, with the original time kept (D42), or at the time the node read it when it has none (D49); the second is stored under its own dates, and the batch does not fail on the number of partitions. Tests in Task 8 (`TestContractTimestampWindow`, `TestContractBackfillAcrossManyDays`).
 
@@ -72,19 +72,21 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
 **Interfaces:**
 - Produces `/usr/local/percona/pmm/tools/otelcol` on every client package, and on the server image through the tarball.
-- `build/otelcol/build.sh` is the one recipe for the binary: it installs the builder at the version pinned in the script, runs it on `manifest.yaml`, which pins every module, and leaves the binary in `./_build/otelcol`. `build-client-binary` and the CI workflow both call it, so the binary CI tests is built the way the shipped one is.
+- `build/otelcol/build.sh` is the one recipe for the binary: it installs the builder at the version pinned in the script, runs it on `manifest.yaml`, which pins every module, and leaves the binary in `./_build/otelcol`. `build-client-binary` and the CI workflow both call it, so CI tests the binary that ships.
 
 - [ ] **Step 1: Spike: pick the collector release and check what the design assumes [I].** Use the latest collector release at implementation time, with core modules at the matching `v1.x`/`v0.x` pair from its release notes. Check each point below and write the result in the PR description. Point 1 needs a build with OCB; the others can use the upstream `otelcol-contrib` binary of that release and the qan-api2 test ClickHouse (`cd qan-api2 && make start-clickhouse`). Tasks 5 and 8 rely on them, and Task 8 turns points 3–7 into CI tests.
   1. OCB accepts a `providers:` list in the manifest, and a binary built with only the `file` provider loads `--config=<path>` (D39).
-  2. The `clickhouse` and `otlphttp` exporters accept `sending_queue` with `storage`, `sizer: bytes`, and the exporter helper's batching inside it. Record the exact key names at that version (`sending_queue.batch` with a flush timeout and a size limit in recent releases).
+  2. The `clickhouse` and `otlphttp` exporters accept `sending_queue` with `storage`, `sizer: bytes`, and the exporter helper's batching inside it. Record the exact key names at that version.
   3. `retry_on_failure.max_elapsed_time: 0` means "never give up" (D41).
   4. Batching happens after the disk queue: send records, kill the collector with SIGKILL inside the flush timeout while ClickHouse is unreachable, start it again, and every record that was answered 200 arrives (D41).
   5. With the queue full, the OTLP receiver answers with a retryable status (429 or 503), not 200, so node collectors keep the data.
   6. The collector starts and stays up while ClickHouse is unreachable (`create_schema: false`).
-  7. What the exporter does with a batch ClickHouse **rejects** (D48): send one as a user without the INSERT grant, and one that spans more days than `max_partitions_per_insert_block`. Record the `type` and `exception` of the refused insert in `system.query_log`, and that an `INSERT … SELECT … WHERE 0` is refused without the grant and stores nothing with it. Task 9 relies on both; without them it reads `SHOW GRANTS` as the writer and reports no refused inserts.
-     - The exporter reports the error as permanent: the batch is dropped at once and counted. `max_elapsed_time` stays 0.
-     - It retries every error: Task 5 renders `max_elapsed_time: 1h`, so a rejected batch is dropped and counted after an hour. So is a batch retried through a longer ClickHouse outage [I]; Task 12 says so, and the roadmap owner is told.
-  8. OTTL in the `transform` processor has `Now()`, `Duration()`, time comparison and the `observed_time` path (D42, D49; without that path, Task 5 sets `time_unix_nano` from `observed_time_unix_nano`); filelog's `include_file_record_number` sets `log.file.record_number` (D43).
+  7. What the exporter does with a batch ClickHouse **rejects** (D48): send one as a user without the INSERT grant, and one that spans more days than `max_partitions_per_insert_block`.
+     - If it reports the error as permanent, the batch is dropped at once and counted, and `max_elapsed_time` stays 0.
+     - If it retries every error, Task 5 renders `max_elapsed_time: 1h`: a rejected batch is dropped and counted after an hour, and so is one retried through a longer ClickHouse outage [I]. Task 12 says so; tell the roadmap owner.
+
+     Record also how the refused insert appears in `system.query_log`, and that `INSERT … SELECT … WHERE 0` is refused without the grant and stores nothing with it. Task 9 relies on both; without them it reads `SHOW GRANTS` as the writer and reports no refused inserts.
+  8. OTTL in the `transform` processor has `Now()`, `Duration()`, time comparison, `error_mode: ignore` and the `observed_time` path (D42, D49; without that path, Task 5 sets `time_unix_nano` from `observed_time_unix_nano`); filelog's `include_file_record_number` sets `log.file.record_number` (D43).
 
   If point 2 or 4 fails, D41's fallback applies: the `batch` processor goes back in front of the exporter (and into the list in Step 2), and the docs say that up to 5 s of acknowledged records can be lost on a hard kill. Tell the roadmap owner before going on: D31's wording changes.
 - [ ] **Step 2: Write the component check.** `check-components.sh <binary>` runs `<binary> components`, extracts the component names, sorts them, and `diff`s them against `expected-components.txt`. The expected list:
@@ -95,7 +97,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `providers: file` [I: that `components` prints providers at the pinned version; if it doesn't, the script runs the binary with `--config=env:PMM_NO_SUCH_VAR` and expects it to refuse the scheme]
 
   It exits non-zero on any difference. There is no `batch` processor: both collectors batch in the exporter, after the disk queue (D41).
-- [ ] **Step 3: Run it against the prototype's `otelcol-contrib` 0.148.0.** Expected: FAIL. The diff lists hundreds of extra components.
+- [ ] **Step 3: Run it against the prototype's `otelcol-contrib` 0.148.0.** Expected: FAIL, with hundreds of extra components.
 - [ ] **Step 4: Write `manifest.yaml` and `build.sh`.**
   - `dist.name: otelcol`, `dist.output_path: ./_build`.
   - One `gomod:` line per component above, all at the release chosen in Step 1, and `providers:` with the `file` provider only.
@@ -117,13 +119,13 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `build/ansible/roles/clickhouse/files/users.d/otel.xml`
   - `qan-api2/otel_users_test.go`
 - Modify:
-  - `build/ansible/roles/clickhouse/tasks/main.yml`: create `/etc/clickhouse-server/users.d` and copy the drop-in to `users.d/otel.xml`, owner `pmm`, group `root`, mode 0640, next to the task that makes `/etc/clickhouse-server` group-writable (:106-115). ClickHouse runs under the container's UID, which is in group 0.
+  - `build/ansible/roles/clickhouse/tasks/main.yml`: create `/etc/clickhouse-server/users.d` and copy the drop-in to `users.d/otel.xml`, owner `pmm`, group `root`, mode 0640, next to the task that makes `/etc/clickhouse-server` group-writable (:106-115).
   - `qan-api2/Makefile` (`start-clickhouse`, :43-60):
     - mount the one file `../build/ansible/roles/clickhouse/files/users.d/otel.xml` at `/etc/clickhouse-server/users.d/otel.xml:ro`. Not the whole directory: the image writes `users.d/default-user.xml` when `CLICKHOUSE_USER` is set [I, upstream image];
     - add `-e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1`, so the tests' `default` user can run `SHOW GRANTS` and create a user [I, upstream image; if the image ignores it, mount a test-only drop-in that sets `<access_management>1</access_management>` for `default`].
   - `managed/utils/secrets/secrets.go` (names :59-67, `catalog` :127-186): two credentials.
   - `build/docker/server/entrypoint.sh` (:165-167): add both value variables to the `unset` list.
-  - `managed/utils/envvars/parser.go` (:121-127): add `PMM_CLICKHOUSE_OTEL_DATABASE`, `PMM_CLICKHOUSE_OTEL_WRITER_USER`, `PMM_CLICKHOUSE_OTEL_WRITER_PASSWORD`, `PMM_CLICKHOUSE_OTEL_READER_USER` and `PMM_CLICKHOUSE_OTEL_READER_PASSWORD` to the ClickHouse case. The `_FILE` names come from `secrets.EnvVarNames()` (:82). The "unknown environment variable" warning (:370) prints the name only; today it puts `KEY=value` into the container's log and pmm-managed.log.
+  - `managed/utils/envvars/parser.go` (:121-127): add `PMM_CLICKHOUSE_OTEL_DATABASE` and the two `_USER` and two `_PASSWORD` variables of the Interfaces below to the ClickHouse case. The `_FILE` names come from `secrets.EnvVarNames()` (:82). The "unknown environment variable" warning (:370) prints the name only; today it logs `KEY=value`.
   - `managed/cmd/pmm-managed-init/main.go`: `checkOtelDatabase`, appended to `errs` next to the ClickHouse config check (:66-77).
 - Test:
   - `managed/utils/secrets/secrets_test.go`
@@ -131,12 +133,12 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `managed/cmd/pmm-managed-init/main_test.go`
 
 **Interfaces:**
-- Produces the users `otel_writer` and `otel_reader`, both with `password_sha256_hex` of their own name and networks `::1`, `127.0.0.1`, as for the existing `grafana` user (`default-users.xml:121-135`). Generated passwords for every built-in ClickHouse user are a follow-up (D34).
+- Produces the users `otel_writer` and `otel_reader`, both with `password_sha256_hex` of their own name and networks `::1`, `127.0.0.1`, as for the existing `grafana` user (`default-users.xml:121-135`).
   - `otel_writer`: profile `otel_writer`, `GRANT INSERT ON otel.*`. The profile also sets `max_partitions_per_insert_block` to 400: retention can be 365 days, and one batch of a backfilled file may hold more than the default 100 days [I: the setting's name and default; `TestContractBackfillAcrossManyDays` in Task 8 checks the effect].
   - `otel_reader`: profile `otel_reader` (`readonly=1`, `max_execution_time` changeable in readonly, the same as the `datasource` profile at `default-users.xml:27-34`), `GRANT SELECT ON otel.*`.
   - Both profiles: `max_memory_usage` 1073741824 and `max_execution_time` 60. These values are provisional until PMM-15592.
   - The built-in drop-in grants on the database `otel`; another name is for an external ClickHouse (Task 12).
-- Produces `func checkOtelDatabase(name string, builtIn bool) error` in `pmm-managed-init`, called with `PMM_CLICKHOUSE_OTEL_DATABASE` and whether `PMM_DISABLE_BUILTIN_CLICKHOUSE` is unset, so a bad name stops the container at start (D48). An empty name passes. A name that does not match `^[A-Za-z_][A-Za-z0-9_]*$` gets `PMM_CLICKHOUSE_OTEL_DATABASE: invalid database name '<name>'`. A name other than `otel` with the built-in ClickHouse, whose users could not insert into it, gets `PMM_CLICKHOUSE_OTEL_DATABASE: the built-in ClickHouse supports only the database 'otel'`.
+- Produces `func checkOtelDatabase(name string, builtIn bool) error` in `pmm-managed-init`, called with `PMM_CLICKHOUSE_OTEL_DATABASE` and `!disableInternalClickhouse` (:66), so a bad name stops the container at start (D48). An empty name passes. A name that does not match `^[A-Za-z_][A-Za-z0-9_]*$` gets `PMM_CLICKHOUSE_OTEL_DATABASE: invalid database name '<name>'`. A name other than `otel` with the built-in ClickHouse, whose users have no grant on it, gets `PMM_CLICKHOUSE_OTEL_DATABASE: the built-in ClickHouse supports only the database 'otel'`.
 - Produces two catalog entries, resolved by `pmm-managed-init secrets` like the others:
 
   | `secrets.Name` | File in `/run/pmm/secrets` and in `PMM_SECRETS_DIR` | File variable | Value variable | Default |
@@ -164,7 +166,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `cd qan-api2 && make test-env-down test-env-up && go test -run TestOtelUsers .` Expected: FAIL, "There is no user `otel_writer`".
   - `cd managed && go test ./utils/secrets/ ./utils/envvars/ ./cmd/pmm-managed-init/`. Expected: FAIL: the new `TestPrepare` cases find no link, the parser warns about unknown variables, and `checkOtelDatabase` is undefined.
 - [ ] **Step 3: Implement.** Write `users.d/otel.xml` with the two profiles and two users, the Makefile changes and the Ansible tasks. Add the two catalog entries, the entrypoint `unset` names, the parser names and warning, and `checkOtelDatabase`.
-- [ ] **Step 4: Run them again.** Same commands. Expected: PASS. `TestOtelUsers` runs in CI in `.github/workflows/qan-api2.yml`, whose `make test-env-up` starts the container. On a Feature Build, check that the built-in server loaded the drop-in: `docker exec <container> clickhouse-client --user otel_writer --password otel_writer --query 'SELECT 1'` prints 1 [I: that it reads `users.d` next to its `users.xml` symlink].
+- [ ] **Step 4: Run them again.** Same commands. Expected: PASS. On a Feature Build, check that the built-in server loaded the drop-in: `docker exec <container> clickhouse-client --user otel_writer --password otel_writer --query 'SELECT 1'` prints 1 [I: that it reads `users.d` next to its `users.xml` symlink].
 - [ ] **Step 5: Commit.**
   ```bash
   git add build/ansible/roles/clickhouse build/docker/server/entrypoint.sh qan-api2/Makefile qan-api2/otel_users_test.go managed/utils managed/cmd/pmm-managed-init
@@ -193,11 +195,10 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 - Produces:
   - `type replicatedDB struct { name, rowsTable string }` in `pmmdb.go`. `readCopy`, `fixPmm` and `replaceCopy` take it in place of the bare database name, and `createDB` becomes `createDB(dsn string, db replicatedDB, clusterName string, nodes []chNode) error`. QAN passes `{name: <PMM_CLICKHOUSE_DATABASE>, rowsTable: "metrics"}`, OTEL passes `{name: <PMM_CLICKHOUSE_OTEL_DATABASE>, rowsTable: "logs"}`. `runPmmRepairLoop(ctx, nodes, dbs []replicatedDB)` repairs each one on the HA leader.
   - `func RunOtel(dsn string, templateData map[string]any, isCluster bool, clusterName string) error` in package `migrations`. It expects the DSN's database to exist. It uses `x-migrations-table=otel_schema_migrations`, with the cluster engine for that table set as `addSchemaMigrationsParams` does (:62-76).
-  - `func setupOtelDB(ctx context.Context, dsn string, db replicatedDB, isCluster bool, clusterName string, nodes []chNode) error` in `qan-api2/oteldb.go`: replace the DSN's database with `db.name`, connect, call `createDB` only when the connection fails with error 81, as `NewDB` does (`db.go:71-76`), then `migrations.RunOtel`. So a database that exists needs neither every replica to answer nor the right to create one. It is safe to repeat.
+  - `func setupOtelDB(ctx context.Context, dsn string, db replicatedDB, isCluster bool, clusterName string, nodes []chNode) error` in `qan-api2/oteldb.go`: replace the DSN's database with `db.name`, connect, call `createDB` only when the connection fails with error 81, as `NewDB` does (`db.go:71-76`), then `migrations.RunOtel`. So an existing database needs neither every replica to answer nor the right to create one.
   - `func runOtelSetupLoop(ctx context.Context, retry time.Duration, setup func(context.Context) error)` in `oteldb.go`: call `setup` until it succeeds, waiting `retry` (one minute in `main`) between attempts, and log an error only when it differs from the previous one. `main` starts it in a goroutine **after** `NewDB` has returned. So a failure of the otel chain is logged, never exits qan-api2, and is retried (D46); pmm-managed reports the missing schema (Task 9).
-  - `setupOtelDB` first returns `invalid otel database name '<name>'` when the name does not match `^[A-Za-z_][A-Za-z0-9_]*$`, because it goes into DDL. The loop logs it and QAN runs on; `pmm-managed-init` refuses such a name earlier (Task 2).
   - Table `logs` in that database:
-    - the upstream exporter's columns: `Timestamp DateTime64(9)`, `TimestampTime DateTime DEFAULT toDateTime(Timestamp)`, `TraceId`, `SpanId`, `TraceFlags`, `SeverityText`, `SeverityNumber`, `ServiceName`, `Body`, `ResourceSchemaUrl`, `ResourceAttributes Map(LowCardinality(String), String)`, `ScopeSchemaUrl`, `ScopeName`, `ScopeVersion`, `ScopeAttributes`, `LogAttributes`, with the upstream codecs and indexes (copy them from the pinned exporter's `internal/sqltemplates`);
+    - the upstream exporter's columns, codecs and indexes, copied from the pinned exporter's `internal/sqltemplates`: `Timestamp DateTime64(9)`, `TimestampTime DateTime DEFAULT toDateTime(Timestamp)`, `Body`, `ResourceAttributes Map(LowCardinality(String), String)`, `LogAttributes` and the rest;
     - plus `PmmNodeId LowCardinality(String) MATERIALIZED ResourceAttributes['pmm.node_id']` and `PmmServiceId LowCardinality(String) MATERIALIZED ResourceAttributes['pmm.service_id']`;
     - plus `PatternHash UInt64 MATERIALIZED <logpatterns.HashExpr("Body")> CODEC(ZSTD(1))`, written out literally in `01_logs.up.sql` and not in the sort key (D27, ADR-04);
     - plus `RecordNumber UInt64 MATERIALIZED toUInt64OrZero(LogAttributes['log.file.record_number'])`, not in the sort key: the position of the line in its file, which filelog sets (D43; plan 02). It is 0 for journald and OTLP records;
@@ -211,7 +212,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     - `func Expr(column string) string`: nested `replaceRegexpAll(…)` over the rules, wrapped in `substringUTF8(…, 1, 200)`, with string literals quoted as the prototype's `sqlString` does (`:` written as `\x3A`, because clickhouse-go reads `{…:…}` as a named parameter);
     - `func HashExpr(column string) string`: `cityHash64(` + `Expr(column)` + `)`.
 
-- [ ] **Step 1: Write the failing tests.** In `qan-api2/migrations/otel_test.go` (package `migrations`). Its helper `otelTestDB(t, name) (string, *sqlx.DB)` drops and creates the database `name` through `clickhouse://default:clickhouse@127.0.0.1:19000/default`, returns the new database's DSN and a connection to it, and drops the database in `t.Cleanup`.
+- [ ] **Step 1: Write the failing tests.** `qan-api2/migrations/otel_test.go` (package `migrations`) has a helper: `otelTestDB(t, name) (string, *sqlx.DB)` drops and creates the database `name` through `clickhouse://default:clickhouse@127.0.0.1:19000/default`, returns the new database's DSN and a connection to it, and drops the database in `t.Cleanup`.
 
   `TestRunOtelCreatesLogs`, on `otelTestDB(t, "otel_test_logs")` with `data := map[string]any{"engine": GetEngine(false)}`:
   - `RunOtel(dsn, data, false, "")` succeeds twice;
@@ -228,7 +229,6 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   In `qan-api2/oteldb_test.go` (package `main`):
   - `TestSetupOtelDBCreatesAndMigrates`: with `testNode(t, "otel_setup_test")` for cleanup, `setupOtelDB(ctx, dsn, replicatedDB{name: "otel_setup_test", rowsTable: "logs"}, false, "", nil)` twice; `otel_setup_test.logs` exists and both calls return nil.
   - `TestRunOtelSetupLoopRetriesUntilSuccess`: a `setup` that fails twice and then succeeds is called exactly three times, with a 1 ms retry interval, and the loop returns. A second case cancels the context while `setup` keeps failing and expects the loop to return.
-  - `TestSetupOtelDBRefusesABadName`: for `otel;drop`, `1otel` and the empty string, `setupOtelDB` returns `invalid otel database name '<name>'` and creates nothing.
   - `TestReadCopyCountsTheRankingTable`: a database with a two-row `logs` table; `readCopy(ctx, node, replicatedDB{name: db, rowsTable: "logs"})` returns `rows: 2`. Update the existing `readCopy`, `fixPmm` and `createDB` tests (`pmmdb_test.go:108-140`, `db_test.go:120-138`) for the new argument.
 - [ ] **Step 2: Run them.** `cd qan-api2 && go test -run 'TestRunOtel|TestPattern|TestSetupOtelDB|TestReadCopy' . ./migrations/` and `go test ./utils/logpatterns/` from the repo root. Expected: FAIL, `undefined: RunOtel`, `undefined: setupOtelDB` and `undefined: logpatterns`.
 - [ ] **Step 3: Implement.** Write the migration, `RunOtel`, `replicatedDB` and its callers, `setupOtelDB`, the loop and the flag. `NewDB` (`db.go:42-112`) changes only in what it passes to `createDB` (:76): it still exits on a QAN migration error, and it never sees the otel chain.
@@ -280,7 +280,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     - `MaxDiskGB: 0`: `invalid argument: otel.max_disk_gb: should be at least 1`;
     - `DiskWatermarkPercent: 96`: `invalid argument: otel.disk_watermark_percent: should be between 50 and 95`.
 
-  The existing `Defaults` subtest (:38-57) gains the four OTEL defaults and `CollectorEnabled: new(models.OtelOnForNewInstalls)`, because its database is a new install.
+  The existing `Defaults` subtest (:38-57) gains the four OTEL defaults and `CollectorEnabled: new(models.OtelOnForNewInstalls)`: its database is a new install.
 
   In `managed/models/database_test.go`, add `TestSeedOtelDefault`:
   - a new install (`testdb.Open(t, models.SkipFixtures, nil)`) has a non-nil `Otel.CollectorEnabled` equal to `models.OtelOnForNewInstalls`;
@@ -310,7 +310,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `managed/services/otel/server_config.go`
   - `managed/services/otel/server_config_test.go`
   - `managed/services/otel/testdata/server-config.golden.yaml`
-- Modify: `.github/workflows/otelcol.yml` (Task 1): after the build, run `sudo mkdir -p /srv/otelcol/server-queue`, in case `file_storage` checks its directory when validating [I], and `_build/otelcol validate --config managed/services/otel/testdata/server-config.golden.yaml`.
+- Modify: `.github/workflows/otelcol.yml` (Task 1): after the build, run `sudo mkdir -p /srv/otelcol/server-queue`, the directory the golden config names, and `_build/otelcol validate --config managed/services/otel/testdata/server-config.golden.yaml`.
 
 **Interfaces:**
 - Consumes the key names and behaviour recorded in Task 1, Step 1.
@@ -320,7 +320,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `func escapeConfmap(s string) string`, which replaces `$` with `$$`. It is applied to every string that comes from env, files or settings.
 - Config content:
   - `receivers.otlp.protocols.http.endpoint` = `ReceiverEndpoint` (`127.0.0.1:4318`). No `grpc` key.
-  - Processors, in this order: `memory_limiter` (`check_interval: 1s`, `limit_mib: 256`), then `transform/timestamp`, then `transform/redact`, both with `error_mode: ignore`, so a statement that fails on one record doesn't fail the batch [I]. No `batch` processor (D41).
+  - Processors, in this order: `memory_limiter` (`check_interval: 1s`, `limit_mib: 256`), then `transform/timestamp`, then `transform/redact`, both with `error_mode: ignore`, so one record's failing statement doesn't fail the batch [I: Task 1, Step 1, point 8]. No `batch` processor (D41).
   - `transform/timestamp` (D42, D49), `log_statements`, context `log`, with `<H>` = `LogsRetentionDays` × 24 [I: function and path names; Task 1, Step 1, point 8]:
     - `delete_key(attributes, "pmm.original_timestamp")`, so a sender can't set it;
     - `set(time, observed_time) where time_unix_nano == 0`, then `set(time, Now()) where time_unix_nano == 0` for a sender that set neither;
@@ -356,7 +356,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `TestServerCollectorConfigTimestampWindow`: with `LogsRetentionDays: 3`, the `transform/timestamp` statements contain `Duration("72h")` and `Duration("24h")`.
 - [ ] **Step 2: Run them.** `cd managed && go test ./services/otel/ -run ServerCollectorConfig`. Expected: FAIL, the package does not exist.
 - [ ] **Step 3: Implement `ServerCollectorConfig`** with typed structs, one per config section.
-- [ ] **Step 4: Run them again.** Same command. Expected: PASS. Then add the `validate` step to the workflow and check that it is green: the pinned binary accepts the golden config. Task 8 proves that the timestamp window, the redaction regexes, `$$1` and the disk queue behave as intended in the real collector.
+- [ ] **Step 4: Run them again.** Same command. Expected: PASS. Then add the `validate` step to the workflow and check that it is green: the pinned binary accepts the golden config.
 - [ ] **Step 5: Commit.**
   ```bash
   git add managed/services/otel .github/workflows/otelcol.yml
@@ -396,12 +396,12 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     redirect_stderr = true
     ```
     The collector logs to stderr, so `redirect_stderr` is what fills the log file. `startretries = 1000` is qan-api2's value, for the same reason: ClickHouse may not be ready at boot.
-  - `func (s *Service) UpdateOtelCollector(settings *models.Settings) (bool, error)`: under `supervisordConfigsM`, render only this template, and call `saveConfigAndReload("otel-collector", …)` (:601) when it differs from the file. When it doesn't, skip that function, which logs every unchanged call at Info (:613-615) and would on each pass of Task 6b's loop, and call `reload` only if `ProgramStatus` is `ERROR`: supervisord has not loaded the program, because pmm-managed stopped between the write and the reload. It returns whether the file changed.
+  - `func (s *Service) UpdateOtelCollector(settings *models.Settings) (bool, error)`: under `supervisordConfigsM`, render only this template, and return `saveConfigAndReload("otel-collector", …)` (:601) when it differs from the file. When it doesn't, it returns `false` without calling that function, which logs every unchanged call at Info (:613-615) and would on each pass of Task 6b's loop.
   - **The file is never removed; `autostart` carries the state.** A change of `autostart` changes the file, so `reload` (:432-447) runs `supervisorctl reread` and `update otel-collector`. supervisord then stops the group, loads the new definition, and starts it only if `autostart` is true [I: supervisor 4.2.4; Step 1 tests it]. That is the start path and the stop path (F17).
-  - `func (s *Service) ProgramStatus(ctx context.Context, program string) string`: the second word of `supervisorctl status <program>`: `RUNNING`, `BACKOFF`, …, `ERROR` for a program supervisord doesn't know, "" without output. `GetStatus` needs it (Task 9, D48): `ProgramState` (:185) is true for `STARTING` and `BACKOFF` too (:199-201).
+  - `func (s *Service) ProgramStatus(ctx context.Context, program string) string`: the second word of `supervisorctl status <program>`: `RUNNING`, `BACKOFF` and so on, or "" without output. `GetStatus` needs it (Task 9, D48): `ProgramState` (:185) is true for `STARTING` and `BACKOFF` too (:199-201).
   - `UpdateConfiguration` does not write this program: Task 6b's service is its only writer, and a pause or resume re-renders no other program.
 
-- [ ] **Step 1: Check the supervisord behaviour the design rests on [I].** Add a subtest to `TestDevContainer` (`supervisord_test.go:153`), which runs against the real supervisord 4.2.4 wherever PMM's supervisord is present: in the dev container, and in CI in `.github/workflows/managed.yml`, which runs the managed tests inside it:
+- [ ] **Step 1: Check the supervisord behaviour the design rests on [I].** Add a subtest to `TestDevContainer` (`supervisord_test.go:153`), which runs against the real supervisord 4.2.4 in the dev container, and in CI in `.github/workflows/managed.yml`:
   - `AutostartToggle`: with `saveConfigAndReload`, write a program `t-otel-toggle` (`command = /usr/bin/sleep 600`, `autostart = true`, `startsecs = 0`); `ProgramState` is `true`. Write it again with `autostart = false`; `ProgramState` is a non-nil `false`. Write it with `autostart = true` again; `ProgramState` is `true`. The subtest removes its file and runs `update` in a `defer` of its own, as the `UpdateConfiguration` subtest does (:177-192).
 
   Run it in the dev container (`make env-up`): `docker exec -u root pmm-server go test ./managed/services/supervisord/ -run TestDevContainer`. Expected: PASS. If the second assertion fails (the program keeps running), `UpdateOtelCollector` also runs `supervisorctl stop otel-collector` when the program should not run; add that to Step 4 and to the tests below.
@@ -410,11 +410,10 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `TestConfigOtelCollectorAutostart`: `marshalConfig` renders `autostart = true` for settings with `CollectorEnabled: new(true)`, and `autostart = false` for the same settings with `IngestPaused: true`.
   - `TestUpdateOtelCollector`, with a temp config directory and a fake `supervisorctl` that appends its arguments to a file (extend `fakeSupervisorctl`, :248-262, with that one line):
     - first call, enabled: returns `true`; the file has `autostart = true`; the recorded calls are exactly `reread` and `update otel-collector`;
-    - same settings again: returns `false`; the only further call is `status otel-collector`;
-    - the same, with the fake printing `otel-collector: ERROR (no such process)`: `reread` and `update otel-collector` again;
+    - same settings again: returns `false`; no further call;
     - disabled: returns `true`; the file is still there, with `autostart = false`; `reread` and `update otel-collector` again.
   - `TestUpdateConfigurationSkipsOtelCollector`: after `UpdateConfiguration(settings)` on a temp directory with the fake `supervisorctl`, there is no `otel-collector.ini`.
-  - `TestProgramStatus`, with the status lines of `TestProgramRunningStatuses` (:265-295): `RUNNING`, `BACKOFF`, `ERROR` for "no such process", and "" for no output.
+  - `TestProgramStatus`, with the status lines of `TestProgramRunningStatuses` (:265-295): `RUNNING`, `BACKOFF`, and "" for no output.
 - [ ] **Step 3: Run them.** `cd managed && go test ./services/supervisord/`. Expected: FAIL.
 - [ ] **Step 4: Implement** the template, the param, `UpdateOtelCollector`, `ProgramStatus`, the skip, and the Ansible tasks.
 - [ ] **Step 5: Run them again.** Same command. Expected: PASS.
@@ -448,7 +447,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `ServerCollectorConfig` (Task 5);
   - `models.GetSettings`, and the `OtelSettings` fields `CollectorEnabled`, `IngestPaused`, `MaxDiskGB` and `LogsRetentionDays` (Task 4);
   - the credential `secrets.ClickHouseOtelWriterPassword` (Task 2). Nothing here reads a password from the environment;
-  - from `supervisord.Service`, in the `supervisordService` interface in `deps.go`: `UpdateOtelCollector(settings *models.Settings) (bool, error)` (Task 6), and, as they exist on `main`, `RestartSupervisedService(ctx context.Context, serviceName string) error` (`supervisord.go:217`) and `ProgramState(ctx context.Context, program string) *bool` (:185).
+  - from `supervisord.Service`, in the `supervisordService` interface in `deps.go`: `UpdateOtelCollector` (Task 6) and, as they exist on `main`, `RestartSupervisedService` (`supervisord.go:217`) and `ProgramState` (:185).
 - Produces:
   - `func New(params Params) *Service`, with `Params{DB *reform.DB; Supervisord supervisordService; StateUpdater stateUpdater; ConfigPath string; ClickHouse ServerConfigParams}`. `stateUpdater` is `RequestStateUpdate(ctx context.Context, pmmAgentID string)` in `deps.go`. `ClickHouse` holds the fixed part of the config; the service fills `QueueBytes` and `LogsRetentionDays` from the settings.
   - `func (s *Service) UpdateConfiguration(ctx context.Context, settings *models.Settings) error`. Under the service's own mutex, which the API path and the loop share:
@@ -526,8 +525,8 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
 **Interfaces:**
 - Consumes `ServerCollectorConfig` (Task 5), the `otelcol` binary (Task 1), `migrations.RunOtel` (Task 3) and the `otel_writer` profile and grant (Task 2).
-- Every test here is named `TestContract…`. It is skipped when `PMM_OTEL_CONTRACT_BINARY` or `PMM_OTEL_CONTRACT_CLICKHOUSE` is unset, which is the case in `managed.yml`, and fails when either is set but unusable. `PMM_OTEL_CONTRACT_CLICKHOUSE` is the DSN of a user that may create databases and users.
-- Produces `package oteltest`, for the contract tests of every plan: `func NewContractDB(t *testing.T) *ContractDB`, with the fields `AdminDSN`, `WriterDSN`, `ReaderDSN` and `Database`. It skips the test when `PMM_OTEL_CONTRACT_CLICKHOUSE` is unset. It creates a database `otel_contract_<random>` and runs `migrations.RunOtel` on it, so no test depends on a database another one made, and the configurable name is exercised (D46). It creates a writer and a reader with random names, the password ``p$a'"#ss${env:HOME}${file:/etc/hostname}``, the profiles `otel_writer` and `otel_reader` from the drop-in that `start-clickhouse` mounts (Task 2), and the grants `SHOW GRANTS` prints for those two users, rewritten for the new users and database: a host connection can't log in as the loopback-only users themselves. `t.Cleanup` drops all three.
+- Every test here is named `TestContract…`. It is skipped where `PMM_OTEL_CONTRACT_BINARY` or `PMM_OTEL_CONTRACT_CLICKHOUSE` is unset, as in `managed.yml`, and fails when either is set but unusable. `PMM_OTEL_CONTRACT_CLICKHOUSE` is the DSN of a user that may create databases and users.
+- Produces `package oteltest`, for the contract tests of every plan: `func NewContractDB(t *testing.T) *ContractDB`, with the fields `AdminDSN`, `WriterDSN`, `ReaderDSN` and `Database`. It skips the test when `PMM_OTEL_CONTRACT_CLICKHOUSE` is unset. It creates a database `otel_contract_<random>` and runs `migrations.RunOtel` on it, so no test depends on another's database, and the configurable name is exercised (D46). It creates a writer and a reader with random names, the password ``p$a'"#ss${env:HOME}${file:/etc/hostname}``, the profiles `otel_writer` and `otel_reader` from the drop-in that `start-clickhouse` mounts (Task 2), and the grants `SHOW GRANTS` prints for the built-in `otel_writer` and `otel_reader`, rewritten for the new users and database: a host connection can't log in as the loopback-only users themselves. `t.Cleanup` drops all three.
 - Test helpers in `contract_test.go`:
   - `startCollector(t, db, params) *collector`: skip without `PMM_OTEL_CONTRACT_BINARY`; take the user, password and database from `db.WriterDSN`; render the config with free ports for the receiver and telemetry endpoints and a temp `QueueDir`, and start the binary. `stop()` sends SIGINT and waits up to 30 s; `kill()` sends SIGKILL. `t.Cleanup` stops a collector that still runs. The command is not bound to the test context: cancelling one kills with SIGKILL, which would turn every graceful stop into a crash.
   - `newProxy(t, target) *proxy`: a TCP forwarder inside the test, with `close()` (stop listening and cut every connection) and `open()` (listen again on the same port). The collector's `ClickHouseAddr` is the proxy, so a test takes ClickHouse away and gives it back without touching the container.
@@ -546,11 +545,11 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     - `# known-gaps`: personal data and free-text secrets that the patterns don't cover. The test asserts they pass through unmasked, so the docs can list exactly what redaction misses.
   - `TestContractQueueSurvivesRestart`: close the proxy; POST 100 records `queue-<uuid>-<n>`, each answered 200; `stop()`; start a second collector on the same `QueueDir`; open the proxy. Within 60 s all 100 bodies are stored. Duplicates are allowed (D31), gaps are not.
   - `TestContractQueueSurvivesKill`: the same, with `kill()` straight after the last 200. This is what fails if batching sits in front of the queue (D41).
-  - `TestContractLongOutage`: POST 100 records, close the proxy for 11 minutes while posting 10 more every minute, open it. Within 2 minutes every record is stored. 11 minutes is longer than D32's 10-minute outage.
+  - `TestContractLongOutage`: POST 100 records, close the proxy for 11 minutes, longer than D32's outage, while posting 10 more every minute, open it. Within 2 minutes every record is stored.
   - `TestContractFullQueueRefuses`: a collector with `QueueBytes` of 256 KiB and the proxy closed. POST 1 KiB records until one is refused, at most 2,000; assert that one was refused and that its status is 429 or 503. Open the proxy; every record that was answered 200 is stored.
   - `TestContractTimestampWindow`, with `LogsRetentionDays: 7`: four records: 400 days old, 3 days ahead, 2 days old, and one with no timestamp and an observed time 2 hours old. The first two are stored with a `Timestamp` less than 5 minutes from `now64()` and a `pmm.original_timestamp` attribute equal to the time sent; the third keeps its timestamp; the fourth has its observed time as `Timestamp` (D49). Neither of the last two has the attribute.
   - `TestContractBackfillAcrossManyDays`, with `LogsRetentionDays: 365`: one request with 150 records, one per day going back 150 days. It is answered 200 and all 150 are stored under their own dates. This fails without the writer profile's `max_partitions_per_insert_block` (Task 2).
-  - `TestContractRejectedBatchDoesNotBlock` (D48): the same request with the writer moved to the `default` profile, so ClickHouse refuses it, and 10 s later 10 records dated now. Within 60 s the 10 are stored, and `system.query_log` has a refused insert of the writer with a non-empty `exception`.
+  - `TestContractRejectedBatchDoesNotBlock` (D48): the same request and retention, with the writer moved to the `default` profile, so ClickHouse refuses it; 10 s later, 10 records dated now. Within 60 s the 10 are stored, and `system.query_log` has the writer's refused insert with its `exception`.
 - [ ] **Step 2: Prove the tests can fail.** Run each against a scratch copy of the generator's output with the change it covers taken out, and record the failures in the PR:
   - without `transform/redact`: `TestContractRedactionAndSchema` fails on the secrets;
   - with `max_elapsed_time: 300s`: `TestContractLongOutage` loses records;
@@ -585,19 +584,19 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `rpc GetStatus(GetStatusRequest) returns (GetStatusResponse)` at `GET /v1/otel/status`. The response: `bool collector_enabled = 1; bool collector_running = 2; bool ingest_paused = 3; string ingest_paused_reason = 4; uint64 disk_bytes = 5; float disk_used_percent = 6; string last_error = 7;`.
   - `rpc Purge(PurgeRequest) returns (PurgeResponse)` at `POST /v1/otel:purge`. It truncates exactly the tables in `dataTables`, each with `TRUNCATE TABLE <db>.<table> SETTINGS max_table_size_to_drop = 0` (D42): the server default of 50 GB (`build/ansible/roles/clickhouse/files/default-config.xml:1298-1306`) would refuse a larger table [I: the setting is accepted per query on 26.3; `TestContractCleaner` in Task 10 checks it].
   - `var dataTables = []string{"logs"}` in `managed/services/otel/tables.go`. Plan 05 appends its trace tables in a task of its own (D45). Purge and the cleaner use only this list, so `otel_schema_migrations` is never touched.
-  - `type ClickHouse interface { QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row; ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error); QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) }` in `deps.go`. The existing ClickHouse client (`main.go:1130`) satisfies it. Its DSN names the QAN database, so every statement here names the otel database explicitly, from `--clickhouse-otel-name` (Task 6b).
+  - `type ClickHouse interface` in `deps.go`, with the `QueryRowContext`, `ExecContext` and `QueryContext` methods of `*sql.DB`. The existing ClickHouse client (`main.go:1130`) satisfies it. Its DSN names the QAN database, so every statement here names the otel database explicitly, from `--clickhouse-otel-name` (Task 6b).
   - `type writerProbe interface { Probe(ctx context.Context) error }` in `deps.go`: as the writer, runs `INSERT INTO <db>.logs (Body) SELECT '' WHERE 0`, with a 5 s timeout. It stores nothing and needs the INSERT grant, which a login does not prove (D48) [I: Task 1, Step 1, point 7].
-  - `collector_running` is true only when `ProgramStatus(ctx, "otel-collector")` is `RUNNING` (Task 6; added to `supervisordService`), so a collector that keeps failing to start is not reported as running (D48).
+  - `collector_running` is true only when `ProgramStatus(ctx, "otel-collector")` is `RUNNING` (Task 6; added to `supervisordService`), not while it keeps failing to start (D48).
   - `disk_used_percent` comes from the disks in the storage policy of `<db>.logs`, not from the literal disk `default`, which an external ClickHouse may not use for this table: `SELECT sum(free_space), sum(total_space) FROM system.disks WHERE name IN (SELECT arrayJoin(disks) FROM system.storage_policies WHERE policy_name = (SELECT storage_policy FROM system.tables WHERE database = ? AND name = 'logs'))` [I: the column names; `TestContractCleaner` in Task 10 runs it on 26.3]. With a total of 0 the percentage is 0.
   - `last_error` is the first of these that applies:
     1. "the `<db>` schema is missing in ClickHouse; see qan-api2.log", when `system.tables` has no `<db>.logs` (D46);
-    2. "`<user>` cannot insert into `<db>.logs`: <error>", when the probe fails; the error tells a refused login, a missing grant and an unreachable server apart;
+    2. "`<user>` cannot insert into `<db>.logs`: <error>", when the probe fails;
     3. "ClickHouse refused <n> inserts in the last 10 minutes: <exception>" (D48), from `SELECT count(), argMax(exception, event_time) FROM system.query_log WHERE event_time > now() - INTERVAL 10 MINUTE AND user = ? AND query_kind = 'Insert' AND exception != ''` for the writer, on a cluster through `clusterAllReplicas` as in Task 10. A failure of this query is ignored: an external ClickHouse may keep no query log [I: Task 1, Step 1, point 7];
     4. "ClickHouse reports no disk for `<db>.logs`", when the disk query's total is 0 (D49);
     5. `Service.LastError()` (Task 6b).
   - Every ClickHouse call uses a context with a 10 s timeout.
 
-- [ ] **Step 1: Write the failing tests** (`grpc_test.go`, with `go-sqlmock` standing in for ClickHouse and for PostgreSQL, and mockery mocks for the probe and supervisord). sqlmock fails a test on any statement that was not expected:
+- [ ] **Step 1: Write the failing tests** (`grpc_test.go`, with `go-sqlmock` standing in for ClickHouse and for PostgreSQL, and mockery mocks for the probe and supervisord):
   - `TestGetStatusSumsOtelParts`: expect `SELECT sum(bytes_on_disk) FROM system.parts WHERE database = ? AND active` with the argument `otel` → 1024, the schema check → 1, the query-log query with the argument `otel_writer` → 0, and the disk query → free 25, total 100; `ProgramStatus` returns `RUNNING`. Assert `DiskBytes == 1024`, `DiskUsedPercent == 75`, `CollectorRunning` and an empty `LastError`. With `BACKOFF`, `CollectorRunning` is false.
   - `TestGetStatusReportsWriterProbeFailure`: `Probe` returns `errors.New("code: 497")`; `LastError` is "otel_writer cannot insert into otel.logs: code: 497".
   - `TestGetStatusReportsRefusedInserts`: the query-log query returns 3 and "Too many partitions"; `LastError` is "ClickHouse refused 3 inserts in the last 10 minutes: Too many partitions". When that query fails, `LastError` is empty.
@@ -609,7 +608,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 - [ ] **Step 3: Implement.** Write the proto, run `make gen`, then write the handlers, the registration and the auth rule. Add `TestResolveRule` cases `{http.MethodGet, "/v1/otel/status", admin}` and `{http.MethodPost, "/v1/otel:purge", admin}`.
 - [ ] **Step 4: Run them again.** Same command: PASS. Then the api-test, against a Feature Build:
   - `GET /v1/otel/status` as Admin gets 200 and its `collector_enabled` equals the one in `GET /v1/server/settings`; as a Viewer it gets 403.
-  - Purge: turn the collector off (the helper from Task 7), poll the status until `collector_running` is false, POST `/v1/otel:purge` as Admin, and assert `disk_bytes` is 0. With the collector running, PMM Server's own logs would refill the table between the two calls.
+  - Purge: turn the collector off (the helper from Task 7), poll the status until `collector_running` is false, POST `/v1/otel:purge` as Admin, and assert `disk_bytes` is 0. A running collector would refill the table.
 - [ ] **Step 5: Commit.**
   ```bash
   git add api/otel api/Makefile managed .mockery.yaml api-tests/otel
@@ -632,9 +631,9 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
 **Interfaces:**
 - Produces, in `managed/models`:
-  - `func GetSettingsForUpdate(tx *reform.TX) (*Settings, error)`: `SELECT settings FROM settings FOR UPDATE`. It takes a `*reform.TX`, so it can't be called outside a transaction.
+  - `func GetSettingsForUpdate(tx *reform.TX) (*Settings, error)`: `SELECT settings FROM settings FOR UPDATE`.
   - `func SetOtelIngestPaused(tx *reform.TX, paused bool, reason string) error`: read with `GetSettingsForUpdate`, change only `otel.ingest_paused` and `otel.ingest_paused_reason`, save.
-  - `UpdateSettings` clears the pause and its reason when it raises `max_disk_gb` or `disk_watermark_percent`. The cleaner's next pass pauses again if usage is still over the new limit, so ingest resumes when a raised limit allows it (D49).
+  - `UpdateSettings` clears the pause and its reason when it raises `max_disk_gb` or `disk_watermark_percent`; the cleaner's next pass pauses again if usage is still over the new limit (D49).
   - Every path that reads the row and saves all of it takes the same lock, so none can write back a row read before a pause or resume was committed:
     - `UpdateSettings` selects `FOR UPDATE`. Its callers all run in a transaction: `managed/services/server/server.go:155-161` and `:652-703`, and `managed/models/role_helpers.go:205`.
     - the startup fill and `seedOtelDefault` (Task 4) in `migrateDB`, and the telemetry UUID write, use `GetSettingsForUpdate`;
@@ -786,7 +785,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
       }
   }
   ```
-  In "watermark drops only as many as needed" the disk is 90 % used and one 1 GB drop brings it to 80 %, which is not above the watermark. In "disk full of other data" it is 95 % used and dropping `d2` would leave 93 %. In "no margin" dropping `d1` would leave 80 %, not under 72 %. In "paused for the cap" the 10 GB are over 90 % of the cap. In "not counted twice" 2 GB are already on their way out, so the disk counts as 70 % used.
+  In "no margin" dropping `d1` would leave 80 %, not under 72 %. In "not counted twice" 2 GB are on their way out, so the disk counts as 70 % used.
 
   In `cleaner_test.go`, with `go-sqlmock` for both databases:
   - `TestCleanerDropsWithSizeLimitOff`: one partition past retention; the only write statement is exactly `ALTER TABLE otel.logs DROP PARTITION ID '20261001' SETTINGS max_partition_size_to_drop = 0`.
@@ -798,9 +797,9 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `TestSettingsWritersLockTheRow` (`go-sqlmock`): `UpdateSettings`, `SetOtelIngestPaused` and `SetPMMServerID` each read with `SELECT settings FROM settings FOR UPDATE`. A plain `SELECT settings FROM settings` in any of them fails the test.
   - `TestSetOtelIngestPausedKeepsOtherSettings` (`go-sqlmock`): the row holds a retention of 3 days; after `SetOtelIngestPaused(tx, true, "x")` the saved JSON still has it.
   - `TestUpdateSettingsClearsPauseWhenALimitIsRaised` (`go-sqlmock`): the row holds a pause and `max_disk_gb` 10. A change to 11 saves `"ingest_paused":false` and an empty reason; a change to 9, and a change of the retention only, save the pause as it was.
-  - In `TestSettings`, which already uses the real database, the subtest "a pause survives a concurrent settings change": one transaction calls `SetOtelIngestPaused(true, "x")` and stays open; a second, in a goroutine, calls `UpdateSettings` with a retention change; the test waits until `pg_locks` shows a lock that is not granted, commits the first, waits for the second, and reads the row: the pause and the retention change are both stored. Row locking is PostgreSQL's behaviour, so this one needs the database.
+  - In `TestSettings`, the subtest "a pause survives a concurrent settings change": one transaction calls `SetOtelIngestPaused(true, "x")` and stays open; a second, in a goroutine, calls `UpdateSettings` with a retention change; the test waits until `pg_locks` shows a lock that is not granted, commits the first, waits for the second, and reads the row: the pause and the retention change are both stored. Row locking is PostgreSQL's behaviour, so this one needs the database.
 
-  In `contract_test.go`, `TestContractCleaner`, on the real ClickHouse with sqlmock for PostgreSQL: insert rows into three daily partitions of the test database, run one cleaner pass with a retention of 1 day, and assert the two old partitions are gone and today's is left. Then run `Purge` and assert the table is empty. This is what catches a column name or a `SETTINGS` clause that 26.3 doesn't accept.
+  In `contract_test.go`, `TestContractCleaner`, on the real ClickHouse with sqlmock for PostgreSQL: insert rows into three daily partitions of a `NewContractDB` database, run one cleaner pass with a retention of 1 day, and assert the two old partitions are gone and today's is left. Then run `Purge` and assert the table is empty.
 - [ ] **Step 3: Run them.** `cd managed && go test ./services/otel/ ./models/ -run 'PlanCleanup|Cleaner|Settings'`. Expected: FAIL.
 - [ ] **Step 4: Implement** `PlanCleanup` and the `Cleaner` (queries, drops, the settings write, metrics), the locking reads, and register the leader service.
 - [ ] **Step 5: Run them again.** Same command, then `make prepare-pr`, then the contract workflow. Expected: PASS.
@@ -824,7 +823,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `charts/pmm-ha/README.md` and `Chart.yaml` (version bump).
 
 **Interfaces:**
-- Consumes the env names from the roadmap's Shared contract and Task 2's catalog. PMM Server gets the two passwords as files: the secret's password keys are mounted read-only at `/etc/pmm-otel`, and `PMM_CLICKHOUSE_OTEL_WRITER_PASSWORD_FILE` and `PMM_CLICKHOUSE_OTEL_READER_PASSWORD_FILE` name them. Never as value variables: an image older than 3.13.0 logs every variable it doesn't know with its value (`managed/utils/envvars/parser.go:370`).
+- Consumes the env names from the roadmap's Shared contract and Task 2's catalog. PMM Server gets the two passwords as files: the secret's password keys are mounted read-only at `/etc/pmm-otel`, and the two `PMM_CLICKHOUSE_OTEL_*_PASSWORD_FILE` variables name them. Never as value variables: an image older than 3.13.0 logs every variable it doesn't know with its value (`managed/utils/envvars/parser.go:370`).
 - Produces:
   - **The ClickHouse users**, in one drop-in: `otel_writer` and `otel_reader` (names from values, checked with `pmm.clickhouse.validateIdentifier` and against the other users, :8-12), the two profiles of Task 2, networks from `clickhouse.users.networks.ip`, and grants `INSERT` and `SELECT` on `` `<db>`.* ``. `<db>` is `pmmEnv.PMM_CLICKHOUSE_OTEL_DATABASE`, default `otel`, checked with `pmm.clickhouse.validateIdentifier`.
   - **Without `offlineRender`:** the drop-in is always rendered, so OTEL can be turned on in Settings with no chart change (ADR-25). The passwords follow the data source password exactly: the value if set, else the one in the chart-managed secret `<fullname>-clickhouse-otel` read back with `lookup`, else `randAlphaNum 32` memoised on `.Values`. The secret holds the four `PMM_CLICKHOUSE_OTEL_*` keys; the drop-in holds the SHA-256 of each password; PMM Server takes the user names from it as variables and mounts the passwords.
@@ -833,7 +832,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - **Shards:** the render fails when `otel.enabled` is `true` and `clickhouse.cluster.shards` is above 1, as it does for backups (:13-16): `logs` is not a distributed table, so each shard would hold a part of the logs.
 
 - [ ] **Step 1: Write the failing tests** (`charts/pmm-ha/tests/otel_test.yaml`, helm-unittest, in the style of `tests/clickhouse-user_test.yaml` and `tests/offline-render_test.yaml`):
-  - default values: no `PMM_ENABLE_OTEL` in the StatefulSet; the drop-in has both users with `password_sha256_hex` and the grants on `` `otel`.* ``; the secret `<fullname>-clickhouse-otel` has four keys; the StatefulSet reads the two user names from it, mounts its two password keys at `/etc/pmm-otel` and sets the two `_FILE` variables to those files; here and in every case below, none of its containers has `PMM_CLICKHOUSE_OTEL_WRITER_PASSWORD` or `PMM_CLICKHOUSE_OTEL_READER_PASSWORD`;
+  - default values: no `PMM_ENABLE_OTEL` in the StatefulSet; the drop-in has both users with `password_sha256_hex` and the grants on `` `otel`.* ``; the secret `<fullname>-clickhouse-otel` has four keys; the StatefulSet reads the two user names from it, mounts its two password keys at `/etc/pmm-otel` and sets the two `_FILE` variables to those files; here and in every case below, none of its containers has a `PMM_CLICKHOUSE_OTEL_*_PASSWORD` variable;
   - an existing `<fullname>-clickhouse-otel` secret (through `kubernetesProvider`): the drop-in's hash is the SHA-256 of the stored password;
   - `otel.enabled: false` renders `PMM_ENABLE_OTEL` as `"false"`, and `true` as `"true"`;
   - `pmmEnv.PMM_CLICKHOUSE_OTEL_DATABASE: logs2` puts `` `logs2`.* `` in both grants; `a;b` fails the render;
@@ -865,16 +864,16 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `documentation/api/`: the status and purge endpoints, and the `otel` block of the settings (PR template checkbox).
   - `documentation/docs/release-notes/next.md`: one entry per ticket under `## 📈 Improvements`.
 
-Each part goes into the PR of the task it documents (D36). The docs are published from the release branch, so merging them to `main` publishes nothing before 3.13.0 ships.
+Each part goes into the PR of the task it documents (D36).
 
 - [ ] **Step 1: Write the section page.** It covers what plan 01 ships:
   - what the Technical Preview is, and how to turn it on and off: Settings, `PMM_ENABLE_OTEL`, the Helm value `otel.enabled`;
   - the default: off after an upgrade, and for new installs whatever `OtelOnForNewInstalls` is at 3.13.0 code freeze (ADR-25);
-  - retention, the size cap and the watermark; when ingest pauses, including "the disk is full of other data", and how it resumes;
+  - retention, the size cap and the watermark; when ingest pauses, including "the disk is full of other data", and how it resumes; Purge deletes what is stored, not what is still queued;
   - delivery is at least once: nothing is lost across restarts and while ClickHouse is unreachable for less than the queues hold, a batch ClickHouse rejects is dropped and counted, and a retry can store a line twice (D31, D41, D48). If D41's fallback applied, say what a hard kill can lose; if retries stop after an hour (Task 1, Step 1, point 7), say that too;
   - a record whose time is older than the retention or more than a day ahead is stored at the time PMM Server received it (D42); a line with no time of its own is stored at the time the node read it (D49);
   - redaction is best-effort: what it masks and what it doesn't, from Task 8's corpus;
-  - external ClickHouse: the database and the two users to create, their grants, `PMM_CLICKHOUSE_OTEL_DATABASE` for two PMM Servers on one ClickHouse, and what `GET /v1/otel/status` shows when one is missing;
+  - external ClickHouse: the database and the two users to create, their grants and the writer's `max_partitions_per_insert_block`, `PMM_CLICKHOUSE_OTEL_DATABASE` for two PMM Servers on one ClickHouse, and what `GET /v1/otel/status` shows when one is missing;
   - `/otlp/` accepts OpenTelemetry data from Admin credentials. This replaces the statement in the 3.8.0 and 3.8.1 release notes that PMM accepts no inbound OpenTelemetry traffic (F18);
   - downgrade: the `otel` database stays in place, unused. After a downgrade to a release before 3.13.0 and a later upgrade, OTEL is off and its settings are back at their defaults; the stored logs are kept.
 - [ ] **Step 2: Update the other pages and write the release-note entries**, each linking to the section page.

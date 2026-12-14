@@ -2,14 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Admins search, filter, chart and read logs on a native PMM UI page built with `@percona/peak-ui`, without going through Grafana. The page ships in 3.13.0 (D36) and:
-- shows a severity histogram;
-- groups lines into patterns, with counts and what is new (D27; Task 7, in the release after 3.13.0);
-- filters by node, PMM service, app, source, severity and text, with counts;
-- has a details pane with surrounding lines;
-- tails live;
-- has shareable URLs;
-- links to service dashboards and QAN.
+**Goal:** Admins search, filter, chart and read logs on a native PMM UI page built with `@percona/peak-ui`, without going through Grafana. The page ships in 3.13.0 (D36) with a severity histogram, filters with counts (node, PMM service, app, source, severity, text), a details pane with surrounding lines, a live tail, shareable URLs, and links to service dashboards and QAN. Grouping lines into patterns (D27; Task 7) follows in the release after.
 
 The same API becomes the LBAC-enforced read path in plan 06.
 
@@ -18,7 +11,6 @@ The same API becomes the LBAC-enforced read path in plan 06.
 - The PMM UI page `/logs` uses TanStack Query hooks over that API and peak-ui components: `Table`, `DetailsPane`, `useDetailsPaneNavigation`, `EmptyState`, `Chip`, `CodeBlock` and the illustrations. Filter values sit outside a form, so their controls are MUI `Autocomplete` and MUI X `DateTimePicker` (peak-ui `llms.txt`, "Not exported: use MUI").
 - All filter state lives in the URL through `useTableUrlState` (`ui/AGENTS.md`, Tables).
 - The page follows the RTA overview page (`ui/apps/pmm/src/pages/rta/overview/`) and the alerts page (`ui/apps/pmm/src/pages/alerting/status/`).
-- It is Admin-only in this phase (ADR-23). Plan 06 opens it to other roles once `otel.access_roles_enabled` is on (D50).
 
 **Tech Stack:** Go (pmm-managed, clickhouse-go), protobuf/grpc-gateway, React, MUI v7, `@percona/peak-ui` (`workspace:*` in the monorepo), `@mui/x-charts` 9 (already a dependency of the app, D51), TanStack Query, Vitest.
 
@@ -43,11 +35,11 @@ The roadmap's constraints apply, together with `ui/AGENTS.md` and peak-ui's `AGE
 
 **Query safety:**
 - Clients send structured filters only, never SQL. No identifier, operator or SQL fragment comes from a request: the builder takes them from fixed lists.
-- Every value is a ClickHouse query parameter: a `{name:Type}` placeholder in the SQL and a `clickhouse.Named` argument. The server receives the values apart from the SQL text and parses each as its declared type [I: Task 1, Step 1 checks it with the pinned clickhouse-go over `database/sql`].
-- The builder never uses `?` placeholders: clickhouse-go formats those into the SQL text on the client (`bind.go`, read at v2.51.0; `go.mod` pins v2.52.0).
+- Every value is a ClickHouse query parameter: a `{name:Type}` placeholder in the SQL and a `clickhouse.Named` argument. The server receives the values apart from the SQL text and parses each as its declared type [I: read at clickhouse-go v2.51.0, `go.mod` pins v2.52.0; `TestContractSearchHostileValues` proves it. If the driver can't, stop and report: these two lines become "client-side escaping by clickhouse-go", and Review Focus 3 keeps only its literal-match half].
+- The builder never uses `?` placeholders: clickhouse-go formats those into the SQL text on the client (`bind.go`).
 - Every query has a time range: at most 31 days, and `end` after `start`. `Search` alone also takes a request without `end`, which has no upper time bound (the live tail, D53). `Context` reads at most 24 hours on each side of its line.
 - Every query runs as the reader user, which can only `SELECT` on the otel database (plan 01, Task 2).
-- One deadline of 25 s bounds each RPC, from its arrival: the wait for one of the pool's 8 connections and every query it runs. nginx sets no `proxy_read_timeout` on `location /v1/` (`build/ansible/roles/nginx/files/conf.d/pmm.conf:349-353`) and gives up after its default of 60 s [I]. Past the deadline the RPC returns `DeadlineExceeded`, "the query took too long: narrow the time range or add a filter". `SETTINGS max_execution_time = 30` on every query is for a cancellation that doesn't reach ClickHouse. One `Facets` call runs at most 2 of its queries at a time.
+- One deadline of 25 s bounds each RPC: the wait for one of the pool's 8 connections and every query it runs. nginx sets no `proxy_read_timeout` on `location /v1/` (`build/ansible/roles/nginx/files/conf.d/pmm.conf:349-353`) and gives up after its default, 60 s [I]. Past the deadline the RPC returns `DeadlineExceeded`, "the query took too long: narrow the time range or add a filter". `SETTINGS max_execution_time = 30` on each query covers a cancellation that doesn't reach ClickHouse. One `Facets` call runs at most 2 of its queries at a time.
 - Every UI request passes TanStack Query's `signal` to axios, so a changed filter or a closed page cancels the running ClickHouse query [I: Task 2b checks it in `system.processes`].
 
 **Limits:**
@@ -57,15 +49,13 @@ The roadmap's constraints apply, together with `ui/AGENTS.md` and peak-ui's `AGE
 - The `apps` facet returns at most 50 values. The node, service and source lists come from inventory, plus the ids that have rows in the range, and are not cut (Task 2).
 
 **Reading order** (D43, ADR-04):
-- Rows are ordered and paged on `(Timestamp, RecordNumber, EventId)`. `RecordNumber` is the line's number in its file, so lines of one file that share a timestamp come back in file order. `EventId` only makes the key unique.
-- journald records have no record number (it is 0), so `EventId` decides among journald lines with equal timestamps.
-- A log source is identified by `ResourceAttributes['pmm.log_source_id']` (ADR-27), for file and journald sources alike and across rotated file names. Records pushed over OTLP have none.
+- Rows are ordered and paged on `(Timestamp, RecordNumber, EventId)`. `RecordNumber` is the line's number in its file, so lines of one file that share a timestamp come back in file order. `EventId` only makes the key unique; it decides among journald lines with equal timestamps, whose record number is 0.
+- A log source is identified by `ResourceAttributes['pmm.log_source_id']` (ADR-27), for file and journald sources alike, across rotated file names. Records pushed over OTLP have none.
 
 **Wire format:**
-- `api.ts` wraps every `/v1` call in `axios-case-converter`, which renames the keys of every object, map keys included. An attribute key such as `log.file.path`, or a `counts` key such as `SEVERITY_ERROR`, would not arrive as sent. The logs API module therefore sends and reads its payloads as they are on the wire, with `RAW_REQUEST` and `RAW_RESPONSE` (`ui/apps/pmm/src/api/inventory.utils.ts:27-34`, which Inventory uses for the same reason), and maps field names by hand. Map keys are never changed.
+- `api.ts` wraps every `/v1` call in `axios-case-converter`, which renames the keys of every object, map keys included. An attribute key such as `log.file.path`, or a `counts` key such as `SEVERITY_ERROR`, would not arrive as sent. The logs API module therefore sends and reads its payloads as they are on the wire, with `RAW_REQUEST` and `RAW_RESPONSE` (`ui/apps/pmm/src/api/inventory.utils.ts:27-34`), and maps field names by hand. Map keys are never changed.
 - grpc-gateway sends `uint64` as a JSON string. Counts are converted with `Number()` in the mapper; pattern hashes (Task 7) stay strings.
 - Timestamps are RFC 3339 strings with nanoseconds. The UI formats them for display, and sends one back (`Context`) as the string it received, never through `Date` or a number.
-- Cursors are opaque strings that only the server builds and reads.
 
 **Severity classes** follow OTel `SeverityNumber` ranges:
 
@@ -81,7 +71,7 @@ The roadmap's constraints apply, together with `ui/AGENTS.md` and peak-ui's `AGE
 
 A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`), in filters, URLs, histogram keys and facet values; UNKNOWN is `SEVERITY_UNSPECIFIED`.
 
-**Phase 1 access:** rule `"/v1/logs": admin`, and the page uses `<Page roles={[OrgRole.Admin]}>`.
+**Phase 1 access** (ADR-23): rule `"/v1/logs": admin`, and the page uses `<Page roles={[OrgRole.Admin]}>`. Plan 06 opens it to other roles once `otel.access_roles_enabled` is on (D50).
 
 **UI rules:**
 - peak-ui components first, MUI for the rest. No ad-hoc CSS.
@@ -92,15 +82,13 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
 
 **UI commands.** Run `cd ui && make setup` once. Each UI task gives its `vitest` command, and ends with `cd ui && make format-check lint check-types test`, which is what CI runs (`.github/workflows/ui.yml`).
 
-**Docs:** every PR that changes what users see carries its part of the docs page and its `release-notes/next.md` entry (Task 6b; root `AGENTS.md`, "User documentation").
-
 ## Review Focus
 
 1. **A log line of 64 KiB, or one with no newline at all.** Expected: the list response carries its first 2,048 characters with `body_truncated`, the table shows one line (CSS ellipsis, no layout break), and the details pane shows the whole body, fetched by `Context`, in a wrapping `CodeBlock`. Tests in Task 1 (`TestSearchListRecordsAreTruncated`) and Task 4 (`renders truncated body in table and full body in pane`).
 2. **Many lines sharing the same nanosecond timestamp across a page boundary.** Expected: no duplicates and no gaps when loading older pages, and lines of one file in file order. Tests in Task 1, on a real ClickHouse in CI (`TestContractSearchPages`, `TestContractSearchOrdersTiesByRecordNumber`).
 3. **A search text or a filter value with `%`, `_`, `'`, `\`, `?`, `{x:String}` or `; DROP TABLE`.** Expected: a literal, case-insensitive substring match, and the value never appears in the SQL the server logs. Test in Task 1, on a real ClickHouse in CI (`TestContractSearchHostileValues`).
 4. **OTEL disabled, or no data yet.** Expected: the page shows the "turned off" illustration linking to Settings → OTEL, or the "nothing found" illustration, never an error. Test in Task 3 (`shows disabled state`, `shows empty state`).
-5. **Live tail left running for hours, idle or through a burst faster than it polls** (D53). Expected: an idle tail keeps its rows; a line that arrives up to 60 seconds behind the newest one shown appears, once; at most 1,000 rows stay in the table; it pauses while the tab is hidden; and when more lines arrive than it shows, it says that it skipped some and links to them. Tests in Task 5 (`live tail keeps its rows through empty ticks`, `live tail shows a late row once`, `live tail caps rows`, `pauses when hidden`, `live tail reports skipped lines`).
+5. **Live tail left running for hours, idle or through a burst faster than it polls** (D53). Expected: an idle tail keeps its rows; a line up to 60 seconds behind the newest one shown appears, once; at most 1,000 rows stay in the table; it pauses while the tab is hidden; and when more lines arrive than it shows, it says so and links to them. Tests in Task 5 (`live tail keeps its rows through empty ticks`, `live tail shows a late row once`, `live tail caps rows`, `live tail reports skipped lines`).
 6. **A source whose file rotated, and a journald source.** Expected: the source filter and "surrounding lines" follow the log source, not the file name. Tests in Task 1 (`TestContractSourceFilter`, `TestContractContextSameSourceAround`).
 7. **An install with hundreds of services.** Expected: a service added a minute ago can be picked in the filter, although it has few lines. Test in Task 2 (`TestFacetsListEverySourceOwner`).
 
@@ -115,7 +103,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   - `api-tests/logs/search_test.go`
 - Modify:
   - `api/Makefile` (register the domain the way realtimeanalytics is registered at :22,39,59,78,127)
-  - `managed/cmd/pmm-managed/main.go`: a ClickHouse pool for the reader (`newClickhouseDB`, 8 connections), and gRPC and gateway registration. The user is a new flag, `--clickhouse-otel-reader-username` (`PMM_CLICKHOUSE_OTEL_READER_USER`, default `otel_reader`); the password is `secrets.ClickHouseOtelReaderPassword`, read with `readCredential`; the database is plan 01's `--clickhouse-otel-name` (D46).
+  - `managed/cmd/pmm-managed/main.go`: a ClickHouse pool for the reader (`newClickhouseDB`, 8 connections), and gRPC and gateway registration. The user is the new flag `--clickhouse-otel-reader-username` (`PMM_CLICKHOUSE_OTEL_READER_USER`, default `otel_reader`), the password `secrets.ClickHouseOtelReaderPassword` through `readCredential`, and the database plan 01's `--clickhouse-otel-name` (D46).
   - `managed/services/grafana/auth_server.go`: `"/v1/logs": admin`
   - `.github/workflows/otelcol.yml` (plan 01, Tasks 1 and 8): add `managed/services/logs/**` to its paths and `./managed/services/logs/` to its `-run '^TestContract'` step.
 
@@ -127,7 +115,6 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
     - `source` is the log source's label from inventory: its path, or its journald units.
     - `service_type` is the string `management.v1.UniversalService.service_type` uses (`mysql`, `postgresql`, …), so the UI can build dashboard and QAN links.
     - In a list response, `body` is cut to 2,048 characters with `body_truncated` set, and both maps are empty.
-    - Strings from a log line (`body`, `severity_text`, attribute keys and values) are made valid UTF-8 in the query: one invalid byte in a proto3 `string` fails the whole response [I: protobuf-go].
   - `rpc Search(SearchRequest{Filters filters = 1; uint32 limit = 2; string cursor = 3; bool full_records = 4;}) returns (SearchResponse{repeated LogRecord records = 1; string older_cursor = 2;})` at `POST /v1/logs:search`. Rows always come newest first.
     - With no `cursor`: the newest `limit` rows of the range. With the `older_cursor` of a response: the next older rows.
     - `older_cursor` is the position of the oldest row returned. It is empty when a page came back shorter than `limit`: nothing older is left.
@@ -143,38 +130,24 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
     - It filters on `TimestampTime`, `PmmNodeId IN {node_ids:Array(String)}`, `PmmServiceId IN {…}`, `ServiceName IN {…}` and `ResourceAttributes['pmm.log_source_id'] IN {…}`.
     - Severity is a set of `SeverityNumber` ranges taken from the class table. Text is a case-insensitive literal substring match on `Body`, for non-ASCII text too [I: `positionCaseInsensitiveUTF8`; `TestContractSearchTextCaseInsensitive` decides the function, and Task 2b records whether any index helps it].
     - It orders by `Timestamp, RecordNumber, EventId`, descending, and ends with `LIMIT {limit:UInt32} SETTINGS max_execution_time = 30`.
-    - A list query selects `substringUTF8(toValidUTF8(Body), 1, 2048)`, with `lengthUTF8(Body) > 2048` as `body_truncated`, and no map column. A full query passes `Body` and both maps' keys and values through `toValidUTF8` [I: the function names; `TestContractSearchReturnsLongAndBrokenBodies` decides].
+    - A list query selects `substringUTF8(toValidUTF8(Body), 1, 2048)`, with `lengthUTF8(Body) > 2048` as `body_truncated`, and no map column. `SeverityText`, a full query's `Body` and both maps' keys and values go through `toValidUTF8` too: one invalid byte in a proto3 `string` fails the whole response [I: protobuf-go, and the function names; `TestContractSearchLongAndBrokenBodies` decides].
   - `type Cursor struct { Ns int64; RecordNumber uint64; EventID string }`, base64-JSON encoded by `Encode` and `Decode` in `cursor.go`. A cursor that doesn't decode is `InvalidArgument`.
     - A page after a cursor adds `(Timestamp, RecordNumber, EventId) < (…)` and `TimestampTime <=` the cursor's second, so the `minmax` index and the partitions bound what it reads.
-    - This is keyset pagination (ADR-04): ClickHouse doesn't order rows with equal keys the same way from one query to the next, so skipping a count of rows would give duplicates and gaps.
+    - This is keyset pagination (ADR-04): skipping a count of rows would give duplicates and gaps.
   - **Stepped read.** A page doesn't sort the whole range. `Search` runs the page query with `Lower` 15 minutes below the upper bound (the server's clock when `end` is unset), then 6 hours below, then at `start`, and returns the first result that has `limit` rows, or the last one.
   - Node and service names and types are resolved through `models.FindNodesByIDs` and `models.FindServicesByIDs`, and source labels through `models.FindLogSources` (plan 02), with a 30 s cache.
   - `ClickHouse` in `deps.go` is the same small interface as in plan 01, Task 9. Unit tests use its mockery mock and assert on the SQL and the arguments `BuildSearchQuery` returns. No test passes a slice through sqlmock.
-  - A test in `contract_test.go` is named `TestContract…` and gets its own migrated database and reader user from `oteltest.NewContractDB(t)` (roadmap, Contract tests). It is skipped when `PMM_OTEL_CONTRACT_CLICKHOUSE` (an admin DSN) is unset, and never fails because `CI` is set. Fixtures, `OPTIMIZE` and `SYSTEM FLUSH LOGS` go through `AdminDSN`; the service under test uses `ReaderDSN` and `Database`.
+  - A test in `contract_test.go` is named `TestContract…` and gets its own migrated database and reader user from `oteltest.NewContractDB(t)` (roadmap, Contract tests); it is skipped when `PMM_OTEL_CONTRACT_CLICKHOUSE` is unset, whether or not `CI` is set. Fixtures, `OPTIMIZE` and `SYSTEM FLUSH LOGS` go through `AdminDSN`; the service under test uses `ReaderDSN` and `Database`.
 
-- [ ] **Step 1: Check the unverified facts.** With the pinned clickhouse-go (`go.mod`) over `database/sql`, against the qan-api2 test ClickHouse:
-  - a query with `{ids:Array(String)}`, `{text:String}`, `{ns:Int64}` and `{n:UInt32}` placeholders and `clickhouse.Named` arguments returns the right rows;
-  - after `SYSTEM FLUSH LOGS`, its `system.query_log.query` holds the placeholders, not the values.
-
-  If the driver can't do that, stop and report: the first two Query-safety lines change to "client-side escaping by clickhouse-go", and Review Focus 3 keeps only the literal-match half.
-- [ ] **Step 2: Write the failing tests.**
+- [ ] **Step 1: Write the failing tests.**
   ```go
   // Unit tests, no ClickHouse.
-  func TestBuildSearchQueryUsesParameters(t *testing.T) {
-      q, args, err := BuildSearchQuery(SearchParams{Database: "logs2", Filters: &logsv1.Filters{Start: ts(t0), End: ts(t1), ServiceIds: []string{"s1"}, Text: "x' OR 1=1 --"}, Limit: 200, Lower: t0})
-      require.NoError(t, err)
-      assert.Contains(t, q, "FROM logs2.logs")
-      assert.NotContains(t, q, "OR 1=1")
-      assert.NotContains(t, q, "?")
-      assert.Contains(t, q, "{text:String}")
-      assert.Contains(t, args, clickhouse.Named("text", "x' OR 1=1 --"))
-      assert.Contains(t, q, "SETTINGS max_execution_time = 30")
-  }
+  func TestBuildSearchQueryUsesParameters(t *testing.T) { /* Database "logs2", Text "x' OR 1=1 --": the SQL has "FROM logs2.logs", "{text:String}" and "SETTINGS max_execution_time = 30", and neither "?" nor "OR 1=1"; the arguments hold clickhouse.Named("text", "x' OR 1=1 --") */ }
   func TestBuildSearchQueryBoundsByCursor(t *testing.T) { /* TimestampTime <= the cursor's second and tuple <, descending */ }
   func TestCursorRoundTrip(t *testing.T) { /* Ns above 2^53 and RecordNumber = MaxUint64 survive Encode/Decode */ }
   func TestSearchRejectsBadCursor(t *testing.T) { /* "abc" → InvalidArgument */ }
   func TestSearchRejectsMissingOrLongRange(t *testing.T) { /* no start → InvalidArgument; 32 days → InvalidArgument; no end → no upper TimestampTime bound */ }
-  func TestSearchDeadlineBoundsTheRPC(t *testing.T) { /* a 50 ms deadline and a mock whose first query blocks until its context ends: DeadlineExceeded with the message, and no second step */ }
+  func TestSearchDeadlineBoundsTheRPC(t *testing.T) { /* a 50 ms deadline, and a first query that blocks until its context ends: DeadlineExceeded with the message, no second step */ }
   func TestSearchLimitCapped(t *testing.T) { /* limit 5000 → 1000; with full_records → 200 */ }
   func TestSearchListRecordsAreTruncated(t *testing.T) { /* list query selects the cut body and no map; Full selects both maps */ }
   func TestSearchWidensWindow(t *testing.T) { /* 15-minute step returns 3 of 200 rows → a second query at 6 hours; a full first step → one query */ }
@@ -188,23 +161,19 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   func TestContractSearchOrdersTiesByRecordNumber(t *testing.T) { /* 5 lines of one file, same timestamp, record numbers 1..5, inserted shuffled: Search returns 5..1, Context returns 1..5 */ }
   func TestContractSearchHostileValues(t *testing.T) { /* bodies and ids holding % _ ' \ ? {x:String} "; DROP TABLE logs" NUL newline: each is found by itself and only by itself, the table keeps its row count, and the reader's queries in system.query_log (the fixture's INSERT runs as the admin) show none of the values */ }
   func TestContractSearchTextCaseInsensitive(t *testing.T) { /* "error" finds "ERROR"; "ошибка" finds "ОШИБКА"; a body with invalid UTF-8 doesn't fail the query */ }
-  func TestContractSearchReturnsLongAndBrokenBodies(t *testing.T) { /* a body of 3,000 two-byte characters, and a body and an attribute value with the bytes 0xFF 0xFE: Search, with and without full_records, and Context return them, proto.Marshal accepts each response, the list body is 2,048 characters with body_truncated, and paging goes on past both rows */ }
+  func TestContractSearchLongAndBrokenBodies(t *testing.T) { /* a body of 3,000 two-byte characters, and a body and an attribute value with the bytes 0xFF 0xFE: Search, with and without full_records, and Context return them, proto.Marshal accepts each response, the list body is 2,048 characters with body_truncated, and paging goes on past both rows */ }
   func TestContractSearchSteppedEqualsSingle(t *testing.T) { /* sparse and dense fixtures: the stepped read returns the rows one query over the whole range returns */ }
   func TestContractSourceFilter(t *testing.T) { /* a file source with rows under error.log and error.log.1, and a journald source with no log.file.path: filtering by each log_source_id returns that source's rows, all of them */ }
   func TestContractContextSameSourceAround(t *testing.T) { /* two sources with interleaved lines; context for a line next to a rotation returns its neighbours from both file names of its own source, none from the other, in time order (no timestamp is shared across the rotation, where record numbers restart); the journald source works too */ }
   ```
-- [ ] **Step 3: Run them**, from the repo root. `make gen && go test ./managed/services/logs/`. Expected: FAIL. Then, after `make -C qan-api2 start-clickhouse`: `PMM_OTEL_CONTRACT_CLICKHOUSE="clickhouse://default:clickhouse@127.0.0.1:19000/default" go test -count=1 -run '^TestContract' ./managed/services/logs/`. Expected: FAIL.
-- [ ] **Step 4: Implement** the proto, the query builder, the cursor, the service, the pool, the registration and the workflow step.
-- [ ] **Step 5: Run them again.** Same commands, then `make prepare-pr`. Expected: PASS, and the `otelcol.yml` run on the PR shows this package's `TestContract…` tests as run. Then run the api-test against a Feature Build; it turns `otel.collector_enabled` on and restores the settings in `t.Cleanup`:
+- [ ] **Step 2: Run them**, from the repo root. `make gen && go test ./managed/services/logs/`. Expected: FAIL. Then, after `make -C qan-api2 start-clickhouse`: `PMM_OTEL_CONTRACT_CLICKHOUSE="clickhouse://default:clickhouse@127.0.0.1:19000/default" go test -count=1 -run '^TestContract' ./managed/services/logs/`. Expected: FAIL.
+- [ ] **Step 3: Implement** the proto, the query builder, the cursor, the service, the pool, the registration and the workflow step.
+- [ ] **Step 4: Run them again.** Same commands, then `make prepare-pr`. Expected: PASS, and the `otelcol.yml` run on the PR shows this package's `TestContract…` tests as run. Then run the api-test against a Feature Build; it turns `otel.collector_enabled` on and restores the settings in `t.Cleanup`:
   - search the server's own logs for the last 10 minutes, polling for up to 2 minutes, and get records with `node_name` and `log_source_id` set;
   - follow `older_cursor` once and get no row twice;
   - a Viewer gets 403;
   - a 32-day range gets 400.
-- [ ] **Step 6: Commit.**
-  ```bash
-  git add api/logs api/Makefile managed api-tests/logs .github/workflows/otelcol.yml
-  git commit -s -m "PMM-15722 Add LogsService search and context API"
-  ```
+- [ ] **Step 5: Commit.** `git add api/logs api/Makefile managed api-tests/logs .github/workflows/otelcol.yml`, then `git commit -s -m "PMM-15722 Add LogsService search and context API"`.
 
 ### Task 2: `Histogram` and `Facets`
 
@@ -217,15 +186,14 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
 - **Histogram:**
   - `rpc Histogram(HistogramRequest{Filters filters = 1;}) returns (HistogramResponse{uint32 interval_seconds = 1; repeated HistogramBucket buckets = 2;})` at `POST /v1/logs:histogram`.
   - `message HistogramBucket { google.protobuf.Timestamp start = 1; map<string,uint64> counts = 2; }`. `counts` is keyed by the class's enum name. Buckets without rows are left out; the chart draws them as zero.
-  - `func HistogramInterval(rangeDur time.Duration) time.Duration` returns the smallest of 1s, 5s, 10s, 30s, 1m, 5m, 10m, 30m, 1h, 3h, 6h, 12h and 24h that the range holds at most 119 times.
-  - Buckets start at multiples of the interval in UTC, whatever the range's start (`toStartOfInterval` [I: `TestContractHistogram` checks it]), so there are at most 120, and the first and last count only rows inside the range.
+  - `func HistogramInterval(rangeDur time.Duration) time.Duration` returns the smallest of 1s, 5s, 10s, 30s, 1m, 5m, 10m, 30m, 1h, 3h, 6h, 12h and 24h that the range holds at most 119 times. Buckets start at multiples of the interval in UTC (`toStartOfInterval` [I: `TestContractHistogram` checks it]), so an unaligned range has one more, and its first and last bucket count only rows inside the range.
 - **Facets:**
   - `rpc Facets(FacetsRequest{Filters filters = 1;}) returns (FacetsResponse{repeated FacetValue nodes = 1; repeated FacetValue services = 2; repeated FacetValue apps = 3; repeated FacetValue sources = 4; repeated FacetValue severities = 5;})` at `POST /v1/logs:facets`.
   - `message FacetValue { string value = 1; string label = 2; uint64 count = 3; }`.
   - **`nodes`, `services` and `sources` come from inventory**, not from the data: one entry for every log source in `log_sources` (`models.FindLogSources`), for the node it is on, and for the service it belongs to. `value` is the id and `label` the name (for a source: its path or units, and its node's name). The list is not cut, so a source with few lines, or none yet, can still be picked.
   - `count` is the number of matching lines in the range, from one `GROUP BY` per dimension; an entry with no lines has 0. An id with lines in the range but no inventory entry (a removed source keeps its lines until retention), or a selected one, is listed with its id as the label.
   - `apps` comes from the data (`ServiceName`): the 50 values with the most lines, plus any selected value. `severities` is the seven classes, each `value` its enum name.
-  - Each count applies every filter **except its own dimension**, the usual faceted-search rule, so a user can widen the selection.
+  - Each count applies every filter **except its own dimension**, so a user can widen the selection.
   - Plan 06 cuts all five lists to the caller's allow-list.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -235,15 +203,11 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   - `TestFacetsListEverySourceOwner`: 300 services with a log source in inventory, and lines for 2 of them: `services` has 300 entries, 298 with count 0; an id with lines and no inventory row is a 301st, labelled with its id.
   - `TestFacetsAppsCappedAt50`.
   - `TestFacetsRunTwoQueriesAtATime`.
-  - `TestContractHistogram` and `TestContractFacets` (`contract_test.go`): every query the two RPCs build runs on a real ClickHouse and returns the fixture's counts, with a file source, a rotated file and a journald source in it. The histogram's range starts and ends inside a bucket: bucket starts are multiples of the interval, and rows outside the range are not counted.
+  - `TestContractHistogram` and `TestContractFacets` (`contract_test.go`): every query the two RPCs build runs on a real ClickHouse and returns the fixture's counts, with a file source, a rotated file and a journald source in it. The histogram's range starts mid-bucket: bucket starts are multiples of the interval, and no row outside the range is counted.
 - [ ] **Step 2: Run them.** `make gen && go test ./managed/services/logs/ -run 'Histogram|Facets'`, and the contract run as in Task 1. Expected: FAIL.
 - [ ] **Step 3: Implement** both RPCs.
 - [ ] **Step 4: Run them again.** Same commands, then `make prepare-pr`. Expected: PASS.
-- [ ] **Step 5: Commit.**
-  ```bash
-  git add api/logs managed/services/logs
-  git commit -s -m "PMM-15722 Add log histogram and facets API"
-  ```
+- [ ] **Step 5: Commit.** `git add api/logs managed/services/logs`, then `git commit -s -m "PMM-15722 Add log histogram and facets API"`.
 
 ### Task 2b: Measure the explorer's own queries
 
@@ -275,18 +239,13 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - whether a query whose HTTP request was aborted leaves `system.processes`.
 
 - [ ] **Step 1: Load the table** on a development VM running a Feature Build of Tasks 1 and 2. First raise `otel.logs_retention_days` and `otel.max_disk_gb` so that the cleaner (plan 01, Task 10) drops nothing, and after the load check that `count()` is 100 million. Then run `TestExplorerQueryCost`.
-- [ ] **Step 2: Record the numbers**, and the VM's CPU, memory and disk, in the PR description and on PMM-15592.
+- [ ] **Step 2: Record the numbers** in the PR description and on PMM-15592.
 - [ ] **Step 3: Act on a miss before Task 3 starts.** Each has one remedy:
   - the source count is over budget: plan 01's chain gains a migration with `PmmLogSourceId LowCardinality(String) MATERIALIZED ResourceAttributes['pmm.log_source_id']`, and the builder uses it;
   - a 7-day page open is over budget: the page's quick ranges stop at 24 hours, and longer ranges are absolute only;
   - the first page is over budget: shorten the first step of the stepped read;
-  - an aborted request keeps running: `Search`, `Histogram` and `Facets` cancel on the gateway's context, with a test;
-  - any other query over budget: stop and report its numbers.
-- [ ] **Step 4: Commit.**
-  ```bash
-  git add managed/services/logs
-  git commit -s -m "PMM-15722 Measure the log explorer's queries"
-  ```
+  - an aborted request keeps running: `Search`, `Histogram` and `Facets` cancel on the gateway's context, with a test.
+- [ ] **Step 4: Commit.** `git add managed/services/logs`, then `git commit -s -m "PMM-15722 Measure the log explorer's queries"`.
 
 ### Task 3: Logs page, filters, and URL state
 
@@ -335,7 +294,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 - **States:**
   - OTEL turned off (`settings.otel.collectorEnabled` from `useSettings`): peak-ui `EmptyState` with `RealTimeDatabaseOffIllustration` and a link to `/settings/otel`;
   - no rows: the table's `EmptyState` with `NothingFoundIllustration`. With a service filter set it adds how that service's log is collected: `pmm-admin add … --collect-logs`, or Settings → OTEL → Log sources;
-  - an API error: an MUI `Alert` with `error.response?.data?.message`, or the axios text when the answer has none. The logs calls set `disableNotifications` (as `api/advisors.ts:106`), so there is no second toast.
+  - an API error: an MUI `Alert` with the server message (`error.response?.data?.message`).
 
 - [ ] **Step 1: Write the failing tests.**
   - `logs.wire.test.tsx`, following `pages/rta/overview/export/exportRtaQueriesToCsv.wire.test.tsx:64-73`: it sets `api.defaults.adapter` to return what the gateway puts on the wire, and reads through the hooks.
@@ -351,11 +310,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 - [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/logs src/api/logs.wire.test.tsx`. Expected: FAIL.
 - [ ] **Step 3: Implement** the API module, the mappers, the hooks, the page shell, the filters, the route and the nav entry.
 - [ ] **Step 4: Run them again.** Same command, then `cd ui && make format-check lint check-types test`. Expected: PASS.
-- [ ] **Step 5: Commit.**
-  ```bash
-  git add ui/apps/pmm/src
-  git commit -s -m "PMM-15722 Add the Logs page with filters"
-  ```
+- [ ] **Step 5: Commit.** `git add ui/apps/pmm/src`, then `git commit -s -m "PMM-15722 Add the Logs page with filters"`.
 
 ### Task 4: Histogram, log table, details pane
 
@@ -366,8 +321,8 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 
 **Interfaces:**
 - **Histogram:**
-  - a stacked `BarChart` from `@mui/x-charts`, which the app already depends on (`ui/apps/pmm/package.json:29`); peak-ui has no stacked bar chart (D51);
-  - one series per severity class, each with its `color` set from the severity tokens: the theme's default series colours are the categorical `palette.charts` ones (peak-ui `llms.txt`, Charts);
+  - a stacked `BarChart` from `@mui/x-charts`, which the app already depends on (`ui/apps/pmm/package.json:29`; D51), with one series per severity class;
+  - each series sets its `color` from the severity tokens, not the theme's default `palette.charts` colours (peak-ui `llms.txt`, Charts);
   - clicking a bar sets the `timestamp` filter to that bucket, cut to the current range;
   - a tooltip shows the counts.
 - **Table:**
@@ -396,25 +351,21 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - `context loads when pane opens`, with the request's timestamp equal to the row's string.
   - `load older appends a page`, `load older is disabled at the end`, and `load older gives way to the hint at 1,000 rows`.
   - `QAN link carries service and range`, and `no dashboard link for a record without a service`.
-- [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/logs`. Expected: FAIL. [I: that `BarChart` 9 stacks series sharing a `stack` id and reports the clicked bar; if not, use its axis click.]
+- [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/logs`. Expected: FAIL. [I: `BarChart` 9's `stack` series and bar clicks; if a bar click isn't reported, use its axis click.]
 - [ ] **Step 3: Implement** the histogram, the table and the details pane.
 - [ ] **Step 4: Run them again.** Same command, then `cd ui && make format-check lint check-types test`. Expected: PASS. Then on a Feature Build, run `pmm-qa:ui-evidence` to capture screenshots of the page in light and dark mode for the PR.
-- [ ] **Step 5: Commit.**
-  ```bash
-  git add ui/apps/pmm
-  git commit -s -m "PMM-15722 Add log histogram, table and details pane"
-  ```
+- [ ] **Step 5: Commit.** `git add ui/apps/pmm`, then `git commit -s -m "PMM-15722 Add log histogram, table and details pane"`.
 
 ### Task 5: Live tail and export
 
 **Files:**
-- Create:
-  - `ui/apps/pmm/src/pages/logs/export/exportLogs.ts` and its test, following `pages/rta/overview/export/exportRtaQueriesToCsv.ts`
-  - `ui/apps/pmm/src/hooks/api/useLogs.test.tsx`
-- Modify:
-  - `ui/apps/pmm/src/hooks/api/useLogs.ts`: `useLogsTail`
-  - `ui/apps/pmm/src/pages/rta/overview/auto-refresh-select/AutoRefreshSelect.tsx`: an optional `options` prop; it defaults to `REFRESH_INTERVAL_OPTIONS`, so RTA is unchanged
-  - `ui/apps/pmm/src/pages/logs/LogsExplorer.tsx`, `LogsExplorer.constants.ts` and `filters/LogsFilters.tsx`
+- Create, under `ui/apps/pmm/src/`:
+  - `pages/logs/export/exportLogs.ts` and its test, following `pages/rta/overview/export/exportRtaQueriesToCsv.ts`
+  - `hooks/api/useLogs.test.tsx`
+- Modify, under the same directory:
+  - `hooks/api/useLogs.ts`: `useLogsTail`
+  - `pages/rta/overview/auto-refresh-select/AutoRefreshSelect.tsx`: an optional `options` prop; it defaults to `REFRESH_INTERVAL_OPTIONS`, so RTA is unchanged
+  - `pages/logs/LogsExplorer.tsx`, `LogsExplorer.constants.ts` and `filters/LogsFilters.tsx`
 
 The API needs no change: Task 1's `Search` without `end` serves the tail, and `full_records` the export.
 
@@ -426,7 +377,7 @@ The API needs no change: Task 1's `Search` without `end` serves the tail, and `f
   - It stops while `document.visibilityState === 'hidden'`, and while the details pane is open (as `RealtimeOverview.tsx:146-160` pauses its refresh).
   - It can be on only while the range ends at `now`; an absolute range turns it off.
   - The control is `AutoRefreshSelect` with the intervals 5 s, 10 s, 30 s and 1 m, default 5 s: the server collector stores records in batches of 5 s (roadmap, Limits), so a faster poll shows nothing sooner. While the tail is on, the histogram and the facets refetch every 30 s, or at the tail's interval when that is longer.
-  - A line that arrives more than 60 seconds behind the newest one shown (a node that was offline, a retried batch; D31) is not added to the tail; it is there after a reload. The tail's help text says so.
+  - A line that arrives more than 60 seconds behind the newest one shown (a node that was offline; D31) is not added to the tail; it is there after a reload. The tail's help text says so.
 - **Export:** `exportLogs(filters, rows, format: 'csv' | 'ndjson')`, where `rows` is what the table shows (at most 1,000).
   - It reads the span of those rows again, a second wider at each end, with the other filters, `full_records` and 200 rows per request, following `older_cursor`, and keeps the records whose `event_id` the table shows. So the file holds the lines shown, with whole bodies and every attribute, and its toast names the number of lines and their time span.
   - CSV goes through `toCsvValue` and `downloadCsv` (`ui/apps/pmm/src/utils/csv.utils.ts:19-71`), which neutralise cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return. Column names are the API's field names; each attribute is a column named by its key as sent, through `sanitizeCsvCell` (:9-15), because `downloadCsv` neutralises cells, not headers.
@@ -436,7 +387,7 @@ The API needs no change: Task 1's `Search` without `end` serves the tail, and `f
   - `live tail keeps its rows through empty ticks`: ten ticks that return only rows already shown leave the table as it was.
   - `live tail shows a late row once`: the tick asks for `start` 60 s before the newest row shown, with no `end` and no cursor; its response adds a row 10 s below the newest. The table shows that row where the response has it, and no row twice.
   - `live tail caps rows`: four ticks of 300 new rows leave 1,000 rows, newest first.
-  - `a tick leaves load older alone`: a tick runs while a "Load older" is pending; that request's `signal` is not aborted, and its page is appended.
+  - `a tick leaves load older alone`: a "Load older" pending across a tick is not aborted, and its page is appended.
   - `live tail reports skipped lines`: a tick returns 1,000 rows without the row that was newest; the notice shows, and its link holds the skipped range.
   - `pauses when hidden`, and `pauses while the pane is open`.
   - `absolute range disables live tail`.
@@ -448,11 +399,7 @@ The API needs no change: Task 1's `Search` without `end` serves the tail, and `f
 - [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/logs src/hooks/api src/pages/rta/overview/auto-refresh-select`. Expected: FAIL.
 - [ ] **Step 3: Implement** the live tail and the export.
 - [ ] **Step 4: Run them again.** Same command, then `cd ui && make format-check lint check-types test`. Expected: PASS. Then on a Feature Build, leave the tail on for 10 minutes on the server's own logs and compare its lines with a fresh search of the same range: no gap.
-- [ ] **Step 5: Commit.**
-  ```bash
-  git add ui/apps/pmm/src
-  git commit -s -m "PMM-15722 Add live tail and export to Logs"
-  ```
+- [ ] **Step 5: Commit.** `git add ui/apps/pmm/src`, then `git commit -s -m "PMM-15722 Add live tail and export to Logs"`.
 
 ### Task 6: Links into the explorer
 
@@ -476,7 +423,7 @@ A dashboard runs inside the Grafana iframe, so a plain link to `/pmm-ui/logs` wo
 
 - [ ] **Step 1: Check the link mechanism** [I] on a development VM, before editing four dashboards: add the link to the MySQL summary by hand and click it. Expected: Grafana routes it through its history, pmm-compat relays the change (`ui/apps/pmm-compat/src/compat.ts:144-165`), and PMM UI lands on `/pmm-ui/graph/logs?…`. If Grafana loads the URL inside the iframe instead, the links are `/pmm-ui/graph/logs?…` with `"targetBlank": true`, and the test below asserts that form.
 - [ ] **Step 2: Write the failing checks.**
-  - `test_logs_links.py`: each of the four dashboards has a link whose URL starts with `/graph/logs?`, with `service_id=${service_id}` (Node Summary: `node_id=${node_id}`) and both time macros. Run `python3 -m unittest discover -s dashboards/misc -p 'test_*.py'`. CI runs it whenever a PR changes a dashboard (`.github/workflows/dashboards.yml:127-128,167-169`).
+  - `test_logs_links.py`: each of the four dashboards has a link whose URL starts with `/graph/logs?`, with `service_id=${service_id}` (Node Summary: `node_id=${node_id}`) and both time macros. Run `python3 -m unittest discover -s dashboards/misc -p 'test_*.py'`.
   - `LogsRedirect.test.tsx`: `/graph/logs?service_id=s1&from=2026-12-13T10:00:00.000Z&to=2026-12-13T11:00:00.000Z` lands on the URL `getLogsUrl` gives for the same values; `/graph/logs` alone lands on `/logs`.
   - `grafana.utils` test: `isMigratedPage('/graph/logs')` is true.
   - `Services.test.tsx`: the "Logs" item links to `getServiceLogsUrl(service)`, and is absent while OTEL is off.
@@ -484,7 +431,7 @@ A dashboard runs inside the Grafana iframe, so a plain link to `/pmm-ui/logs` wo
   Expected: FAIL.
 - [ ] **Step 3: Implement** the redirect, the route, the Inventory item and the dashboard links, and run `cleanup-dash.py` on each changed dashboard.
 - [ ] **Step 4: Run the checks again.** The unittest, `cleanup-dash.py --check-only` on every changed dashboard, `cd ui/apps/pmm && pnpm exec vitest run src/components/redirect src/pages/inventory src/contexts/grafana`, then `cd ui && make format-check lint check-types test`. Expected: PASS.
-- [ ] **Step 5: Prove the links on a Feature Build.** With `pmm-qa:ui-evidence`, record a click on "Logs" in the MySQL summary and in Node Summary, and on the Inventory row action. Each must open the explorer outside the iframe, filtered to that service or node and, from a dashboard, to its time range. This recording is the check that the links work; the unittest only guards the JSON.
+- [ ] **Step 5: Prove the links on a Feature Build.** With `pmm-qa:ui-evidence`, record a click on "Logs" in the MySQL summary and in Node Summary, and on the Inventory row action. Each must open the explorer outside the iframe, filtered to that service or node and, from a dashboard, to its time range.
 - [ ] **Step 6: Commit.** `git commit -s -m "PMM-15722 Link dashboards and Inventory to Logs"`.
 
 ### Task 6b: Documentation and release note
@@ -539,7 +486,7 @@ This task ships in the release after 3.13.0. The `PatternHash` column it reads s
   - the pattern filters are column filters of the lines table, on two hidden columns: `patternHash` (`logs.f.patternHash`) and `excludedPatternHashes` (`logs.f.excludedPatternHashes`), written through `tableProps.onColumnFiltersChange` (`ui/AGENTS.md`, Toolbar toggles). `getLogsUrl` gains both;
   - a row click switches to Lines with `patternHash` set;
   - a row action "Hide" adds the pattern to `excludedPatternHashes`.
-  - `pattern_hash` and `exclude_pattern_hashes` are `uint64`. grpc-gateway sends them as JSON strings, and most `cityHash64` values exceed 2⁵³, so the mapper leaves them as strings and the UI keeps them as strings everywhere (types, URL, query keys). `count` and `previous_count` become numbers.
+  - `pattern_hash` and `exclude_pattern_hashes` stay strings everywhere in the UI (types, URL, query keys): most `cityHash64` values exceed 2⁵³ (Wire format). `count` and `previous_count` become numbers.
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestPatternsQueryGroupsByStoredHash`: the SQL groups by `PatternHash`, and `logpatterns.Expr` appears only around the sample column.
@@ -551,8 +498,4 @@ This task ships in the release after 3.13.0. The `PatternHash` column it reads s
 - [ ] **Step 2: Run them.** `make gen && cd managed && go test ./services/logs/ -run 'Pattern'`, the contract run as in Task 1, and `cd ui/apps/pmm && pnpm exec vitest run src/pages/logs src/api/logs.wire.test.tsx`. Expected: FAIL.
 - [ ] **Step 3: Implement** the RPC, the filters, the Patterns view, and the docs page's Patterns section with its `next.md` entry.
 - [ ] **Step 4: Run them again.** Same commands, then `make prepare-pr` and `cd ui && make format-check lint check-types test`. Expected: PASS. Then on a Feature Build, check that the server's own logs group into patterns and that "Hide" removes their lines from Lines.
-- [ ] **Step 5: Commit.**
-  ```bash
-  git add api/logs managed/services/logs ui/apps/pmm/src documentation
-  git commit -s -m "PMM-15722 Group log lines into patterns"
-  ```
+- [ ] **Step 5: Commit.** `git add api/logs managed/services/logs ui/apps/pmm/src documentation`, then `git commit -s -m "PMM-15722 Group log lines into patterns"`.
