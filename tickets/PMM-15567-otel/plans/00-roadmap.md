@@ -17,9 +17,9 @@
 | [02](02-node-collector.md) | `OTEL_COLLECTOR` agent type; `log_sources`; parser presets (backend, built-ins); config params and agent-side rendering; the collector under pmm-agent's user (ADR-26); status per source; PMM Server's own logs (all 14 files in `/srv/logs`); self-metrics scrape; telemetry | PMM-15572, 15574 (backend), 15575, 15577 (client packaging), 15593 (scrape) | pmm | 01 Tasks 1–4 and 9 |
 | [03](03-ui-and-grafana.md) | Settings → OTEL tab (settings, presets, log sources); collector health dashboard and alerts. No Grafana OTEL datasource or Logs dashboard (ADR-23) | PMM-15574 (UI), 15593 (dashboard, alerts) | pmm | 01, 02; Task 4b also needs 04, Task 3 |
 | [04](04-database-logs.md) | Tasks 2–5 in 3.13.0 (D29, D36): log discovery on the agent and in pmm-managed, `--collect-logs` on `add mysql/postgresql/mongodb`, on by default, database presets. Phase 1b: Task 1 (`pmm-admin add/remove logs`), Task 6 (Valkey, including its `--collect-logs` and preset) and Task 7 (the `auto` preset and preset suggestions for unknown formats) | PMM-15573, 15584, 15585, 15586, 15587, 15723 (auto-detection), 15724 (Valkey) | pmm | 02; Task 7 also needs 03 and 08, Task 1 |
-| [05](05-traces.md) | Trace schema; server traces pipeline; retention for the trace tables; node traces receiver (loopback only) and sampling; `pmm-admin add/remove traces`; the Admin-only `TracesService` and a native Traces page (D45); correlation inside the span's node (D44) | PMM-15579, 15580, 15582 | pmm | 01–03; 04, Task 1 (D9); 08, Tasks 1–3. Re-plan with writing-plans once 08 has merged |
+| [05](05-traces.md) | Trace schema; server traces pipeline; retention for the trace tables; node traces receiver (loopback only) and sampling; `pmm-admin add/remove traces`; the Admin-only `TracesService` and a native Traces page (D45); correlation inside the span's node (D44) | PMM-15579, 15580, 15582 | pmm | 01–03; 04, Task 1 (D9); 08, Tasks 1–4. Re-plan with writing-plans once 08 has merged |
 | [06](06-lbac.md) | LBAC for logs and traces: ingest identity, the shared selector evaluator, the LBAC predicate on `LogsService` and `TracesService`, the opt-in setting, failing closed (D44) | none yet: propose a follow-up epic | pmm | 05, 08, and node tokens without the Admin role (D44). Design-level; re-plan before execution |
-| [07](07-access-hardening.md) | Access hardening of existing surfaces found during research. Two parts shipped in 3.11.0 (PMM-15697, PMM-15339); the plan tracks the rest | filed in Jira per `SECURITY.md` | pmm, grafana | none: independent of 01–06; can start now |
+| [07](07-access-hardening.md) | Access hardening of existing surfaces found during research. Two parts shipped in 3.11.0 (PMM-15697, PMM-15339); the plan tracks the rest | private PMM Jira tickets | pmm, grafana | none: independent of 01–06; can start now |
 | [08](08-log-explorer.md) | Native Logs explorer in the PMM UI with peak-ui: the `LogsService` API (search, context, histogram, facets) and a page with filters, histogram, table, details pane, live tail, export and deep links. The only log UI (ADR-23). Task 7 (the Patterns view) follows in the release after 3.13.0 (D27) | PMM-15722 | pmm | 01 Tasks 2–4 and 8, 02 |
 
 **Release gating** (D25, D29, D30 and D32, re-targeted at 3.13.0 by D36):
@@ -195,7 +195,7 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 - **Proto:** `server.v1.OtelSettings { bool collector_enabled = 1; uint32 logs_retention_days = 2; uint32 traces_retention_days = 3; uint32 max_disk_gb = 4; uint32 disk_watermark_percent = 5; }` as `Settings.otel`, at the next free number at merge time (27 on `main` at `95edead5cd`).
 - **Partial updates:** `server.v1.ChangeOtelSettings` holds the same fields, each `optional`, as `ChangeSettingsRequest.otel`, at the next free number at merge time (21 on `main` at `95edead5cd`).
 - **Model:** `models.OtelSettings` (JSON key `otel`), with `(*Settings).IsOtelCollectorEnabled() bool`.
-- **Plan 06** adds `bool access_roles_enabled` to `OtelSettings`, `ChangeOtelSettings` (optional) and `ReadOnlySettings`, at the next free numbers, with `OtelAccessRolesEnabledDefault = false`. It can be turned on only while access control is enabled.
+- **Plan 06** adds `bool access_roles_enabled` to `OtelSettings`, `ChangeOtelSettings` (optional) and `ReadOnlySettings`, at the next free numbers, with `OtelAccessRolesEnabledDefault = false`. It can be turned on only while access control is enabled. It has no effect while access control is disabled.
 
 | Default | Value |
 |---|---|
@@ -225,7 +225,7 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 - Binary `/usr/local/percona/pmm/tools/otelcol`, from the pmm-client tarball (the Nomad precedent).
 - nginx `location /otlp/ → http://127.0.0.1:4318/`.
 
-**Identity attributes** (analysis §3): `pmm.node_id`, `pmm.agent_id`, `pmm.service_id`, `pmm.service_name`, `service.name`, `log.file.path`, and `pmm.log_source_id` on every record from a log source (D43, ADR-27). Plan 06 adds `pmm.identity_verified`, which only the server sets, the `X-PMM-Node-Id` header and the column `nodes.service_account_id`.
+**Identity attributes** (analysis §3): `pmm.node_id`, `pmm.agent_id`, `pmm.service_id`, `pmm.service_name`, `service.name`, `log.file.path`, and `pmm.log_source_id` on every record from a log source (D43, ADR-27). Plan 06 adds `pmm.identity_verified`, which only the server sets, by comparing the sender's `pmm.node_id` with the `X-PMM-Node-Id` header (it never overwrites `pmm.node_id`), and the column `nodes.service_account_id`, written only when PMM creates a new account.
 
 **Packages**
 

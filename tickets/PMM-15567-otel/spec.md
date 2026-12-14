@@ -334,14 +334,13 @@ A user restricted by LBAC sees no logs in Phase 1. That is fail-closed, and it m
 **Recommended: a logs query API with an ID allow-list, plus identity checked at ingest.**
 
 1. **Ingest identity.**
-   - When PMM mints a node's service account at registration, it stores which node the account belongs to. For a token of such an account, the auth server returns the node's id, and nginx passes it on as `X-PMM-Node-Id`.
+   - When PMM creates a new service account for a node at registration, it stores which node the account belongs to. It stores nothing for an account it takes over or for one Grafana returns on a forced re-registration. For a token of such an account, the auth server returns the node's id, and nginx passes it on as `X-PMM-Node-Id`.
    - The server collector's OTLP receiver keeps request metadata (`include_metadata: true`). It marks a record `pmm.identity_verified=true` when the record's `pmm.node_id` equals the node in the header, and `false` otherwise; it never overwrites `pmm.node_id` (D50) [I; verify in the spike].
    - Any other credential, including a token several nodes share (F9), can't be tied to one node. Those records keep the sender's `pmm.node_id` and are marked `pmm.identity_verified=false`. The server sets the attribute in both cases, so a sender can't.
-   - A node that registers with a token whose account already belongs to a node clears that mapping: the account now serves two nodes.
    - PMM Server's own collector doesn't pass nginx, so its logs are always unverified.
    - While every node token is Admin (F9), this is a data-quality measure, not a security boundary: such a token can change labels and settings itself. Taking the Admin role away from node tokens is a prerequisite for opening logs to non-Admins (D44).
 2. **Query API.**
-   - `LogsService` already exists by then: plan 08 builds it in pmm-managed for the native explorer, Admin-only, and plan 05 builds `TracesService` the same way (D45). Plan 06 adds the LBAC predicate to both, under `/v1/logs` and `/v1/traces`. Both are in `lbacPrefixes`, each with an nginx location that sets `X-Proxy-Filter`.
+   - `LogsService` already exists by then: plan 08 builds it in pmm-managed for the native explorer, Admin-only, and plan 05 builds `TracesService` the same way (D45). Plan 06 adds the LBAC predicate to both, under `/v1/logs` and `/v1/traces`. Both are in `lbacPrefixes`, served by the generic `/v1/` nginx location, which sets `X-Proxy-Filter` and `X-Proxy-Admin`.
    - Each request takes structured filters only (time range, node, service, app, severity, text) and never raw SQL.
 3. **Resolution.**
    - Parse and evaluate the selectors with the evaluator Real-Time Analytics already has (F28), moved to a shared package.
@@ -355,7 +354,7 @@ A user restricted by LBAC sees no logs in Phase 1. That is fail-closed, and it m
    - Non-Admins never see unverified records or PMM Server's own logs, whatever their role: the services learn from the auth server's `X-Proxy-Admin` header whether the caller is an Admin, and require `pmm.identity_verified=true` for everyone else (D50).
    - The auth server sends the filter header on these two paths in every state, with an explicit "no filters" value for full access. The services act on the headers alone and deny a request that arrives without the filter header. The generic `/v1/` nginx location sets both headers from the auth response, so no route can pass a client's own value (D50).
    - Any selector that doesn't parse means deny.
-   - Service-account tokens and anonymous requests get 403 on these paths while access control is on, as on every LBAC path since 3.11.0 (F25). That includes Admin tokens.
+   - Service-account tokens, Admin ones included, get 403 on these paths while the setting is on, as on every LBAC path since 3.11.0 (F25). A request without valid credentials gets 401.
 5. **UI.** The log explorer (plan 08) and the trace view (plan 05) in the PMM UI, built on this API.
 6. **Semantics to document.**
    - Access follows current labels. Revoking a role hides old logs at once, and the logs of a deleted service become invisible to restricted users.

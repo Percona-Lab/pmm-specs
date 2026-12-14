@@ -34,7 +34,6 @@ Option 1, with node identity verified at ingest.
    - When PMM creates a new service account for a node, it stores which node the account belongs to. It stores nothing when it takes over an existing account or when a node registers with a token it was given. For a token of such an account, the auth server returns the node's id in a response header, and nginx passes it to the server collector.
    - The collector compares it with the record's `pmm.node_id`. When they are equal the record is marked `pmm.identity_verified=true`. It never overwrites `pmm.node_id`: a mismatch is stored as the sender wrote it, unverified, so it shows.
    - Any other credential, including a token that several nodes share, can't be tied to one node. Those records keep the sender's `pmm.node_id` and are marked `pmm.identity_verified=false`. The server sets the attribute in both cases.
-   - A node that registers with a token whose account already belongs to a node clears that mapping: the account now serves two nodes.
    - Verification is a security boundary only once node tokens lose the Admin role: an Admin token can change labels, roles and settings itself. That change is a prerequisite for opening logs to non-Admins.
 2. **Query.** `/v1/logs:search` and `/v1/traces:search` take structured filters only: time, node, service, app, severity and text. Both are LBAC-covered paths.
 3. **Resolution.**
@@ -67,8 +66,8 @@ Options 2–4 were rejected for these reasons:
   - node-level logs need node labels, as node metrics do today. A negative matcher, such as `environment!="dev"`, matches every node that lacks the label, for logs as for metrics.
 - **Partial traces.** A trace that crosses nodes returns only the spans of nodes the user may see, and is marked partial. A role scoped to services sees a span only when its selector also matches the span's node.
 - **Shared code.** The selector evaluator is shared with Real-Time Analytics.
-- **Automation.** A script that reads logs with a service-account token stops working when access control is turned on.
-- **Existing fleets.** A node registered before the mapping exists, or with a shared token, sends unverified records until it gets a credential PMM minted for it: through the node-token change, which re-issues node credentials, or by registering again, which replaces the node and its services. Until then its logs stay Admin-only.
+- **Automation.** A script that reads logs with a service-account token stops working when `otel.access_roles_enabled` is turned on.
+- **Existing fleets.** A node registered before the mapping exists, or with a shared token, sends unverified records until it gets a credential PMM minted for it: through the node-token change, which re-issues node credentials, or by unregistering and registering again with a user's credentials. Registering again in place keeps the old account and stores no mapping. Until then its logs stay Admin-only.
 - **Who sees what once the setting is on.** Every user sees the logs their roles match, an Admin with a filtered role included. A user with the default "Full access" role sees every verified log, so the settings page says what the switch does before it is turned.
 - **The mapping's limits.** A token someone adds by hand to a node's account is as verified as the one PMM minted, and a node that registers again with its own token loses its mapping until PMM mints it a new credential.
 - **Records stored before ingest verification** carry no `pmm.identity_verified`, so they stay Admin-only and need no migration.
