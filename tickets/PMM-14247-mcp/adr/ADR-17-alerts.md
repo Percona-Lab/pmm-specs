@@ -3,7 +3,7 @@
 - Status: Proposed
 - Date: 2026-10-24, revised 2026-10-26, 2026-11-02, 2026-11-03, 2026-11-04, 2026-11-06, 2026-11-10 (the live check of plan 07 Task 1, [below](#live-check-plan-07-task-1)) and 2026-11-17 (pending alerts, [below](#pending-alerts-2026-11-17))
 - Tickets: PMM-14247, PMM-15790
-- Implemented: not yet (plan 07)
+- Implemented: plan 07 (#6310), as amended below (#6381)
 
 ## Context
 
@@ -46,6 +46,7 @@ Option 1.
 - Amended 2026-11-20: the silence join skips pending alerts. The Alertmanager can still hold an alert from an earlier firing of the same rule, with the same labels, and that alert would otherwise mark the pending one silenced (#6376).
 - Amended 2026-11-21: `pmm_alerts` no longer narrows alerts to the caller's service list. It lists every alert the rules API returns to the caller, the list PMM's Alerts page shows the same user, and reads no service list, so a call no longer reads 7 days of `up` samples, a cost that grew with every sample of the week. A `service_id`, `service_name` or `node_name` filter matches the alerts' labels, and a value no alert carries returns an empty list instead of `not_found`. Applying Access Roles to alerts belongs to PMM's alerting, for its Alerts page and MCP alike; MCP doesn't work around it. With no list read, `pmm_alerts` reads no path that refuses service-account tokens under access control [I]. It also lists Grafana's Recovering alerts, state `recovering`, which a rule with keep-firing-for holds after its condition clears; Grafana still sends them to the Alertmanager as firing, so they join silences like firing ones (percona/pmm#6381).
 - Amended 2026-11-22: the silence join compares the rules API's labels without the empty-valued ones, since Grafana's Alertmanager drops a label whose template expands to an empty string while the rules API keeps it. An empty result of a filtered call names the filters given, so a mistyped value isn't read as a server without alerts (percona/pmm#6381).
+- Amended 2026-12-14: `pmm_alerts` reads `state=firing&state=recovering&state=pending`, and the note in the tool description and in every result reads "Firing, recovering and pending alerts only; resolved alerts are not shown. A rule fires only after its pending period, so a problem that began minutes ago may be pending or not listed yet." (#6381). An alert's summary, description and each label value are cut at 16 KiB, ending with `…` when cut, and the text shows each on one line, cut at 200 bytes. In the text, an alert's first line names its service and node by their name labels, or by `service_id` and `node_id` when a name is absent; the line under it shows the labels the first line leaves out, without empty and `[no value]` ones and without `percona_alerting` and `template_name`, which every alert of a PMM template carries. A `severity` of `[no value]` counts as none (#6416, #6452).
 
 ## Live check (plan 07 Task 1)
 

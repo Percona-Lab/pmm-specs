@@ -16,6 +16,8 @@ MCP no longer depends on this record. Its service list comes from Access-Role-fi
 - the full list of nginx locations that change, and the ones excluded;
 - what anonymous callers get.
 
+Amended 2026-12-14: MCP narrows its service lookups to that list, but not alerts: `pmm_alerts` lists them as PMM's Alerts page does, under Grafana's folder permissions (ADR-17, #6381). MCP has no Advisor tool (ADR-18).
+
 ## Context
 
 Access Roles filter two sources today. Metrics: vmproxy injects the caller's filters as `extra_filters[]` into VictoriaMetrics queries. QAN: qan-api2 parses them with Prometheus's selector parser (`qan-api2/models/reporter.go:808`) and turns them into query conditions. Both read the filters from the `X-Proxy-Filter` header, which `auth_request` sets for paths in `lbacPrefixes` (`managed/services/grafana/auth_server.go`).

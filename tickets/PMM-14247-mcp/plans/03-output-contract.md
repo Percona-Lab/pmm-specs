@@ -130,6 +130,8 @@ Expected: PASS, `TestVersionTool` unchanged.
   - `func capText(s string, maxBytes int) (string, bool)`: cuts on a UTF-8 boundary, reports truncation.
   - `func serviceURL(base string, svc serviceInfo) string` in `links.go`, next to `qanOverviewURL`: `base + "graph/d/<engine>-instance-summary?" + q.Encode()` with `var-service_name=<name>`, engine `mysql`, `postgresql` or `mongodb`. `base` ends with `/` (`publicBaseURL`), so the link has no double slash. The dashboard UIDs exist in `dashboards/dashboards/` (`MySQL_Instance_Summary.json` and the PostgreSQL and MongoDB ones).
 
+Amended 2026-12-14: `checkPage(offset, limit, maxAllowed int) error` refuses a negative `offset`, and a `limit` below 0 or above `maxAllowed`, with `invalid_input` before any backing call (#6285). `paginate[T any](items []T, offset, limit, defLimit int) ([]T, page)` takes only values that `checkPage` accepted and returns no error (#6404). `TestPaginate` checks the refusals on `checkPage`.
+
 - [ ] **Step 1: Write `TestPaginate`** (empty list; exactly `limit` items: `truncated` false; `limit+1`: true and marker `showing 1–50 of 51; pass offset=50 for more`; `offset` past the end: empty, not an error; `limit 201` with max 200: `invalid_input`; `limit -1`: `invalid_input`), **`TestCapText`** (multi-byte rune at the cut is not split), and extend **`TestLinks`** with `serviceURL` for each engine: `https://pmm.example.com/graph/d/mysql-instance-summary?var-service_name=...`.
 - [ ] **Step 2: Run, see FAIL; implement; run, see PASS.** `go test ./managed/services/mcp/ -run 'TestPaginate|TestCapText|TestLinks' -v`
 - [ ] **Step 3: Commit** `PMM-15530 Add paging and shared MCP result types`.

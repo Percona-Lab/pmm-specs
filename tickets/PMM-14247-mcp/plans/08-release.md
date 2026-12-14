@@ -15,7 +15,7 @@
 - `PMM_ENABLE_MCP` and `PMM_MCP_RAW_SQL` stay `false` on new and upgraded servers (ADR-14).
 - `PMM-MCP-GA` merges into `main` once, in Task 8, after plans 01 to 07, the security review and the release gate. Generated files are regenerated, never hand-merged.
 - **The merge is timed with the release that ships MCP**, and the docs go in with it, not in a separate PR later:
-  - On `main`, a push still publishes `documentation/api/` and the Swagger spec to the public API reference (`.github/workflows/api-docs.yml`). `PMM-MCP-GA` changes both: `documentation/api/welcome/mcp.md` and the `enable_mcp` setting.
+  - On `main`, a push still publishes `documentation/api/` and the Swagger spec to the public API reference (`.github/workflows/api-docs.yml`). `PMM-MCP-GA` changes both: `documentation/api/welcome/mcp.md` and the `enable_mcp` setting. Amended 2026-12-14: the settings API writes the flag as `enable_mcp` and reads it as `mcp_enabled` (#6416).
   - The user docs under `documentation/docs/`, `mcp.md` and the release notes included, are published from the release branch of the latest GA version, so they stay private until the release (percona/pmm `AGENTS.md:245` and `.github/workflows/documentation.yml` on `main` at `07e6237eb`, since PMM-15472). On `PMM-MCP-GA` at `826945906` the older workflow still deploys from `main`; Task 8 re-checks both rules on the `main` it merges into.
 - **Telemetry sends two items:** per tool and result code, the number of calls in the last 24 hours; and whether MCP is enabled. Nothing else: no arguments, queries, service names, users or tokens.
 - Recording evidence on Jira needs no approval. Posting outside percona/pmm (percona/pmm-mcp's README, its pull requests, archiving it) needs the go-ahead of the PMM product manager, recorded on PMM-15532.
@@ -41,10 +41,10 @@
 - The implementation review ([00](00-roadmap.md#terms)) runs after Tasks 5 and 6 are merged into `PMM-MCP-GA`, so it covers the telemetry and the final docs too.
 - Scope: spec §10's list, against the code on `PMM-MCP-GA`, with at least:
   - `/mcp` served only through nginx, and the Origin check (ADR-10);
-  - anonymous access: `auth_request` refuses `/mcp` with 403 to every caller Grafana resolves as anonymous, one that sends only a junk cookie included (ADR-10, plan 02);
-  - credentials: which header wins when a request carries both `Authorization` and `Cookie` (ADR-10), their forwarding over loopback, and that they are never logged (ADR-03); the caller key ([00](00-roadmap.md#terms), plan 02) and the per-caller limits it keys (ADR-05);
+  - anonymous access: `auth_request` refuses `/mcp` with 403 to every caller Grafana resolves as anonymous, one that sends only a junk cookie included (ADR-10, plan 02). Amended 2026-12-14: it answers them 401, as PMM's other APIs that need a role do, with #5771 merged in;
+  - credentials: which header wins when a request carries both `Authorization` and `Cookie` (ADR-10), their forwarding over loopback, and that they are never logged (ADR-03); the caller key ([00](00-roadmap.md#terms), plan 02) and the per-caller limits it keys (ADR-05). Amended 2026-12-14: this includes the one key that every request with Basic credentials and a `pmm_session` cookie shares;
   - the caller's service list from Access-Role-filtered series, every service lookup built on it (ADR-08, plan 06), and service-account tokens under Access Roles (ADR-12, PMM-15534);
-  - MCP's narrowing of live inspection and alerts: narrowed, not filtered, so it is consistency, not a security boundary (ADR-03, ADR-05, ADR-17);
+  - MCP's narrowing of live inspection and alerts: narrowed, not filtered, so it is consistency, not a security boundary (ADR-03, ADR-05, ADR-17). Amended 2026-12-14: MCP narrows live inspection, not alerts: `pmm_alerts` lists what Grafana's rules API returns to the caller (ADR-17, amended 2026-11-21);
   - model-written metric queries, their execution and response budgets, and plan 05's load-test numbers (ADR-15);
   - live inspection a Viewer can start, its limits, and the cancelling of abandoned actions (ADR-05);
   - redaction across text and structured content (ADR-07, ADR-11);
@@ -84,7 +84,7 @@
   - pmm-managed restarted while a `pmm_get_schema` call is in flight: the call ends with an `isError` result with a retryable code, or with HTTP 502 from nginx; the next call, once `GET /v1/server/readyz` answers 200, succeeds.
 - **AI client behaviour.** The same triage in a loop, and three investigations in parallel with different tokens, for 10 minutes. Record:
   - the number of `rate_limited` answers;
-  - the load on the monitored databases and on VictoriaMetrics, including the service-list query every tool runs (plan 06);
+  - the load on the monitored databases and on VictoriaMetrics, including the service-list query every tool runs (plan 06). Amended 2026-12-14: the tools that look a service up run it; `pmm_version`, `pmm_catalog`, `pmm_query_metrics`, `pmm_list_metrics` and `pmm_alerts` don't;
   - whether every response stayed within its budget (spec §8).
   Record on PMM-15532.
 
@@ -152,7 +152,7 @@ Built on 2026-11-18, with the fixes from the review of `PMM-MCP-GA` (branch `PMM
 **Interfaces:** none.
 
 **Steps:**
-- `mcp.md` and `welcome/mcp.md` final: off by default and how to enable it; a Viewer service-account token covers every tool, with Access Control on too once PMM-15534 is merged in, so the interim note that PMM refuses tokens under Access Control (#5771) goes; results follow the caller's Access Roles, with a link to the access-control docs from PMM-15534; alerts are narrowed to the caller's services for consistency, while PMM's alert page shows the same user every alert of the folders it can read; Advisor results are not in MCP (ADR-18).
+- `mcp.md` and `welcome/mcp.md` final: off by default and how to enable it; a Viewer service-account token covers every tool, with Access Control on too once PMM-15534 is merged in, so the interim note that PMM refuses tokens under Access Control (#5771) goes; results follow the caller's Access Roles, with a link to the access-control docs from PMM-15534; alerts are narrowed to the caller's services for consistency, while PMM's alert page shows the same user every alert of the folders it can read; Advisor results are not in MCP (ADR-18). Amended 2026-12-14: alerts are not narrowed: `pmm_alerts` shows the alerts of every folder the caller can read, as PMM's Alerts page does, and `mcp.md` says so (ADR-17, amended 2026-11-21).
 - The release-notes entry goes in `next.md`, which the release-candidate job turns into the version's page (percona/pmm `documentation/AGENTS.md:190-192` on `main`): what MCP is (Tech Preview), that it is off by default and how to enable it, and Access Roles and service-account tokens (PMM-15534).
 - Commit `PMM-15532 Finish the MCP docs and release notes`. Then the last step of the plan's PR (00): merge `origin/PMM-MCP-GA` into the branch, with `PMM-MCP-GA` behind 0; run a Feature Build from the branch, verify live, and open the PR `PMM-15532 Instrument and document MCP for the release` into `PMM-MCP-GA`.
 
@@ -173,7 +173,7 @@ Built on 2026-11-18, with the fixes from the review of `PMM-MCP-GA` (branch `PMM
 
 **Preconditions (release gate, spec §10, by key):**
 - PMM-15534 fixed on `main` and merged into `PMM-MCP-GA`;
-- PMM-15697 fixed, or PostgreSQL stored plans accepted in writing by the security review;
+- PMM-15697 fixed, or PostgreSQL stored plans accepted in writing by the security review. Amended 2026-12-14: PMM-15697 is fixed on `main` by #6080 and merged into `PMM-MCP-GA`;
 - PMM-15339, PMM-15703, PMM-15715 and PMM-15838 reviewed by the security review;
 - every Task 1 finding closed or accepted in writing; Tasks 2 to 7 done, with their evidence on PMM-15532; any change merged into `PMM-MCP-GA` after the implementation review reviewed by the same reviewer;
 - the docs rules re-checked on the `main` being merged into: `documentation/docs/` still published from the release branch (`AGENTS.md`, `.github/workflows/documentation.yml`), and `documentation/api/` still synced on push (`.github/workflows/api-docs.yml`). If either has changed, this task's timing and the open question below are settled again before the merge.

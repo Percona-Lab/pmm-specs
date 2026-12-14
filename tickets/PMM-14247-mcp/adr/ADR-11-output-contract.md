@@ -3,7 +3,7 @@
 - Status: Accepted (2026-11-05), after the review in pmm-specs#4
 - Date: 2026-10-22, revised 2026-10-24, 2026-10-26, 2026-10-30, 2026-11-02 and 2026-11-06
 - Tickets: PMM-14247, PMM-15530
-- Implemented: not yet (phase 3; the contract is written before the rest of phase 2)
+- Implemented: plan 03 (#6285)
 
 ## Context
 
@@ -22,6 +22,7 @@ Option 3.
 - Redaction (ADR-07) runs on the value, before either rendering.
 - Every listing tool takes `limit` and `offset` and reports `total`, `offset`, `limit` and `truncated`; the text ends with an explicit truncation marker. Starting caps are in [spec §8](../spec.md#8-phase-3-output-contract).
 - The error codes are part of the contract: the eight in `errors.go` plus `rate_limited` (ADR-05). An error stays an `isError` result. Its text starts with `error: <code>` for the model, and its `_meta` carries `com.percona/error: {code, retryable}` for programs (a reverse-DNS prefix, as MCP asks for `_meta` keys), plus `retry_after` in seconds when a per-caller rate limit refused the call (ADR-05, ADR-15). `timeout`, `agent_unreachable`, `pmm_unavailable` and `rate_limited` are retryable; the others are not.
+  - Amended 2026-12-14: `errors.go` has a tenth code, `canceled`, for a call whose client went away (`mapError` maps `context.Canceled` to it). Its result never reaches a client. It is not retryable, it is logged at Debug, and it counts as a `code` of `pmm_managed_mcp_tool_calls_total` and in the telemetry built from it (#6381).
 - **How errors are returned.** With go-sdk v1.8.0, a handler that returns a Go error loses its own result, `_meta` included, and a tool registered with a typed `Out` sends `Out`'s zero value as structured content even next to `isError` (`mcp/server.go:420-468`) [V]. So every tool is registered with `Out = any` and an explicit `OutputSchema` built with `jsonschema.For[T]()`, and a failing call returns its own `isError` result, with `_meta`, a nil output and a nil Go error: no structured content. The golden `tools/list` test and `tool-contract.md` record this. An argument the SDK's input schema refuses is answered by the SDK before the handler runs, without this envelope; `tool-contract.md` records that shape.
 - Reference data moves out of tool descriptions into one read-only tool, `pmm_catalog(kind, engine)`: `kind: qan_columns` is the QAN column catalogue, `kind: metrics` the metrics catalogue (ADR-15).
 - For a metrics result, the text carries the summary table and leaves raw points to the structured content, so the points are not sent twice.

@@ -36,6 +36,6 @@ Bringing Advisor results to MCP needs a new ADR that settles both points, for ex
 
 ## Consequences
 
-- No MCP tool needs an Editor token: a Viewer service-account token covers every tool (ADR-08).
+- No MCP tool needs an Editor token: a Viewer service-account token covers every tool (ADR-08). Amended 2026-12-14: with Access Control on, only once PMM-15534 is merged in (ADR-08, ADR-12). Until then a token gets `pmm_version`, `pmm_catalog` and `pmm_alerts`, which answers it as PMM's Alerts page does, under Grafana's folder permissions (ADR-17), and every other tool answers `unauthorized`.
 - A triage through MCP doesn't see failed Advisor checks; PMM's Advisors page still shows them.
 - No Advisor text reaches a model provider through MCP.

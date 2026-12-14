@@ -3,7 +3,7 @@
 - Status: Proposed
 - Date: 2026-10-22, revised 2026-10-24, 2026-11-02 and 2026-11-06
 - Tickets: PMM-14247, PMM-15528, PMM-15532
-- Implemented: loopback-peer check in `PMM-MCP-GA` (percona/pmm#5942, #6068); the Origin check and the refusal of anonymous callers not yet (plan 02)
+- Implemented: loopback-peer check in `PMM-MCP-GA` (percona/pmm#5942, #6068); the Origin check and the refusal of anonymous callers in plan 02 (#6281), anonymous callers since refused PMM-wide by #5771
 
 ## Context
 
