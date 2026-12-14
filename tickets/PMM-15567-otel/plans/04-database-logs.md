@@ -582,7 +582,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
 - [ ] **Step 0: Spike [I].** With plan 02's harness and the pinned collector binary, check each of these and record the result in this task. Where one fails, switch that preset to its fallback before writing the tests.
   1. A `timestamp` block with a zone-less layout and `location: Europe/Prague` gives the right UTC instant on a host in another zone. Also record what `%Z` does with an abbreviation that isn't the host's.
   2. The collector binary loads an IANA zone on a host with no `/usr/share/zoneinfo`; if not, whether the OCB manifest can add the `timetzdata` build tag.
-  3. `recombine`: `is_first_entry` and `force_flush_period` behave as above; with the default `source_identifier`, entries from two files don't mix; the last entry is flushed.
+  3. `recombine`: `is_first_entry` and `force_flush_period` behave as above, and the last entry is flushed.
   4. `csv_parser` reads a recombined body with a quoted field that holds newlines, commas and doubled quotes.
   5. A parser's `if:` field, or a `router` with a `default` route, expresses "try the next header".
   6. A `filter` before `recombine` drops the header lines, and operators run in the listed order.
