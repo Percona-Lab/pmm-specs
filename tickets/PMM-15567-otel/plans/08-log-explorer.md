@@ -4,15 +4,13 @@
 
 **Goal:** Admins search, filter, chart and read logs on a native PMM UI page built with `@percona/peak-ui`, without going through Grafana. The page ships in 3.13.0 (D36) with a severity histogram, filters with counts (node, PMM service, app, source, severity, text), a details pane with surrounding lines, a live tail, shareable URLs, and links to service dashboards and QAN. Grouping lines into patterns (D27; Task 7) follows in the release after.
 
-The same API becomes the LBAC-enforced read path in plan 06.
-
 **Architecture:**
 - A new `LogsService` in pmm-managed builds ClickHouse SQL from structured filters and sends every value as a query parameter. It reads the logs table of the otel database (`--clickhouse-otel-name`, D46) as the read-only reader user, and resolves node, service and log-source names from inventory.
 - The PMM UI page `/logs` uses TanStack Query hooks over that API and peak-ui components: `Table`, `DetailsPane`, `useDetailsPaneNavigation`, `EmptyState`, `Chip`, `CodeBlock` and the illustrations. Filter values sit outside a form, so their controls are MUI `Autocomplete` and MUI X `DateTimePicker` (peak-ui `llms.txt`, "Not exported: use MUI").
 - All filter state lives in the URL through `useTableUrlState` (`ui/AGENTS.md`, Tables).
 - The page follows the RTA overview page (`ui/apps/pmm/src/pages/rta/overview/`) and the alerts page (`ui/apps/pmm/src/pages/alerting/status/`).
 
-**Tech Stack:** Go (pmm-managed, clickhouse-go), protobuf/grpc-gateway, React, MUI v7, `@percona/peak-ui` (`workspace:*` in the monorepo), `@mui/x-charts` 9 (already a dependency of the app, D51), TanStack Query, Vitest.
+**Tech Stack:** Go (pmm-managed, clickhouse-go), protobuf/grpc-gateway, React, MUI v7, `@percona/peak-ui` (`workspace:*` in the monorepo), `@mui/x-charts` 9 (D51), TanStack Query, Vitest.
 
 **Spec:**
 - [analysis](../spec.md) §7 and decisions D20, D36 and D43;
@@ -22,7 +20,7 @@ The same API becomes the LBAC-enforced read path in plan 06.
 
 **Depends on:**
 - plan 01, Tasks 2–4: the logs table with `PatternHash` and `RecordNumber` (D43), the reader user and its password in the secrets catalog, settings;
-- plan 01, Task 8: the contract workflow, and `oteltest.NewContractDB` (roadmap, Contract tests);
+- plan 01, Task 8: the contract workflow and `oteltest.NewContractDB`;
 - plan 02: data flowing, `pmm.log_source_id` on every record from a log source (D43, ADR-27), and `models.FindLogSources`.
 
 It can run in parallel with plan 03.
@@ -44,16 +42,14 @@ The roadmap's constraints apply, together with `ui/AGENTS.md` and peak-ui's `AGE
 
 **Limits:**
 - `limit` defaults to 200 and is capped at 1000; with `full_records` it is capped at 200.
-- A list response carries the first 2,048 characters of each body and no attribute maps. `Context` returns the clicked record whole, and `Search` returns whole records only with `full_records`.
-- The histogram has at most 120 buckets.
-- The `apps` facet returns at most 50 values. The node, service and source lists come from inventory, plus the ids that have rows in the range, and are not cut (Task 2).
+- Bodies, histogram buckets and facet lists have their limits in Tasks 1 and 2.
 
 **Reading order** (D43, ADR-04):
 - Rows are ordered and paged on `(Timestamp, RecordNumber, EventId)`. `RecordNumber` is the line's number in its file, so lines of one file that share a timestamp come back in file order. `EventId` only makes the key unique; it decides among journald lines with equal timestamps, whose record number is 0.
 - A log source is identified by `ResourceAttributes['pmm.log_source_id']` (ADR-27), for file and journald sources alike, across rotated file names. Records pushed over OTLP have none.
 
 **Wire format:**
-- `api.ts` wraps every `/v1` call in `axios-case-converter`, which renames the keys of every object, map keys included. An attribute key such as `log.file.path`, or a `counts` key such as `SEVERITY_ERROR`, would not arrive as sent. The logs API module therefore sends and reads its payloads as they are on the wire, with `RAW_REQUEST` and `RAW_RESPONSE` (`ui/apps/pmm/src/api/inventory.utils.ts:27-34`), and maps field names by hand. Map keys are never changed.
+- `api.ts` wraps every `/v1` call in `axios-case-converter`, which renames the keys of every object, map keys included. An attribute key such as `log.file.path`, or a `counts` key such as `SEVERITY_ERROR`, would not arrive as sent. The logs API module therefore sends and reads its payloads as they are on the wire, with `RAW_REQUEST` and `RAW_RESPONSE` (`ui/apps/pmm/src/api/inventory.utils.ts:27-34`), and maps field names by hand.
 - grpc-gateway sends `uint64` as a JSON string. Counts are converted with `Number()` in the mapper; pattern hashes (Task 7) stay strings.
 - Timestamps are RFC 3339 strings with nanoseconds. The UI formats them for display, and sends one back (`Context`) as the string it received, never through `Date` or a number.
 
@@ -84,13 +80,13 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
 
 ## Review Focus
 
-1. **A log line of 64 KiB, or one with no newline at all.** Expected: the list response carries its first 2,048 characters with `body_truncated`, the table shows one line (CSS ellipsis, no layout break), and the details pane shows the whole body, fetched by `Context`, in a wrapping `CodeBlock`. Tests in Task 1 (`TestSearchListRecordsAreTruncated`) and Task 4 (`renders truncated body in table and full body in pane`).
-2. **Many lines sharing the same nanosecond timestamp across a page boundary.** Expected: no duplicates and no gaps when loading older pages, and lines of one file in file order. Tests in Task 1, on a real ClickHouse in CI (`TestContractSearchPages`, `TestContractSearchOrdersTiesByRecordNumber`).
-3. **A search text or a filter value with `%`, `_`, `'`, `\`, `?`, `{x:String}` or `; DROP TABLE`.** Expected: a literal, case-insensitive substring match, and the value never appears in the SQL the server logs. Test in Task 1, on a real ClickHouse in CI (`TestContractSearchHostileValues`).
-4. **OTEL disabled, or no data yet.** Expected: the page shows the "turned off" illustration linking to Settings → OTEL, or the "nothing found" illustration, never an error. Test in Task 3 (`shows disabled state`, `shows empty state`).
-5. **Live tail left running for hours, idle or through a burst faster than it polls** (D53). Expected: an idle tail keeps its rows; a line up to 60 seconds behind the newest one shown appears, once; at most 1,000 rows stay in the table; it pauses while the tab is hidden; and when more lines arrive than it shows, it says so and links to them. Tests in Task 5 (`live tail keeps its rows through empty ticks`, `live tail shows a late row once`, `live tail caps rows`, `live tail reports skipped lines`).
-6. **A source whose file rotated, and a journald source.** Expected: the source filter and "surrounding lines" follow the log source, not the file name. Tests in Task 1 (`TestContractSourceFilter`, `TestContractContextSameSourceAround`).
-7. **An install with hundreds of services.** Expected: a service added a minute ago can be picked in the filter, although it has few lines. Test in Task 2 (`TestFacetsListEverySourceOwner`).
+1. **A log line of 64 KiB, or one with no newline at all.** Expected: the list response carries its first 2,048 characters with `body_truncated`, the table shows one line (CSS ellipsis, no layout break), and the details pane shows the whole body, fetched by `Context`, in a wrapping `CodeBlock`. Tests in Tasks 1 and 4.
+2. **Many lines sharing the same nanosecond timestamp across a page boundary.** Expected: no duplicates and no gaps when loading older pages, and lines of one file in file order. Contract tests in Task 1.
+3. **A search text or a filter value with `%`, `_`, `'`, `\`, `?`, `{x:String}` or `; DROP TABLE`.** Expected: a literal, case-insensitive substring match, and the value never appears in the SQL the server logs. Contract test in Task 1.
+4. **OTEL disabled, or no data yet.** Expected: the page shows the "turned off" illustration linking to Settings → OTEL, or the "nothing found" illustration, never an error. Tests in Task 3.
+5. **Live tail left running for hours, idle or through a burst faster than it polls** (D53). Expected: an idle tail keeps its rows; a line up to 60 seconds behind the newest one shown appears, once; at most 1,000 rows stay in the table; it pauses while the tab is hidden; and when more lines arrive than it shows, it says so and links to them. Tests in Task 5.
+6. **A source whose file rotated, and a journald source.** Expected: the source filter and "surrounding lines" follow the log source, not the file name. Contract tests in Task 1.
+7. **An install with hundreds of services.** Expected: a service added a minute ago can be picked in the filter, although it has few lines. Test in Task 2.
 
 ---
 
@@ -123,7 +119,6 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
     - `timestamp` is required: the lookup reads one second of one partition (`TimestampTime`, `Timestamp` and `EventId` all equal). An unknown line is `NotFound`.
     - `record` is the clicked line, whole. `before` and `after` are list-shaped, oldest first; each defaults to 50 and is capped at 200.
     - The surrounding lines come from the same log source: the same `pmm.log_source_id` or, for a record without one, the same node, service and app. The query also pins `PmmNodeId`, `PmmServiceId` and `ServiceName` to the line's values, so it reads one range of the sort key, and looks at most 24 hours to each side.
-    - Everything stays inside the caller's access filter (plan 06).
 - **Go:**
   - `type SearchParams struct { Database string; Filters *logsv1.Filters; Limit uint32; Cursor Cursor; Lower time.Time; Full bool }` and `func BuildSearchQuery(p SearchParams) (string, []any, error)` in `query.go`.
     - It reads `<Database>.logs`, as every builder does; no SQL writes `otel` (D46). `main.go` passes the database name and the RPC deadline to the service.
@@ -194,7 +189,6 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   - `count` is the number of matching lines in the range, from one `GROUP BY` per dimension; an entry with no lines has 0. An id with lines in the range but no inventory entry (a removed source keeps its lines until retention), or a selected one, is listed with its id as the label.
   - `apps` comes from the data (`ServiceName`): the 50 values with the most lines, plus any selected value. `severities` is the seven classes, each `value` its enum name.
   - Each count applies every filter **except its own dimension**, so a user can widen the selection.
-  - Plan 06 cuts all five lists to the caller's allow-list.
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestHistogramInterval`: 15 minutes → 10s, 2 hours → 5m, 24 hours → 30m, 7 days → 3h.
@@ -342,14 +336,14 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
     - "View trace", hidden until plan 05.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `histogram click narrows time range`, and `histogram draws missing buckets as zero, each class in its colour`.
+  - `histogram click narrows time range`, and `histogram zero-fills and colours by class`.
   - `times follow the user's time zone`: in `Asia/Tokyo`, a row at `15:30:00Z` shows 00:30 in the table and on the histogram's axis.
   - `table has no filter row of its own`, with `logs.f.severity` in the URL.
   - `renders truncated body in table and full body in pane`, and `pane shows the original timestamp`.
   - `severity chip colour by class`.
   - `pane next/previous walks loaded rows`.
   - `context loads when pane opens`, with the request's timestamp equal to the row's string.
-  - `load older appends a page`, `load older is disabled at the end`, and `load older gives way to the hint at 1,000 rows`.
+  - `load older appends a page`, `load older is disabled at the end`, and `load older stops at 1,000 rows`.
   - `QAN link carries service and range`, and `no dashboard link for a record without a service`.
 - [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/logs`. Expected: FAIL. [I: `BarChart` 9's `stack` series and bar clicks; if a bar click isn't reported, use its axis click.]
 - [ ] **Step 3: Implement** the histogram, the table and the details pane.
@@ -376,11 +370,11 @@ The API needs no change: Task 1's `Search` without `end` serves the tail, and `f
   - A response of 1,000 rows without the row that was newest means lines were skipped: the tail says so, with a link that opens the skipped range in the table with the tail off.
   - It stops while `document.visibilityState === 'hidden'`, and while the details pane is open (as `RealtimeOverview.tsx:146-160` pauses its refresh).
   - It can be on only while the range ends at `now`; an absolute range turns it off.
-  - The control is `AutoRefreshSelect` with the intervals 5 s, 10 s, 30 s and 1 m, default 5 s: the server collector stores records in batches of 5 s (roadmap, Limits), so a faster poll shows nothing sooner. While the tail is on, the histogram and the facets refetch every 30 s, or at the tail's interval when that is longer.
+  - The control is `AutoRefreshSelect` with the intervals 5 s, 10 s, 30 s and 1 m, default 5 s: the server collector stores records in batches of 5 s (roadmap, Limits). While the tail is on, the histogram and the facets refetch every 30 s, or at the tail's interval when that is longer.
   - A line that arrives more than 60 seconds behind the newest one shown (a node that was offline; D31) is not added to the tail; it is there after a reload. The tail's help text says so.
 - **Export:** `exportLogs(filters, rows, format: 'csv' | 'ndjson')`, where `rows` is what the table shows (at most 1,000).
   - It reads the span of those rows again, a second wider at each end, with the other filters, `full_records` and 200 rows per request, following `older_cursor`, and keeps the records whose `event_id` the table shows. So the file holds the lines shown, with whole bodies and every attribute, and its toast names the number of lines and their time span.
-  - CSV goes through `toCsvValue` and `downloadCsv` (`ui/apps/pmm/src/utils/csv.utils.ts:19-71`), which neutralise cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return. Column names are the API's field names; each attribute is a column named by its key as sent, through `sanitizeCsvCell` (:9-15), because `downloadCsv` neutralises cells, not headers.
+  - CSV goes through `toCsvValue` and `downloadCsv` (`ui/apps/pmm/src/utils/csv.utils.ts:19-71`), which neutralise formula cells. Column names are the API's field names; each attribute is a column named by its key as sent, through `sanitizeCsvCell` (:9-15), because `downloadCsv` neutralises cells, not headers.
   - NDJSON writes one record per line, as the API sent it.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -419,7 +413,6 @@ A dashboard runs inside the Grafana iframe, so a plain link to `/pmm-ui/logs` wo
 **Interfaces:**
 - `LogsRedirect` reads `service_id`, `node_id`, `from` and `to` and navigates, with `replace`, to `getLogsUrl({ serviceIds, nodeIds, from, to })`. The dashboards know only these four names; the explorer's own parameter names stay in `getLogsUrl`.
 - The Inventory "Logs" item is shown to Admins while OTEL is on (`settings.otel.collectorEnabled`). A service with no lines opens the explorer's empty state, which says how to collect its log (Task 3).
-- Inventory is native (`ui/apps/pmm/src/pages/inventory/`), so nothing changes in percona/grafana.
 
 - [ ] **Step 1: Check the link mechanism** [I] on a development VM, before editing four dashboards: add the link to the MySQL summary by hand and click it. Expected: Grafana routes it through its history, pmm-compat relays the change (`ui/apps/pmm-compat/src/compat.ts:144-165`), and PMM UI lands on `/pmm-ui/graph/logs?…`. If Grafana loads the URL inside the iframe instead, the links are `/pmm-ui/graph/logs?…` with `"targetBlank": true`, and the test below asserts that form.
 - [ ] **Step 2: Write the failing checks.**
