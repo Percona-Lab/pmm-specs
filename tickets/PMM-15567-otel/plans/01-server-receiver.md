@@ -146,52 +146,14 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
   Both use `refusePadding`, as `ClickHousePassword` does. The user names are not secrets: `PMM_CLICKHOUSE_OTEL_WRITER_USER` and `PMM_CLICKHOUSE_OTEL_READER_USER`, default `otel_writer` and `otel_reader`, are ordinary flags of pmm-managed (Task 6b; plan 08 for the reader).
 
-- [ ] **Step 1: Write the failing tests.** `qan-api2/otel_users_test.go` is an integration test on the test container. A host connection to `127.0.0.1:19000` reaches ClickHouse from the Docker bridge address, so the loopback-only users are exercised from inside the container with `docker exec`, as `setupDB` already does (`qan-api2/db_test.go:37-42`):
-  ```go
-  func TestOtelUsers(t *testing.T) {
-      node := testNode(t, "otel")
-      ctx := t.Context()
-      _, err := node.db.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS otel")
-      require.NoError(t, err)
-      _, err = node.db.ExecContext(ctx, "CREATE OR REPLACE TABLE otel.users_probe (x UInt8) ENGINE = Memory")
-      require.NoError(t, err)
+- [ ] **Step 1: Write the failing tests.** `qan-api2/otel_users_test.go` is an integration test on the test container. A host connection to `127.0.0.1:19000` reaches ClickHouse from the Docker bridge address, so the loopback-only users are exercised from inside the container with `docker exec`, as `setupDB` already does (`qan-api2/db_test.go:37-42`). `TestOtelUsers` takes `testNode(t, "otel")` (`qan-api2/pmmdb_test.go:83-105`), which drops that database before and after, creates it with a table `otel.users_probe (x UInt8) ENGINE = Memory`, and asserts:
+  - `SHOW GRANTS FOR otel_writer` is exactly `GRANT INSERT ON otel.* TO otel_writer`, and for `otel_reader` exactly `GRANT SELECT ON otel.* TO otel_reader`;
+  - `SELECT arrayStringConcat(arraySort(host_ip), ',') FROM system.users WHERE name = ?` is `127.0.0.1,::1` for both;
+  - as `otel_writer`, `INSERT INTO otel.users_probe VALUES (1)` works, and `SELECT count()` from that table and from `pmm_test.metrics` fails with `ACCESS_DENIED` in the output;
+  - as `otel_reader`, `SELECT count() FROM otel.users_probe` prints 1, and an INSERT into it fails with `ACCESS_DENIED`;
+  - `SELECT value FROM system.settings_profile_elements WHERE profile_name = 'otel_writer' AND setting_name = 'max_partitions_per_insert_block'` is `400`.
 
-      for user, grant := range map[string]string{
-          "otel_writer": "GRANT INSERT ON otel.* TO otel_writer",
-          "otel_reader": "GRANT SELECT ON otel.* TO otel_reader",
-      } {
-          var grants []string
-          require.NoError(t, node.db.SelectContext(ctx, &grants, "SHOW GRANTS FOR "+user))
-          assert.Equal(t, []string{grant}, grants)
-          var hosts string
-          require.NoError(t, node.db.GetContext(ctx, &hosts,
-              "SELECT arrayStringConcat(arraySort(host_ip), ',') FROM system.users WHERE name = ?", user))
-          assert.Equal(t, "127.0.0.1,::1", hosts)
-      }
-
-      _, err = clickhouseClientAs(t, "otel_writer", "INSERT INTO otel.users_probe VALUES (1)")
-      require.NoError(t, err)
-      out, err := clickhouseClientAs(t, "otel_writer", "SELECT count() FROM otel.users_probe")
-      require.Error(t, err)
-      assert.Contains(t, out, "ACCESS_DENIED")
-      out, err = clickhouseClientAs(t, "otel_writer", "SELECT count() FROM pmm_test.metrics")
-      require.Error(t, err)
-      assert.Contains(t, out, "ACCESS_DENIED")
-
-      out, err = clickhouseClientAs(t, "otel_reader", "SELECT count() FROM otel.users_probe")
-      require.NoError(t, err)
-      assert.Equal(t, "1", strings.TrimSpace(out))
-      out, err = clickhouseClientAs(t, "otel_reader", "INSERT INTO otel.users_probe VALUES (2)")
-      require.Error(t, err)
-      assert.Contains(t, out, "ACCESS_DENIED")
-
-      var limit string
-      require.NoError(t, node.db.GetContext(ctx, &limit, `SELECT value FROM system.settings_profile_elements
-          WHERE profile_name = 'otel_writer' AND setting_name = 'max_partitions_per_insert_block'`))
-      assert.Equal(t, "400", limit)
-  }
-  ```
-  `testNode` exists (`qan-api2/pmmdb_test.go:83-105`). `clickhouseClientAs(t, user, query)` is a new helper in the same file: it runs `docker exec pmm-clickhouse-test clickhouse client --user <user> --password <user> --query <query>` and returns the combined output and the command's error. The column names of `system.users` and `system.settings_profile_elements` are [I]; the first run of Step 4 shows them.
+  `clickhouseClientAs(t, user, query)` is a new helper in the same file: it runs `docker exec pmm-clickhouse-test clickhouse client --user <user> --password <user> --query <query>` and returns the combined output and the command's error. The column names of `system.users` and `system.settings_profile_elements` are [I]; the first run of Step 4 shows them.
 
   In `secrets_test.go`, add `TestPrepare` cases for one of the two credentials: with nothing set, the link `clickhouse-otel-writer-password` holds `otel_writer` and the source is `SourceDefault`; with `PMM_CLICKHOUSE_OTEL_WRITER_PASSWORD=s3cret` it holds `s3cret` (`SourceEnv`); with a file of that name in `PMM_SECRETS_DIR` it links to that file (`SourceDir`). `TestEntrypointUnsetsLegacyValues` (:711) already fails for any catalog value variable the entrypoint does not unset; add `PMM_CLICKHOUSE_OTEL_READER_PASSWORD_FILE` to `TestEnvVarNames`.
 
@@ -249,41 +211,14 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     - `func Expr(column string) string`: nested `replaceRegexpAll(…)` over the rules, wrapped in `substringUTF8(…, 1, 200)`, with string literals quoted as the prototype's `sqlString` does (`:` written as `\x3A`, because clickhouse-go reads `{…:…}` as a named parameter);
     - `func HashExpr(column string) string`: `cityHash64(` + `Expr(column)` + `)`.
 
-- [ ] **Step 1: Write the failing tests.** In `qan-api2/migrations/otel_test.go` (package `migrations`). Its helper `otelTestDB(t, name) (string, *sqlx.DB)` drops and creates the database `name` through `clickhouse://default:clickhouse@127.0.0.1:19000/default`, returns the new database's DSN and a connection to it, and drops the database in `t.Cleanup`:
-  ```go
-  func TestRunOtelCreatesLogs(t *testing.T) {
-      dsn, db := otelTestDB(t, "otel_test_logs")
-      data := map[string]any{"engine": GetEngine(false)}
-      require.NoError(t, RunOtel(dsn, data, false, ""))
-      require.NoError(t, RunOtel(dsn, data, false, ""))
+- [ ] **Step 1: Write the failing tests.** In `qan-api2/migrations/otel_test.go` (package `migrations`). Its helper `otelTestDB(t, name) (string, *sqlx.DB)` drops and creates the database `name` through `clickhouse://default:clickhouse@127.0.0.1:19000/default`, returns the new database's DSN and a connection to it, and drops the database in `t.Cleanup`.
 
-      var ddl string
-      require.NoError(t, db.GetContext(t.Context(), &ddl, "SHOW CREATE TABLE logs"))
-      assert.Contains(t, ddl, "PARTITION BY toDate(TimestampTime)")
-      assert.Contains(t, ddl, "ORDER BY (PmmNodeId, PmmServiceId, ServiceName, TimestampTime)")
-      assert.NotContains(t, ddl, "TTL ")
-      assert.Regexp(t, `INDEX \w+ TimestampTime TYPE minmax`, ddl)
+  `TestRunOtelCreatesLogs`, on `otelTestDB(t, "otel_test_logs")` with `data := map[string]any{"engine": GetEngine(false)}`:
+  - `RunOtel(dsn, data, false, "")` succeeds twice;
+  - `SHOW CREATE TABLE logs` contains `PARTITION BY toDate(TimestampTime)` and `ORDER BY (PmmNodeId, PmmServiceId, ServiceName, TimestampTime)`, matches `INDEX \w+ TimestampTime TYPE minmax`, and has no `TTL `;
+  - two rows are inserted with `ResourceAttributes` `map('pmm.node_id','n1','pmm.service_id','s1')`, the first with `LogAttributes` `map('log.file.record_number','42')`, the second with `map('other','1')`. Then `PmmNodeId` is `n1` and `PmmServiceId` is `s1`; `RecordNumber` is 42 and 0; the two `EventId`s differ, and neither is the nil UUID.
 
-      _, err := db.ExecContext(t.Context(), `INSERT INTO logs (Timestamp, Body, ResourceAttributes, LogAttributes) VALUES
-          (now64(9), 'x', map('pmm.node_id','n1','pmm.service_id','s1'), map('log.file.record_number','42')),
-          (now64(9), 'y', map('pmm.node_id','n1','pmm.service_id','s1'), map('other','1'))`)
-      require.NoError(t, err)
-      var rows []struct {
-          Node   string `db:"PmmNodeId"`
-          Svc    string `db:"PmmServiceId"`
-          Record uint64 `db:"RecordNumber"`
-          Event  string `db:"EventId"`
-      }
-      require.NoError(t, db.SelectContext(t.Context(), &rows,
-          "SELECT PmmNodeId, PmmServiceId, RecordNumber, toString(EventId) AS EventId FROM logs ORDER BY Body"))
-      require.Len(t, rows, 2)
-      assert.Equal(t, []string{"n1", "s1"}, []string{rows[0].Node, rows[0].Svc})
-      assert.Equal(t, []uint64{42, 0}, []uint64{rows[0].Record, rows[1].Record})
-      assert.NotEqual(t, uuid.Nil.String(), rows[0].Event)
-      assert.NotEqual(t, rows[0].Event, rows[1].Event)
-  }
-  ```
-  Add, in the same file:
+  In the same file:
   - `TestPatternHashMatchesRules`: read `otel/sql/*.up.sql` in file order, take the last `PatternHash UInt64 MATERIALIZED ` expression up to ` CODEC(`, and assert it equals `logpatterns.HashExpr("Body")`. On failure, print the expected expression and "add a new migration with ALTER TABLE … MODIFY COLUMN; never MATERIALIZE COLUMN (ADR-04)".
   - `TestPatternExprMasksVariableParts`, on the test ClickHouse: `SELECT ` + `logpatterns.Expr("'2026-10-11T10:00:00Z took 15ms id=3f2a9c1e7b user=''bob'''")` returns `? took ? id=? user='?'`.
   - `TestRunOtelKeepsItsOwnMigrationsTable`: `Run` (QAN) on one database and `RunOtel` on another; `schema_migrations` exists only in the first and `otel_schema_migrations` only in the second.
@@ -337,38 +272,15 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - an out-of-range value makes `models.UpdateSettings` return `*models.InvalidArgumentError` naming the field, which `ChangeSettings` already turns into `codes.InvalidArgument` (`server.go:702-710`).
 
 - [ ] **Step 1: Write the failing tests.** In `managed/models/settings_helpers_test.go`, inside the existing `TestSettings` (it uses `testdb.Open(t, models.SkipFixtures, nil)` at :33), add the subtests below at its end; they leave OTEL settings behind that earlier subtests must not see. Defaults are applied by the unexported `fillDefaults`, which `GetSettings` calls, so the upgrade case goes through the database:
-  ```go
-  t.Run("otel defaults on upgrade", func(t *testing.T) {
-      _, err := sqlDB.Exec(`UPDATE settings SET settings = settings - 'otel'`)
-      require.NoError(t, err)
-      s, err := models.GetSettings(sqlDB)
-      require.NoError(t, err)
-      assert.False(t, s.IsOtelCollectorEnabled())
-      assert.Equal(t, models.OtelSettings{LogsRetentionDays: 7, TracesRetentionDays: 7, MaxDiskGB: 10, DiskWatermarkPercent: 80}, s.Otel)
-  })
-  t.Run("otel retention change keeps collector_enabled", func(t *testing.T) {
-      _, err := models.UpdateSettings(sqlDB, &models.ChangeSettingsParams{Otel: &models.ChangeOtelParams{CollectorEnabled: new(true)}})
-      require.NoError(t, err)
-      s, err := models.UpdateSettings(sqlDB, &models.ChangeSettingsParams{Otel: &models.ChangeOtelParams{LogsRetentionDays: new(uint32(3))}})
-      require.NoError(t, err)
-      assert.True(t, s.IsOtelCollectorEnabled())
-      assert.Equal(t, uint32(3), s.Otel.LogsRetentionDays)
-  })
-  t.Run("otel values out of range", func(t *testing.T) {
-      for msg, p := range map[string]*models.ChangeOtelParams{
-          "invalid argument: otel.logs_retention_days: should be between 1 and 365":   {LogsRetentionDays: new(uint32(0))},
-          "invalid argument: otel.traces_retention_days: should be between 1 and 365": {TracesRetentionDays: new(uint32(366))},
-          "invalid argument: otel.max_disk_gb: should be at least 1":                  {MaxDiskGB: new(uint32(0))},
-          "invalid argument: otel.disk_watermark_percent: should be between 50 and 95": {DiskWatermarkPercent: new(uint32(96))},
-      } {
-          _, err := models.UpdateSettings(sqlDB, &models.ChangeSettingsParams{Otel: p})
-          _, ok := errors.AsType[*models.InvalidArgumentError](err)
-          assert.True(t, ok)
-          require.EqualError(t, err, msg)
-      }
-  })
-  ```
-  The first subtest removes the `otel` key, which is what an upgraded install's row looks like. The second starts from `true`, the value that differs from the default, so it fails if a retention change resets the field. The existing `Defaults` subtest (:38-57) gains the four OTEL defaults and `CollectorEnabled: new(models.OtelOnForNewInstalls)`, because its database is a new install.
+  - "otel defaults on upgrade": after ``UPDATE settings SET settings = settings - 'otel'``, which leaves the row an upgraded install has, `models.GetSettings(sqlDB)` returns `IsOtelCollectorEnabled() == false` and `Otel` equal to `models.OtelSettings{LogsRetentionDays: 7, TracesRetentionDays: 7, MaxDiskGB: 10, DiskWatermarkPercent: 80}`.
+  - "otel retention change keeps collector_enabled": `UpdateSettings` with `Otel: &models.ChangeOtelParams{CollectorEnabled: new(true)}`, then with only `LogsRetentionDays: new(uint32(3))`. The result is enabled, with a retention of 3. It starts from `true`, the value that differs from the default, so it fails if a retention change resets the field.
+  - "otel values out of range": each of these makes `UpdateSettings` return a `*models.InvalidArgumentError` (`errors.AsType`) with exactly this text:
+    - `LogsRetentionDays: 0`: `invalid argument: otel.logs_retention_days: should be between 1 and 365`;
+    - `TracesRetentionDays: 366`: `invalid argument: otel.traces_retention_days: should be between 1 and 365`;
+    - `MaxDiskGB: 0`: `invalid argument: otel.max_disk_gb: should be at least 1`;
+    - `DiskWatermarkPercent: 96`: `invalid argument: otel.disk_watermark_percent: should be between 50 and 95`.
+
+  The existing `Defaults` subtest (:38-57) gains the four OTEL defaults and `CollectorEnabled: new(models.OtelOnForNewInstalls)`, because its database is a new install.
 
   In `managed/models/database_test.go`, add `TestSeedOtelDefault`:
   - a new install (`testdb.Open(t, models.SkipFixtures, nil)`) has a non-nil `Otel.CollectorEnabled` equal to `models.OtelOnForNewInstalls`;
@@ -437,32 +349,11 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `service.pipelines.logs: [otlp] → [memory_limiter, transform/timestamp, transform/redact] → [clickhouse]`.
 
 - [ ] **Step 1: Write the failing tests.** `testParams` is a package-level value in the test file: `ClickHouseAddr: "127.0.0.1:9000"`, `Database: "otel"`, `Username: "otel_writer"`, `Password: "otel_writer"`, `ReceiverEndpoint: "127.0.0.1:4318"`, `TelemetryEndpoint: "127.0.0.1:4319"`, `QueueDir: "/srv/otelcol/server-queue"`, `QueueBytes: 1 << 30`, `LogsRetentionDays: 7`.
-  ```go
-  func TestServerCollectorConfigGolden(t *testing.T) {
-      b, err := ServerCollectorConfig(testParams)
-      require.NoError(t, err)
-      expected, err := os.ReadFile(filepath.Join("testdata", "server-config.golden.yaml"))
-      require.NoError(t, err)
-      assert.Equal(t, string(expected), string(b))
-  }
-
-  func TestServerCollectorConfigEscapesSecrets(t *testing.T) {
-      p := testParams
-      p.Password = `p$a'"#ss${env:HOME}`
-      b, err := ServerCollectorConfig(p)
-      require.NoError(t, err)
-      var cfg map[string]any
-      require.NoError(t, yaml.Unmarshal(b, &cfg))
-      pw := cfg["exporters"].(map[string]any)["clickhouse"].(map[string]any)["password"]
-      assert.Equal(t, `p$$a'"#ss$${env:HOME}`, pw)
-  }
-
-  ```
-  Add `TestServerCollectorConfigHasNoGRPC`: the keys of `receivers.otlp.protocols` are exactly `[http]`.
-
-  Add `TestServerCollectorConfigDelivery`: unmarshal into a map and assert that `exporters.clickhouse.retry_on_failure` **has** the key `max_elapsed_time` with the value Task 1 chose (0 or `1h`), that `sending_queue.storage` is `file_storage` and `sending_queue.sizer` is `bytes`, and that the logs pipeline's processors are exactly `[memory_limiter, transform/timestamp, transform/redact]`.
-
-  Add `TestServerCollectorConfigTimestampWindow`: with `LogsRetentionDays: 3`, the `transform/timestamp` statements contain `Duration("72h")` and `Duration("24h")`.
+  - `TestServerCollectorConfigGolden`: `ServerCollectorConfig(testParams)` equals `testdata/server-config.golden.yaml`, read with `os.ReadFile`.
+  - `TestServerCollectorConfigEscapesSecrets`: with the password ``p$a'"#ss${env:HOME}``, the unmarshalled `exporters.clickhouse.password` is ``p$$a'"#ss$${env:HOME}``.
+  - `TestServerCollectorConfigHasNoGRPC`: the keys of `receivers.otlp.protocols` are exactly `[http]`.
+  - `TestServerCollectorConfigDelivery`: `exporters.clickhouse.retry_on_failure` **has** the key `max_elapsed_time`, with the value Task 1 chose (0 or `1h`); `sending_queue.storage` is `file_storage` and `sending_queue.sizer` is `bytes`; the logs pipeline's processors are exactly `[memory_limiter, transform/timestamp, transform/redact]`.
+  - `TestServerCollectorConfigTimestampWindow`: with `LogsRetentionDays: 3`, the `transform/timestamp` statements contain `Duration("72h")` and `Duration("24h")`.
 - [ ] **Step 2: Run them.** `cd managed && go test ./services/otel/ -run ServerCollectorConfig`. Expected: FAIL, the package does not exist.
 - [ ] **Step 3: Implement `ServerCollectorConfig`** with typed structs, one per config section.
 - [ ] **Step 4: Run them again.** Same command. Expected: PASS. Then add the `validate` step to the workflow and check that it is green: the pinned binary accepts the golden config. Task 8 proves that the timestamp window, the redaction regexes, `$$1` and the disk queue behave as intended in the real collector.
@@ -573,42 +464,8 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     In HA, each pod's pmm-agent talks only to its own pod's pmm-managed (F14), so this is how the other replicas' server collectors start or stop (plan 02, Task 8), also after a pause or resume the leader's cleaner wrote.
   - `Server.UpdateConfigurations` calls `otel.UpdateConfiguration` and logs its error; it does not return it. Startup retries `UpdateSettingsFromEnv` until it succeeds (`server.go:140-180`), and an OTEL problem must not hold PMM Server's start. The loop tries again within 30 s.
 
-- [ ] **Step 1: Write the failing tests.** Settings are built explicitly, because `Settings.fillDefaults` is unexported:
-  ```go
-  func enabledSettings() *models.Settings {
-      return &models.Settings{Otel: models.OtelSettings{CollectorEnabled: new(true), LogsRetentionDays: 7,
-          TracesRetentionDays: 7, MaxDiskGB: 10, DiskWatermarkPercent: 80}}
-  }
-
-  func newTestService(t *testing.T) (*Service, *mockSupervisordService, string, ServerConfigParams) {
-      t.Helper()
-      sv := newMockSupervisordService(t)
-      path := filepath.Join(t.TempDir(), "config.yaml")
-      ch := testParams
-      ch.QueueDir = filepath.Join(t.TempDir(), "queue")
-      return New(Params{Supervisord: sv, ConfigPath: path, ClickHouse: ch}), sv, path, ch
-  }
-
-  func TestUpdateConfigurationFirstEnable(t *testing.T) {
-      s, sv, path, want := newTestService(t)
-      settings := enabledSettings()
-      sv.On("UpdateOtelCollector", settings).Return(true, nil).Once()
-
-      require.NoError(t, s.UpdateConfiguration(t.Context(), settings))
-
-      fi, err := os.Stat(path)
-      require.NoError(t, err)
-      assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
-      want.QueueBytes, want.LogsRetentionDays = 1<<30, 7
-      expected, err := ServerCollectorConfig(want)
-      require.NoError(t, err)
-      actual, err := os.ReadFile(path)
-      require.NoError(t, err)
-      assert.Equal(t, string(expected), string(actual))
-      assert.DirExists(t, want.QueueDir)
-  }
-  ```
-  Add, in the same style:
+- [ ] **Step 1: Write the failing tests.** Settings are built explicitly, because `Settings.fillDefaults` is unexported: `enabledSettings()` returns `CollectorEnabled: new(true)`, `LogsRetentionDays: 7`, `TracesRetentionDays: 7`, `MaxDiskGB: 10` and `DiskWatermarkPercent: 80`. `newTestService(t)` builds a `Service` with `newMockSupervisordService(t)`, a `ConfigPath` in `t.TempDir()`, and `testParams` (Task 5) with a `QueueDir` in a second temp directory.
+  - `TestUpdateConfigurationFirstEnable`: `UpdateOtelCollector(settings)` returns `true`, once. After `UpdateConfiguration`, the config file has mode 0600 and equals `ServerCollectorConfig` of those params with `QueueBytes: 1 << 30` and `LogsRetentionDays: 7`, and `QueueDir` exists.
   - `TestUpdateConfigurationRestartsOnConfigChange`: the file holds `stale`; `UpdateOtelCollector(settings)` returns `false`; `RestartSupervisedService(ctx, "otel-collector")` is called once.
   - `TestUpdateConfigurationUnchangedLeavesRunningProgram`: the file already holds the rendered config; `UpdateOtelCollector` returns `false`; `ProgramState(ctx, "otel-collector")` returns `new(true)`. No restart: the mock has no such expectation, so a call fails the test.
   - `TestUpdateConfigurationStartsStoppedProgram`: the same, with `ProgramState` returning `new(false)`; `RestartSupervisedService` is called once.

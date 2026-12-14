@@ -90,19 +90,17 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
 - Severity colours come from the theme palette (`error`, `warning`, `informative`, `neutral`), in the chips and the histogram. Times are shown in the user's PMM time zone (`useTimezone()`).
 - Load the `dataviz` skill before building the histogram.
 
-**UI commands.** The app's package is named `ui` (`ui/apps/pmm/package.json:2`). Run `cd ui && make setup` once. Then:
-- one test folder or file: `cd ui/apps/pmm && pnpm exec vitest run src/pages/logs`;
-- before a task is called done: `cd ui && make format-check lint check-types test`, which is what CI runs (`.github/workflows/ui.yml`).
+**UI commands.** Run `cd ui && make setup` once. Each UI task gives its `vitest` command, and ends with `cd ui && make format-check lint check-types test`, which is what CI runs (`.github/workflows/ui.yml`).
 
 **Docs:** every PR that changes what users see carries its part of the docs page and its `release-notes/next.md` entry (Task 6b; root `AGENTS.md`, "User documentation").
 
 ## Review Focus
 
 1. **A log line of 64 KiB, or one with no newline at all.** Expected: the list response carries its first 2,048 characters with `body_truncated`, the table shows one line (CSS ellipsis, no layout break), and the details pane shows the whole body, fetched by `Context`, in a wrapping `CodeBlock`. Tests in Task 1 (`TestSearchListRecordsAreTruncated`) and Task 4 (`renders truncated body in table and full body in pane`).
-2. **Many lines sharing the same nanosecond timestamp across a page boundary.** Expected: no duplicates and no gaps when loading older pages or tailing newer ones, and lines of one file in file order. Tests in Task 1, on a real ClickHouse in CI (`TestContractSearchPagesBothWays`, `TestContractSearchOrdersTiesByRecordNumber`).
+2. **Many lines sharing the same nanosecond timestamp across a page boundary.** Expected: no duplicates and no gaps when loading older pages, and lines of one file in file order. Tests in Task 1, on a real ClickHouse in CI (`TestContractSearchPages`, `TestContractSearchOrdersTiesByRecordNumber`).
 3. **A search text or a filter value with `%`, `_`, `'`, `\`, `?`, `{x:String}` or `; DROP TABLE`.** Expected: a literal, case-insensitive substring match, and the value never appears in the SQL the server logs. Test in Task 1, on a real ClickHouse in CI (`TestContractSearchHostileValues`).
 4. **OTEL disabled, or no data yet.** Expected: the page shows the "turned off" illustration linking to Settings → OTEL, or the "nothing found" illustration, never an error. Test in Task 3 (`shows disabled state`, `shows empty state`).
-5. **Live tail left running for hours, on an idle source, or through a burst faster than it polls** (D53). Expected: an idle tail keeps its rows; a line that arrives up to 60 seconds behind the newest one shown appears, once; at most 1,000 rows stay in the table; it pauses while the tab is hidden; and when more lines arrive than it shows, it says about how many it skipped and links to them. Tests in Task 5 (`live tail keeps its rows through empty ticks`, `live tail shows a late row once`, `live tail caps rows`, `pauses when hidden`, `live tail reports skipped lines`).
+5. **Live tail left running for hours, idle or through a burst faster than it polls** (D53). Expected: an idle tail keeps its rows; a line that arrives up to 60 seconds behind the newest one shown appears, once; at most 1,000 rows stay in the table; it pauses while the tab is hidden; and when more lines arrive than it shows, it says that it skipped some and links to them. Tests in Task 5 (`live tail keeps its rows through empty ticks`, `live tail shows a late row once`, `live tail caps rows`, `pauses when hidden`, `live tail reports skipped lines`).
 6. **A source whose file rotated, and a journald source.** Expected: the source filter and "surrounding lines" follow the log source, not the file name. Tests in Task 1 (`TestContractSourceFilter`, `TestContractContextSameSourceAround`).
 7. **An install with hundreds of services.** Expected: a service added a minute ago can be picked in the filter, although it has few lines. Test in Task 2 (`TestFacetsListEverySourceOwner`).
 
@@ -130,12 +128,9 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
     - `service_type` is the string `management.v1.UniversalService.service_type` uses (`mysql`, `postgresql`, …), so the UI can build dashboard and QAN links.
     - In a list response, `body` is cut to 2,048 characters with `body_truncated` set, and both maps are empty.
     - Strings from a log line (`body`, `severity_text`, attribute keys and values) are made valid UTF-8 in the query: one invalid byte in a proto3 `string` fails the whole response [I: protobuf-go].
-  - `rpc Search(SearchRequest{Filters filters = 1; uint32 limit = 2; string cursor = 3; bool full_records = 4;}) returns (SearchResponse{repeated LogRecord records = 1; string older_cursor = 2; string newer_cursor = 3;})` at `POST /v1/logs:search`. Rows always come newest first.
-    - With no `cursor`: the newest `limit` rows of the range.
-    - With an `older_cursor` from a response: the next older rows.
-    - With a `newer_cursor` from a response: the rows right after that position, read oldest first, so a client that is behind never gets a gap.
-    - `older_cursor` is the position of the oldest row returned. It is empty when a first or older page came back shorter than `limit`: nothing older is left.
-    - `newer_cursor` is always set: the position of the newest row returned or, with no rows, the request's own position (the range's `start` on a first page).
+  - `rpc Search(SearchRequest{Filters filters = 1; uint32 limit = 2; string cursor = 3; bool full_records = 4;}) returns (SearchResponse{repeated LogRecord records = 1; string older_cursor = 2;})` at `POST /v1/logs:search`. Rows always come newest first.
+    - With no `cursor`: the newest `limit` rows of the range. With the `older_cursor` of a response: the next older rows.
+    - `older_cursor` is the position of the oldest row returned. It is empty when a page came back shorter than `limit`: nothing older is left.
     - `full_records` returns whole bodies and both attribute maps. Only export uses it (Task 5).
   - `rpc Context(ContextRequest{string event_id = 1; google.protobuf.Timestamp timestamp = 2; uint32 before = 3; uint32 after = 4;}) returns (ContextResponse{repeated LogRecord before = 1; LogRecord record = 2; repeated LogRecord after = 3;})` at `POST /v1/logs:context`.
     - `timestamp` is required: the lookup reads one second of one partition (`TimestampTime`, `Timestamp` and `EventId` all equal). An unknown line is `NotFound`.
@@ -147,12 +142,12 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
     - It reads `<Database>.logs`, as every builder does; no SQL writes `otel` (D46). `main.go` passes the database name and the RPC deadline to the service.
     - It filters on `TimestampTime`, `PmmNodeId IN {node_ids:Array(String)}`, `PmmServiceId IN {…}`, `ServiceName IN {…}` and `ResourceAttributes['pmm.log_source_id'] IN {…}`.
     - Severity is a set of `SeverityNumber` ranges taken from the class table. Text is a case-insensitive literal substring match on `Body`, for non-ASCII text too [I: `positionCaseInsensitiveUTF8`; `TestContractSearchTextCaseInsensitive` decides the function, and Task 2b records whether any index helps it].
-    - It orders by `Timestamp, RecordNumber, EventId`, descending, or ascending for a newer cursor, and ends with `LIMIT {limit:UInt32} SETTINGS max_execution_time = 30`.
+    - It orders by `Timestamp, RecordNumber, EventId`, descending, and ends with `LIMIT {limit:UInt32} SETTINGS max_execution_time = 30`.
     - A list query selects `substringUTF8(toValidUTF8(Body), 1, 2048)`, with `lengthUTF8(Body) > 2048` as `body_truncated`, and no map column. A full query passes `Body` and both maps' keys and values through `toValidUTF8` [I: the function names; `TestContractSearchReturnsLongAndBrokenBodies` decides].
-  - `type Cursor struct { Newer bool; Ns int64; RecordNumber uint64; EventID string }`, base64-JSON encoded by `Encode` and `Decode` in `cursor.go`. A cursor that doesn't decode is `InvalidArgument`.
-    - An older page adds `(Timestamp, RecordNumber, EventId) < (…)` and `TimestampTime <=` the cursor's second, so the `minmax` index and the partitions bound what it reads. A newer page adds the same with `>` and `>=`.
+  - `type Cursor struct { Ns int64; RecordNumber uint64; EventID string }`, base64-JSON encoded by `Encode` and `Decode` in `cursor.go`. A cursor that doesn't decode is `InvalidArgument`.
+    - A page after a cursor adds `(Timestamp, RecordNumber, EventId) < (…)` and `TimestampTime <=` the cursor's second, so the `minmax` index and the partitions bound what it reads.
     - This is keyset pagination (ADR-04): ClickHouse doesn't order rows with equal keys the same way from one query to the next, so skipping a count of rows would give duplicates and gaps.
-  - **Stepped read.** A first or older page doesn't sort the whole range. `Search` runs the page query with `Lower` 15 minutes below the upper bound (the server's clock when `end` is unset), then 6 hours below, then at `start`, and returns the first result that has `limit` rows, or the last one. A newer page runs once: its range starts at the cursor.
+  - **Stepped read.** A page doesn't sort the whole range. `Search` runs the page query with `Lower` 15 minutes below the upper bound (the server's clock when `end` is unset), then 6 hours below, then at `start`, and returns the first result that has `limit` rows, or the last one.
   - Node and service names and types are resolved through `models.FindNodesByIDs` and `models.FindServicesByIDs`, and source labels through `models.FindLogSources` (plan 02), with a 30 s cache.
   - `ClickHouse` in `deps.go` is the same small interface as in plan 01, Task 9. Unit tests use its mockery mock and assert on the SQL and the arguments `BuildSearchQuery` returns. No test passes a slice through sqlmock.
   - A test in `contract_test.go` is named `TestContract…` and gets its own migrated database and reader user from `oteltest.NewContractDB(t)` (roadmap, Contract tests). It is skipped when `PMM_OTEL_CONTRACT_CLICKHOUSE` (an admin DSN) is unset, and never fails because `CI` is set. Fixtures, `OPTIMIZE` and `SYSTEM FLUSH LOGS` go through `AdminDSN`; the service under test uses `ReaderDSN` and `Database`.
@@ -175,7 +170,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
       assert.Contains(t, args, clickhouse.Named("text", "x' OR 1=1 --"))
       assert.Contains(t, q, "SETTINGS max_execution_time = 30")
   }
-  func TestBuildSearchQueryBoundsByCursor(t *testing.T) { /* older cursor: TimestampTime <= and tuple <, descending; newer cursor: >= and >, ascending */ }
+  func TestBuildSearchQueryBoundsByCursor(t *testing.T) { /* TimestampTime <= the cursor's second and tuple <, descending */ }
   func TestCursorRoundTrip(t *testing.T) { /* Ns above 2^53 and RecordNumber = MaxUint64 survive Encode/Decode */ }
   func TestSearchRejectsBadCursor(t *testing.T) { /* "abc" → InvalidArgument */ }
   func TestSearchRejectsMissingOrLongRange(t *testing.T) { /* no start → InvalidArgument; 32 days → InvalidArgument; no end → no upper TimestampTime bound */ }
@@ -183,26 +178,26 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   func TestSearchLimitCapped(t *testing.T) { /* limit 5000 → 1000; with full_records → 200 */ }
   func TestSearchListRecordsAreTruncated(t *testing.T) { /* list query selects the cut body and no map; Full selects both maps */ }
   func TestSearchWidensWindow(t *testing.T) { /* 15-minute step returns 3 of 200 rows → a second query at 6 hours; a full first step → one query */ }
-  func TestSearchReturnsBothCursors(t *testing.T) { /* newer_cursor = newest row; short page → older_cursor empty; empty first page → newer_cursor decodes to start */ }
+  func TestSearchReturnsOlderCursor(t *testing.T) { /* the oldest row's position; short page → empty */ }
   func TestSearchResolvesNames(t *testing.T) { /* node_id, service_id, log_source_id → names, service_type and source label from the inventory mocks */ }
   func TestContextRequiresTimestamp(t *testing.T) { /* … */ }
   func TestContextUnknownEventIsNotFound(t *testing.T) { /* … */ }
 
   // contract_test.go: a real ClickHouse, through oteltest.NewContractDB; these run in otelcol.yml.
-  func TestContractSearchPagesBothWays(t *testing.T) { /* 500 rows over 3 timestamps, half of them journald rows (RecordNumber 0), which only EventId orders; limit 37: walk older to the end, with OPTIMIZE TABLE <db>.logs FINAL between pages; each row exactly once. Then insert 50 rows above the first page's newer_cursor and walk newer in pages of 20: those 50, each once, and no old row. A row stamped an hour ahead comes back without end, not with end = now */ }
+  func TestContractSearchPages(t *testing.T) { /* 500 rows over 3 timestamps, half of them journald rows (RecordNumber 0), which only EventId orders; limit 37: walk older to the end, with OPTIMIZE TABLE <db>.logs FINAL between pages; each row exactly once. A row stamped an hour ahead comes back without end, not with end = now */ }
   func TestContractSearchOrdersTiesByRecordNumber(t *testing.T) { /* 5 lines of one file, same timestamp, record numbers 1..5, inserted shuffled: Search returns 5..1, Context returns 1..5 */ }
   func TestContractSearchHostileValues(t *testing.T) { /* bodies and ids holding % _ ' \ ? {x:String} "; DROP TABLE logs" NUL newline: each is found by itself and only by itself, the table keeps its row count, and the reader's queries in system.query_log (the fixture's INSERT runs as the admin) show none of the values */ }
   func TestContractSearchTextCaseInsensitive(t *testing.T) { /* "error" finds "ERROR"; "ошибка" finds "ОШИБКА"; a body with invalid UTF-8 doesn't fail the query */ }
-  func TestContractSearchReturnsLongAndBrokenBodies(t *testing.T) { /* a body of 3,000 two-byte characters, and a body and an attribute value with the bytes 0xFF 0xFE: Search, Search with full_records and Context return them and proto.Marshal accepts each response; the list body is the first 2,048 characters with body_truncated, the broken bytes are U+FFFD, and paging goes on past both rows */ }
+  func TestContractSearchReturnsLongAndBrokenBodies(t *testing.T) { /* a body of 3,000 two-byte characters, and a body and an attribute value with the bytes 0xFF 0xFE: Search, with and without full_records, and Context return them, proto.Marshal accepts each response, the list body is 2,048 characters with body_truncated, and paging goes on past both rows */ }
   func TestContractSearchSteppedEqualsSingle(t *testing.T) { /* sparse and dense fixtures: the stepped read returns the rows one query over the whole range returns */ }
   func TestContractSourceFilter(t *testing.T) { /* a file source with rows under error.log and error.log.1, and a journald source with no log.file.path: filtering by each log_source_id returns that source's rows, all of them */ }
-  func TestContractContextSameSourceAround(t *testing.T) { /* two sources with interleaved lines; context for a line next to a rotation returns its neighbours from both file names of its own source, none from the other, in time order (the fixture shares no timestamp across the rotation, where record numbers restart); the journald source works too */ }
+  func TestContractContextSameSourceAround(t *testing.T) { /* two sources with interleaved lines; context for a line next to a rotation returns its neighbours from both file names of its own source, none from the other, in time order (no timestamp is shared across the rotation, where record numbers restart); the journald source works too */ }
   ```
 - [ ] **Step 3: Run them**, from the repo root. `make gen && go test ./managed/services/logs/`. Expected: FAIL. Then, after `make -C qan-api2 start-clickhouse`: `PMM_OTEL_CONTRACT_CLICKHOUSE="clickhouse://default:clickhouse@127.0.0.1:19000/default" go test -count=1 -run '^TestContract' ./managed/services/logs/`. Expected: FAIL.
 - [ ] **Step 4: Implement** the proto, the query builder, the cursor, the service, the pool, the registration and the workflow step.
 - [ ] **Step 5: Run them again.** Same commands, then `make prepare-pr`. Expected: PASS, and the `otelcol.yml` run on the PR shows this package's `TestContract…` tests as run. Then run the api-test against a Feature Build; it turns `otel.collector_enabled` on and restores the settings in `t.Cleanup`:
   - search the server's own logs for the last 10 minutes, polling for up to 2 minutes, and get records with `node_name` and `log_source_id` set;
-  - follow `older_cursor` once, then `newer_cursor` once, and get no row twice;
+  - follow `older_cursor` once and get no row twice;
   - a Viewer gets 403;
   - a 32-day range gets 400.
 - [ ] **Step 6: Commit.**
@@ -262,7 +257,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 **Interfaces:**
 - **Queries measured**, each over 15 minutes, 24 hours and 7 days, unfiltered and filtered to one service:
   - a page open: the first page, the histogram and the facets, started together;
-  - "Load older" from the tenth page;
+  - "Load older" for the fifth page;
   - a tail tick (the newest 60 seconds, no `end`), with a few rows and with 1,000;
   - `Context`;
   - a text search for a rare word;
@@ -279,7 +274,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - what the source count costs: it reads `ResourceAttributes` for every row in range;
   - whether a query whose HTTP request was aborted leaves `system.processes`.
 
-- [ ] **Step 1: Load the table** on a development VM running a Feature Build of Tasks 1 and 2. First set `otel.logs_retention_days` to 30 and `otel.max_disk_gb` above the load's size, so the cleaner (plan 01, Task 10) drops nothing; after the load, check that `count()` is 100 million and that `GET /v1/otel/status` shows no pause. Then run `TestExplorerQueryCost`.
+- [ ] **Step 1: Load the table** on a development VM running a Feature Build of Tasks 1 and 2. First raise `otel.logs_retention_days` and `otel.max_disk_gb` so that the cleaner (plan 01, Task 10) drops nothing, and after the load check that `count()` is 100 million. Then run `TestExplorerQueryCost`.
 - [ ] **Step 2: Record the numbers**, and the VM's CPU, memory and disk, in the PR description and on PMM-15592.
 - [ ] **Step 3: Act on a miss before Task 3 starts.** Each has one remedy:
   - the source count is over budget: plan 01's chain gains a migration with `PmmLogSourceId LowCardinality(String) MATERIALIZED ResourceAttributes['pmm.log_source_id']`, and the builder uses it;
@@ -311,9 +306,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 - **API module** (`api/logs.ts`): `searchLogs`, `getLogsHistogram`, `getLogsFacets` and `getLogContext`. Each takes an axios config for the `signal`, calls with `RAW_REQUEST` and `RAW_RESPONSE`, and returns the mapped UI type (Global Constraints, Wire format).
 - **Hooks** (`hooks/api/useLogs.ts`):
   - `useLogsSearch(filters, { enabled })` is the app's first `useInfiniteQuery`, with key `['logs:search', filters]` and pages of 200:
-    - `getNextPageParam` returns the last page's `olderCursor`, or `undefined` when it is empty;
-    - `getPreviousPageParam` returns the first page's `newerCursor`;
-    - `maxPages: 5`, so at most 1000 rows stay in memory;
+    - `getNextPageParam` returns the last page's `olderCursor`, or `undefined` when it is empty or five pages are loaded: the page holds at most 1,000 rows;
     - `refetchOnWindowFocus: false`, so rows don't move under the reader.
   - `useLogsHistogram(filters)` with key `['logs:histogram', filters]`, and `useLogsFacets(filters)` with key `['logs:facets', filters]`.
   - `useLogsContext(ref)` with key `['logs:context', ref]`, enabled only while the details pane is open. `ref` is `{ eventId, timestamp }`, both strings as received.
@@ -348,7 +341,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - `logs.wire.test.tsx`, following `pages/rta/overview/export/exportRtaQueriesToCsv.wire.test.tsx:64-73`: it sets `api.defaults.adapter` to return what the gateway puts on the wire, and reads through the hooks.
     - `keeps attribute keys as sent`: a `Context` response with `attributes: {"log.file.path": "/var/log/a.log", "http_status": "500"}` gives exactly those keys.
     - `keeps histogram class keys`: `counts: {"SEVERITY_ERROR": "3", "SEVERITY_INFO": "18446744073709551557"}` gives those two keys and numeric counts.
-    - `maps snake_case fields`: `node_name`, `log_source_id`, `body_truncated`, `older_cursor` and `newer_cursor` arrive as `nodeName`, `logSourceId`, `bodyTruncated`, `olderCursor` and `newerCursor`.
+    - `maps snake_case fields`: `node_name`, `log_source_id`, `body_truncated` and `older_cursor` arrive as `nodeName`, `logSourceId`, `bodyTruncated` and `olderCursor`.
     - `sends the request as the API names it`: the body the adapter receives has `service_ids`, `log_source_ids` and `full_records`, and the cursor and the `Context` timestamp (`2026-12-13T10:00:00.123456789Z`) character for character.
   - `LogsExplorer.utils.test.ts`: `parseTimeExpr` for `now`, `now-15m`, an ISO instant and a bad value; `getLogsUrl` gives `logs.f.serviceId=["s1"]`.
   - `reads filters from URL`, `writes filters to URL` (with `logs.f.*` and `logs.q`), and `a link with only a service filter opens the last 15 minutes`.
@@ -367,10 +360,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 ### Task 4: Histogram, log table, details pane
 
 **Files:**
-- Create:
-  - `ui/apps/pmm/src/pages/logs/histogram/LogsHistogram.tsx` and its test
-  - `ui/apps/pmm/src/pages/logs/table/LogsTable.tsx`, `LogsTable.constants.tsx` and their test
-  - `ui/apps/pmm/src/pages/logs/details-pane/LogDetailsPane.tsx` and its test
+- Create, under `ui/apps/pmm/src/pages/logs/`, each with its test: `histogram/LogsHistogram.tsx`, `table/LogsTable.tsx` with `LogsTable.constants.tsx`, and `details-pane/LogDetailsPane.tsx`
 - Modify:
   - `ui/apps/pmm/src/pages/inventory/Inventory.utils.ts`: `getServiceDashboardUrl` and `getServiceQanUrl` (:99-117) take `Pick<ManagedService, 'serviceType' | 'serviceName'>`, so a log record can call them.
 
@@ -385,7 +375,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - `enableColumnFilters={false}` and `enableGlobalFilter={false}`: otherwise the URL hook opens the table's own filter row and search box whenever the URL has a filter (`usePerconaTableUrlState.ts:129-132`);
   - `data` is the infinite query's pages flattened, newest first;
   - columns: time (with milliseconds), severity `Chip`, node, service or app, source, and message (one line, ellipsis);
-  - a "Load older" button under the rows calls `fetchNextPage` and is disabled without `hasNextPage`; once `maxPages` has dropped the newest pages, a "Load newer" button above the rows calls `fetchPreviousPage`.
+  - a "Load older" button under the rows calls `fetchNextPage` and is disabled without `hasNextPage`; at 1,000 rows a hint takes its place: narrow the time range to see older lines.
 - **Details pane:**
   - peak-ui `DetailsPane`, with `useDetailsPaneNavigation` over the loaded rows for next and previous, as `pages/alerting/status/AlertsPage.tsx:69-74` does;
   - it loads the record with `useLogsContext`: the whole body in a `CodeBlock` with `wrap` and `copyable`, and a table of `attributes` and `resource_attributes` with their keys as sent;
@@ -404,7 +394,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - `severity chip colour by class`.
   - `pane next/previous walks loaded rows`.
   - `context loads when pane opens`, with the request's timestamp equal to the row's string.
-  - `load older appends a page`, and `load older is disabled at the end`.
+  - `load older appends a page`, `load older is disabled at the end`, and `load older gives way to the hint at 1,000 rows`.
   - `QAN link carries service and range`, and `no dashboard link for a record without a service`.
 - [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/logs`. Expected: FAIL. [I: that `BarChart` 9 stacks series sharing a `stack` id and reports the clicked bar; if not, use its axis click.]
 - [ ] **Step 3: Implement** the histogram, the table and the details pane.
@@ -431,8 +421,8 @@ The API needs no change: Task 1's `Search` without `end` serves the tail, and `f
 **Interfaces:**
 - **Live tail** (D53): `useLogsTail(filters, shown, { intervalMs, enabled })` keeps a buffer of its own. While it is on, the table shows the buffer, then the rows of `shown` (the rows of `useLogsSearch`) that are not in it, cut to 1,000 rows.
   - A tick is its own request (query key `['logs:tail', filters]`), not a page of `useLogsSearch`, so it never cancels a "Load older" in flight: `searchLogs` with `start` 60 seconds before the newest row shown (the range's start while there is none), no `end`, no cursor and `limit: 1000`.
-  - The new buffer is the response, then the old buffer's rows it lacks, by `eventId`. A response under 1,000 rows holds its whole window, so those rows are all older and the browser sorts nothing; a line from a slower source lands inside the window and appears in its place.
-  - A response of 1,000 rows without the row that was newest means lines were skipped: the tail shows "About N lines skipped", with a link that opens the skipped range in the table with the tail off. N is the sum of one `Histogram` call over that range.
+  - The new buffer is the response, then the old buffer's rows it lacks, by `eventId`. A response under 1,000 rows holds its whole window, so those rows are all older and the browser sorts nothing; a line from a slower source appears in its place.
+  - A response of 1,000 rows without the row that was newest means lines were skipped: the tail says so, with a link that opens the skipped range in the table with the tail off.
   - It stops while `document.visibilityState === 'hidden'`, and while the details pane is open (as `RealtimeOverview.tsx:146-160` pauses its refresh).
   - It can be on only while the range ends at `now`; an absolute range turns it off.
   - The control is `AutoRefreshSelect` with the intervals 5 s, 10 s, 30 s and 1 m, default 5 s: the server collector stores records in batches of 5 s (roadmap, Limits), so a faster poll shows nothing sooner. While the tail is on, the histogram and the facets refetch every 30 s, or at the tail's interval when that is longer.
@@ -447,7 +437,7 @@ The API needs no change: Task 1's `Search` without `end` serves the tail, and `f
   - `live tail shows a late row once`: the tick asks for `start` 60 s before the newest row shown, with no `end` and no cursor; its response adds a row 10 s below the newest. The table shows that row where the response has it, and no row twice.
   - `live tail caps rows`: four ticks of 300 new rows leave 1,000 rows, newest first.
   - `a tick leaves load older alone`: a tick runs while a "Load older" is pending; that request's `signal` is not aborted, and its page is appended.
-  - `live tail reports skipped lines`: a tick returns 1,000 rows without the row that was newest; the notice shows the histogram's count, and the link holds the skipped range.
+  - `live tail reports skipped lines`: a tick returns 1,000 rows without the row that was newest; the notice shows, and its link holds the skipped range.
   - `pauses when hidden`, and `pauses while the pane is open`.
   - `absolute range disables live tail`.
   - `refetches histogram at most every 30 s while tailing`.
