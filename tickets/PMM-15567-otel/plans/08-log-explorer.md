@@ -33,7 +33,7 @@ The roadmap's constraints apply, together with `ui/AGENTS.md` and peak-ui's `AGE
 
 **Query safety:**
 - Clients send structured filters only, never SQL. No identifier, operator or SQL fragment comes from a request: the builder takes them from fixed lists.
-- Every value is a ClickHouse query parameter: a `{name:Type}` placeholder in the SQL and a `clickhouse.Named` argument. The server receives the values apart from the SQL text and parses each as its declared type [I: read at clickhouse-go v2.51.0, `go.mod` pins v2.52.0; `TestContractSearchHostileValues` proves it. If the driver can't, stop and report: these two lines become "client-side escaping by clickhouse-go", and Review Focus 3 keeps only its literal-match half].
+- Every value is a ClickHouse query parameter: a `{name:Type}` placeholder in the SQL and a `clickhouse.Named` argument. The server receives the values apart from the SQL text and parses each as its declared type [I: read at clickhouse-go v2.51.0, `go.mod` pins v2.52.0; `TestContractSearchHostileValues` proves it. If the driver can't, stop and report: this line and the next become "client-side escaping by clickhouse-go", and Review Focus 3 keeps only its literal-match half].
 - The builder never uses `?` placeholders: clickhouse-go formats those into the SQL text on the client (`bind.go`).
 - Every query has a time range: at most 31 days, and `end` after `start`. `Search` alone also takes a request without `end`, which has no upper time bound (the live tail, D53). `Context` reads at most 24 hours on each side of its line.
 - Every query runs as the reader user, which can only `SELECT` on the otel database (plan 01, Task 2).
@@ -142,7 +142,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   func TestCursorRoundTrip(t *testing.T) { /* Ns above 2^53 and RecordNumber = MaxUint64 survive Encode/Decode */ }
   func TestSearchRejectsBadCursor(t *testing.T) { /* "abc" → InvalidArgument */ }
   func TestSearchRejectsMissingOrLongRange(t *testing.T) { /* no start → InvalidArgument; 32 days → InvalidArgument; no end → no upper TimestampTime bound */ }
-  func TestSearchDeadlineBoundsTheRPC(t *testing.T) { /* a 50 ms deadline, and a first query that blocks until its context ends: DeadlineExceeded with the message, no second step */ }
+  func TestSearchDeadline(t *testing.T) { /* a 50 ms deadline, and a first query that blocks until its context ends: DeadlineExceeded with the message, no second step */ }
   func TestSearchLimitCapped(t *testing.T) { /* limit 5000 → 1000; with full_records → 200 */ }
   func TestSearchListRecordsAreTruncated(t *testing.T) { /* list query selects the cut body and no map; Full selects both maps */ }
   func TestSearchWidensWindow(t *testing.T) { /* 15-minute step returns 3 of 200 rows → a second query at 6 hours; a full first step → one query */ }
@@ -225,7 +225,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - a page open over 15 minutes or 24 hours: every query under 2 s;
   - "Load older", a tail tick and `Context`: under 1 s;
   - a page open over 7 days: every query under 10 s;
-  - nothing reaches `max_execution_time`.
+  - nothing reaches the RPC deadline.
 - **Also recorded:**
   - `EXPLAIN indexes = 1` of the first page: whether partitions and the `minmax` index on `TimestampTime` prune it;
   - whether ClickHouse reads `Body` only for the rows it returns [I: lazy materialization], with the list query's cut body;
@@ -361,8 +361,6 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - `pages/rta/overview/auto-refresh-select/AutoRefreshSelect.tsx`: an optional `options` prop; it defaults to `REFRESH_INTERVAL_OPTIONS`, so RTA is unchanged
   - `pages/logs/LogsExplorer.tsx`, `LogsExplorer.constants.ts` and `filters/LogsFilters.tsx`
 
-The API needs no change: Task 1's `Search` without `end` serves the tail, and `full_records` the export.
-
 **Interfaces:**
 - **Live tail** (D53): `useLogsTail(filters, shown, { intervalMs, enabled })` keeps a buffer of its own. While it is on, the table shows the buffer, then the rows of `shown` (the rows of `useLogsSearch`) that are not in it, cut to 1,000 rows.
   - A tick is its own request (query key `['logs:tail', filters]`), not a page of `useLogsSearch`, so it never cancels a "Load older" in flight: `searchLogs` with `start` 60 seconds before the newest row shown (the range's start while there is none), no `end`, no cursor and `limit: 1000`.
@@ -371,7 +369,7 @@ The API needs no change: Task 1's `Search` without `end` serves the tail, and `f
   - It stops while `document.visibilityState === 'hidden'`, and while the details pane is open (as `RealtimeOverview.tsx:146-160` pauses its refresh).
   - It can be on only while the range ends at `now`; an absolute range turns it off.
   - The control is `AutoRefreshSelect` with the intervals 5 s, 10 s, 30 s and 1 m, default 5 s: the server collector stores records in batches of 5 s (roadmap, Limits). While the tail is on, the histogram and the facets refetch every 30 s, or at the tail's interval when that is longer.
-  - A line that arrives more than 60 seconds behind the newest one shown (a node that was offline; D31) is not added to the tail; it is there after a reload. The tail's help text says so.
+  - A line that arrives more than 60 seconds behind the newest one shown (D31) is not added to the tail; it is there after a reload. The tail's help text says so.
 - **Export:** `exportLogs(filters, rows, format: 'csv' | 'ndjson')`, where `rows` is what the table shows (at most 1,000).
   - It reads the span of those rows again, a second wider at each end, with the other filters, `full_records` and 200 rows per request, following `older_cursor`, and keeps the records whose `event_id` the table shows. So the file holds the lines shown, with whole bodies and every attribute, and its toast names the number of lines and their time span.
   - CSV goes through `toCsvValue` and `downloadCsv` (`ui/apps/pmm/src/utils/csv.utils.ts:19-71`), which neutralise formula cells. Column names are the API's field names; each attribute is a column named by its key as sent, through `sanitizeCsvCell` (:9-15), because `downloadCsv` neutralises cells, not headers.
@@ -441,7 +439,7 @@ These land in the same PRs as the code they describe (D36): each PR of Tasks 3�
   - the filters, the time range and the shareable URL;
   - the histogram, the details pane and surrounding lines;
   - live tail: its intervals, the 1000-line window, the skipped-lines notice, and that a line arriving more than 60 seconds late is shown after a reload (D53);
-  - export: the formats, and the 1000-line limit;
+  - the 1,000-line limit of the table and of the export, and the export formats;
   - the links from service dashboards and Inventory.
 - `next.md` gets one entry under `## 📈 Improvements`, opening with `[PMM-15722](https://perconadev.atlassian.net/browse/PMM-15722):` and linking to `../use/logs/explore-logs.md`.
 
