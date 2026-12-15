@@ -43,9 +43,9 @@ Grafana stays the only record of *which* dashboards are starred; PMM stores only
 
 ### 3.1 The starred list
 
-- **pmm-compat** wraps `window.fetch` inside the Grafana frame and, after any successful request that saves a star, posts `DASHBOARD_STARS_CHANGED` to the PMM UI (`ui/apps/pmm-compat/src/compat/stars.ts`, new). It matches the user stars API by UID or numeric id and the collections stars API, wherever in Grafana the star is made. A star from the dashboard header is caught on 12.4.5 [V]; the dashboard browser and search use the same API [I].
+- **Grafana** (percona/grafana) publishes `DashboardStarsChangedEvent` after it saves a star. Every star button goes through `useStarItem` or `DashboardSrv.starDashboard`: the dashboard header, the legacy dashboard nav and the Dashboard list panel. **pmm-compat** forwards the event to the PMM UI as `DASHBOARD_STARS_CHANGED` (`ui/apps/pmm-compat/src/compat/stars.ts`, new). A star from the dashboard header reaches the section on 12.4.5 [V].
 - **PMM UI** fetches the list with TanStack Query (`ui/apps/pmm/src/hooks/api/useStarredDashboards.ts`, new) for signed-in users only, and invalidates it on that message (`ui/apps/pmm/src/contexts/grafana/grafana.provider.tsx`).
-- **Unstarring from the section** calls the same Grafana API from the PMM UI, outside the Grafana frame, so no message comes back; the UI reloads the list itself (§3.5).
+- **Unstarring from the section** calls the same Grafana API from the PMM UI, outside the Grafana frame, so Grafana publishes nothing; the UI reloads the list itself (§3.5). It then posts `DASHBOARD_STARS_CHANGED` to the Grafana frame, where pmm-compat publishes `RefreshDashboardStarsEvent` and Grafana refetches its stars, so the open dashboard's star empties [V]. Each event crosses the frame one way only, so nothing echoes back.
 
 ### 3.2 The section
 
@@ -132,7 +132,7 @@ Guards, so a save never uses stale data or loops:
 
 - **T1, pmm-managed unit** (`managed/services/user/user_test.go`): default `[]`; set; a tour or snooze update leaves the order; empty clears it; each validation error with its exact message. The file already uses `testdb`, and the column's round trip through the migration is what these tests check.
 - **T2, API** (`api-tests/user/`): with throwaway Grafana users, as `api-tests/user/snooze_test.go` does, a Viewer saves and reads back an order, and two users do not see each other's.
-- **T3, pmm-compat unit:** star and unstar requests of every form are reported; reads, other requests and failed saves are not.
+- **T3, pmm-compat and percona/grafana unit:** Grafana's star event reaches the PMM UI, and the PMM UI's message makes Grafana reload its stars without being sent back; Grafana publishes the event once a star is saved, and the refresh event invalidates both of its star caches.
 - **T4, UI unit:** the merge; a save on reorder, new star and unstar; no save while loading or after a failure for the same list; revert on failure; an unstarred entry hidden until the list without it is back, then saved without it; a failed unstar that puts the entry back unsaved; the section's interactions (§3.2), including removing a lone entry and where the focus goes.
 - **T5, pmm-qa e2e:** star a dashboard from its header and see it in Starred; reorder, reload, and see the order kept; remove an entry, reload, and see it gone.
 - **T6, manual on a live server:** the order follows the user to a second browser; a pmm-managed restart keeps it; two users keep separate orders.
@@ -148,7 +148,7 @@ Guards, so a save never uses stale data or loops:
 - **Security:** a user writes only their own row; the input is at most about 40 KB; no LBAC impact, since the list holds UIDs and reveals no dashboard.
 - **HA:** works unchanged on the shared PostgreSQL.
 - **Changes outside the PMM UI:** stars changed through Grafana's API, or in Grafana opened on its own, are reconciled on the next PMM UI load. A dashboard unstarred and starred again while no PMM UI was open keeps its old place.
-- **Known limitation, the open dashboard's star:** unstarring the open dashboard from the section leaves Grafana's star button filled until the page reloads [V]. Its first click then sends a second, harmless unstar, and the next one stars it again. See D11.
+- **Grafana fork:** the two events need percona/grafana#948, which merges before percona/pmm#6520. See D11.
 
 ---
 
@@ -166,7 +166,7 @@ Guards, so a save never uses stale data or loops:
 | D8 | At most 1000 UIDs of 1 to 40 characters, no duplicates; no existence or character check. | Checking each UID against Grafana, which costs a call per save and protects nothing. |
 | D9 | The server work ships in the same ticket and pull request as the section. | A separate backend ticket and pull request. |
 | D10 | The section unstars through Grafana's star API, with no confirmation, and hides the entry until the list without it is back (§3.5). | A confirmation dialog, friction for a step undone with one click. An undo snackbar, more machinery than the step needs. Hiding the entry only until Grafana confirms, which lets it flash back in until the list reloads. |
-| D11 | Grafana's star button on the open dashboard is not updated when the section unstars it (§6). | pmm-compat setting the star through `window.__grafanaSceneContext`, a debugging hook with no compatibility promise across Grafana upgrades. Reloading the dashboard, which re-runs every panel to fix one icon. |
+| D11 | Grafana and the PMM UI tell each other about star changes through two events added to percona/grafana (§3.1). | pmm-compat wrapping `window.fetch` to spot star requests, which ties it to Grafana's URLs and leaves Grafana's star stale after an unstar from the section. pmm-compat setting the star through `window.__grafanaSceneContext`, a debugging hook with no compatibility promise across Grafana upgrades. Reloading the dashboard, which re-runs every panel to fix one icon. One event both ways, which echoes back and cancels the PMM UI's own refetch. |
 | D12 | The saved list holds dashboard UIDs only, in a field named for starred dashboards. Once it ships, the field and its column stay: proto changes are additive and migrations forward-only. | A generic list of starred items (dashboards, PMM pages and apps) owned by PMM, to depend less on Grafana. Nothing but dashboards can be starred until PMM pages can ([percona/pmm#6216](https://github.com/percona/pmm/pull/6216), §8), and while Grafana's star buttons record the stars, a PMM copy of the set would drift from them (D1). That work brings its own list. |
 
 ---
