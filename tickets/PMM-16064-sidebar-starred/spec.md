@@ -54,7 +54,7 @@ Grafana stays the only record of *which* dashboards are starred; PMM stores only
 - **Empty:** a short note on how to star a dashboard. In the collapsed rail an empty section folds away, since its heading would be a second divider.
 - **Rail:** entries stay reachable with their name in a tooltip, and the section reads as a divider like the others.
 - **Edit mode:** with one or more entries, an **Edit starred dashboards** button on the heading turns the entries into rows; **Done editing** turns them back, and so does collapsing the sidebar or removing the last entry. Links are disabled while editing.
-- **Reordering:** with two or more entries, each row has a handle. A row moves by drag, by the arrow keys on its handle, or through the handle's menu (**Move up**, **Move down**). Escape cancels a drag, or else leaves edit mode and returns focus to the button. Each move is announced to screen readers.
+- **Reordering:** with two or more entries, each row has a handle. A row moves by drag, from the keyboard (dnd-kit's `KeyboardSensor`: Space on its handle picks it up, the arrow keys move it, Space drops it), or through the handle's menu (**Move up**, **Move down**). Only Space picks a row up, so Enter keeps opening the menu. Escape cancels a drag, or else leaves edit mode and returns focus to the button. The pick-up, each move, the drop and a cancel are announced to screen readers.
 - **Removing:** each row has a remove button (a trash icon, labelled **Remove from Starred**) after the handle. It unstars the dashboard (§3.5); no confirmation, since starring it again is one click. Focus moves to the next row's remove button, or the previous one at the end of the list, and the removal is announced to screen readers.
 
 ### 3.3 The order on the server
@@ -95,7 +95,7 @@ Guards, so a save never uses stale data or loops:
 - `DASHBOARD_STARS_CHANGED` invalidates both the starred list and `/v1/users/me`. Without the second, a tab opened earlier would merge a new star into its old copy of the order and overwrite a reorder made in another tab.
 - No save while either list is loading, refetching or failed.
 - The same list is never sent twice in a row, so a failing request does not repeat.
-- Saves run one after another (a TanStack mutation `scope`), so quick arrow-key moves reach the server in order.
+- Saves run one after another (a TanStack mutation `scope`), so quick menu moves reach the server in order.
 - No save while an unstar from the section is pending, so a failed unstar leaves the saved order as it was.
 
 **Moves stay instant.** The drag code reorders the rows synchronously when a row is dropped, so the section keeps the order in local state, updates it at once and saves in the background. When the saved order changes, for example from another tab, the section takes it.
@@ -119,7 +119,7 @@ Guards, so a save never uses stale data or loops:
 | 3. Opens with the time range; only highlighted entry | §3.2 |
 | 4. Empty note | §3.2 |
 | 5. Edit starred dashboards, Done editing, collapse ends it | §3.2 |
-| 6. Drag, arrow keys, menu, Escape, announcements | §3.2 |
+| 6. Drag, keyboard, menu, Escape, announcements | §3.2 |
 | 7. Order survives a reload; new star last; unstarred leaves | §3.3, §3.4 |
 | 8. Rail tooltips and divider | §3.2 |
 | 9. 900px height never hides the heading or its button | §3.2 |
