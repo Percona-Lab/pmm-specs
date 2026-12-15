@@ -338,6 +338,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `state` holds the proto enum name (`LOG_SOURCE_STATE_COLLECTING`, …), and `state_reason` the agent's text.
     - `discovery` is `""`, `mysql_error`, `mysql_slow`, `mysql_general`, `postgresql`, `mongodb` or `valkey`.
     - `time_zone VARCHAR NOT NULL` holds an IANA zone name, and is empty unless the source is a discovered PostgreSQL log. Nothing in this plan reads it; plan 04, Task 5 does, and so needs no `ALTER`.
+    - `from_start BOOLEAN NOT NULL`: read the lines already in the file on first sight. Only discovery sets it (plan 04, Task 3), when it creates the source; Task 4 sends it as `OtelLogSource.from_start`.
   - `api/otel/v1/otel.proto`: the log source RPCs and messages from the roadmap's Public API section.
 
 **Interfaces:**
@@ -515,7 +516,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - **Ids:** a source whose id is not a canonical UUID (`uuid.Parse` gives the same string back) is left out and logged at Error, with no status: the id goes into component names.
   - **Operator check (D39):** each source's `OperatorsYaml` goes through `logoperators.Check(…, logoperators.Node)`, whatever the server validated. A source that fails, or whose YAML doesn't parse, is left out with `PRESET_REJECTED` and the check's message as its reason.
   - **The node's collector decides last:** when `Validate` (nil skips this) refuses the config, `Render` validates each accepted source alone, drops those that fail with `PRESET_REJECTED` and the collector's message, and validates the rest. If that fails too, it returns the error and no YAML.
-  - **`filelog/<id>`:** `include: [path, path + ".*", path + "-*"]`, which match rotated names such as `error.log.1`, `mysqld.log-20261109` and `mongod.log.2026-11-09T00-00-00`; `exclude: [path + "*.gz", path + "*.xz", path + "*.bz2", path + "*.zst"]` (a renamed file keeps being read from its checkpoint; compressed rotations are skipped), `include_file_path: true`, `include_file_path_resolved: true`, `include_file_record_number: true` (D43), `start_at: end`, `storage: file_storage`, `max_log_size: 65536`. These patterns are the only rotation handling: every file source gets them, PMM Server's own included (Task 8).
+  - **`filelog/<id>`:** `include: [path, path + ".*", path + "-*"]`, which match rotated names such as `error.log.1`, `mysqld.log-20261109` and `mongod.log.2026-11-09T00-00-00`; `exclude: [path + "*.gz", path + "*.xz", path + "*.bz2", path + "*.zst"]` (a renamed file keeps being read from its checkpoint; compressed rotations are skipped), `include_file_path: true`, `include_file_path_resolved: true`, `include_file_record_number: true` (D43), `start_at: end`, or `beginning` when the source's `from_start` is set (the lines already in a new, small log; plan 04), `storage: file_storage`, `max_log_size: 65536`. These patterns are the only rotation handling: every file source gets them, PMM Server's own included (Task 8).
     - `operators` starts with one operator that pmm-agent writes itself: `copy` from `attributes["log.file.path_resolved"]` to `resource["pmm.guard.path"]`. The source's checked operators follow; on each `recombine` among them pmm-agent sets `source_identifier: resource["pmm.guard.path"]`, a key no preset may carry (Task 2), so a merged record holds lines of one resolved file and the guard judges it by that file [I, Step 0].
   - **`journald/<id>`:** `units`, `start_at: end`, `storage: file_storage`, `operators`.
   - **`transform/guard-<id>`** (file sources only): `log_statements` with context `log` and `error_mode: propagate`.
@@ -548,7 +549,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
 - [ ] **Step 0: Spike [I].** None of the collector behaviour below has been checked against the pinned version. Check each point with the binary from plan 01, Task 1, record the result in the PR description, and adjust the rule above where the pinned version differs:
   - **confmap:** `$$` in a value arrives as one `$`; `${env:PATH}` and `${http://…}` fail to resolve, because the binary has only the `file` provider.
-  - **filelog:** `include_file_path_resolved` and `include_file_record_number` exist, and name their attributes `log.file.path_resolved` and `log.file.record_number`.
+  - **filelog:** `include_file_path_resolved` and `include_file_record_number` exist, and name their attributes `log.file.path_resolved` and `log.file.record_number`. `start_at` applies only to a file with no checkpoint in `file_storage`, so a source rendered with `beginning` is not read again after a restart. If it applies again, pmm-agent renders `beginning` only until the source's first checkpoint is stored.
   - **The guard's key:** a stanza `copy` to `resource["pmm.guard.path"]` works as the first operator, and filelog emits the records of each file under their own resource. If it doesn't, the guard reads `attributes["log.file.path_resolved"]` instead, and `logoperators.Check` also refuses the bare `attributes` root as a `parse_to`, `to` or `field` target, so no parser can write that key from log content.
   - **`recombine`:** with a resource field as `source_identifier`, lines of two files are never merged, nor lines that lack the field with lines that have it. Otherwise the identifier is `attributes["log.file.path_resolved"]`, with the `Check` rule of the fallback above; if two files' lines can still share a record, `recombine` leaves both lists and multi-line entries stay separate records.
   - **`otelcol validate`:** it refuses what only the node can know, such as a `location` zone the host can't load. What it misses makes the collector exit at start, and every source reports that it isn't running (Task 7b).
@@ -817,7 +818,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
 **Files:**
 - Modify:
-  - `managed/services/victoriametrics/scrape_configs.go`: `scrapeConfigsForOtelCollector`, following `scrapeConfigsForNomadAgent` (:131-156): scheme `http`, path `/metrics`, target `net.JoinHostPort(s.host, <listen_port>)`, with `node_id`, `agent_id` and `agent_type` labels from `mergeLabels`. It returns nothing unless the row's status is `AGENT_STATUS_RUNNING`: a collector with no accepted source runs no process (Task 7b), and a stopped one keeps its last port in the row.
+  - `managed/services/victoriametrics/scrape_configs.go`: `scrapeConfigsForOtelCollector`, following `scrapeConfigsForNomadAgent` (:131-156): scheme `http`, path `/metrics`, target `net.JoinHostPort(s.host, <listen_port>)`, with `node_id`, `agent_id` and `agent_type` labels from `mergeLabels`. It returns nothing when the row's `listen_port` is 0, as pmm-agent reports it while no process runs (Task 7b). It does not look at the status: pmm-agent keeps the port across restarts (Task 7), so a restart or a crash loop leaves the scrape config, and so the node's vmagent, untouched.
   - `managed/services/victoriametrics/prometheus.go`: a `case models.OtelCollectorType` in the agent switch of `AddScrapeConfigs`, next to the Nomad case (:285-292)
   - `managed/services/victoriametrics/victoriametrics.go`: a server scrape of `127.0.0.1:4319`, job `otel-collector-server`, added next to the Nomad server scrape (:431-433) when `settings.IsOtelCollectorEnabled()`
   - `managed/services/victoriametrics/scrape_configs_test.go` and `victoriametrics_test.go`
@@ -832,7 +833,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 - [ ] **Step 1: Write the failing tests.**
   - `TestScrapeConfigOtelCollector`: a collector row with `push_metrics` and port 42001 appears in the vmagent config built for its pmm-agent, with target `127.0.0.1:42001`, path `/metrics` and the three labels, and not in PMM Server's own config.
   - `TestScrapeConfigOtelCollectorOnServerNode`: a collector row without `push_metrics`, on the PMM Server node, appears in PMM Server's own config with target `127.0.0.1:<port>`.
-  - `TestScrapeConfigOtelCollectorWithoutProcess`: a row with status `DONE` gives no scrape config, with port 0 and with port 42001.
+  - `TestScrapeConfigOtelCollectorWithoutProcess`: a row with port 0 gives no scrape config. A row with port 42001 gives the same scrape config with status `RUNNING`, `STARTING` and `WAITING`, so a status change never changes vmagent's config.
   - `TestInternalScrapeOtelServer` asserts `127.0.0.1:4319` when OTEL is enabled and no such job when it is disabled.
 - [ ] **Step 2: Run them.** `cd managed && go test ./services/victoriametrics/ -run Otel`. Expected: FAIL.
 - [ ] **Step 3: Implement** both scrape configs.

@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 >
+> **Order:** Task 5 merges before Tasks 2–4, because their discovery results and checks name its presets (`mongodb_json`, `mysql_slow`, `mysql_general`, `postgres_csv`, `postgres_json`). An unknown preset stays an error that names it; nothing falls back to `raw`.
+>
 > **Release split (D29, D36):** Tasks 2, 3, 4 and 5 ship in 3.13.0. Tasks 1, 6 and 7 are Phase 1b. Task 3's `DiscoverLogSources` RPC ships in 3.13.0; the `--discover` flag that calls it comes with Task 1. In 3.13.0 an existing service is switched on or off with `pmm-admin update <type> <name> --collect-logs` (Task 4).
 >
 > **Code base:** re-checked against percona/pmm `main` at `95edead5cd` (2026-12-11). Line numbers in references that this re-check did not touch may still be off.
@@ -243,6 +245,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
       string preset = 6;
       string time_zone = 7;
       string reason = 8;
+      bool from_start = 9;
     }
     ```
     - `kinds` take the values `error`, `slow` and `general` for MySQL, and `log` for PostgreSQL, MongoDB and Valkey (Task 6).
@@ -257,6 +260,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
       - `ERROR`: anything that may pass on a retry: no connection, a timeout, a setting the PMM user can't read.
     - `path` and `units` are set only when the trust rules passed, except with `NOT_ALLOWED`, where they are there for the message.
     - A journald entry carries its database's preset; plan 02, Task 4 sends its operators after the hidden `journald` preset's.
+    - A `COLLECTABLE` file entry sets `from_start` when the files the source's patterns match (the path, `path.*` and `path-*`) total at most 1 MiB, so a quiet log, such as MySQL's error log, shows its existing lines as soon as it is collected. Test: `TestDiscoverFromStart`, with a 10 KiB and a 2 MiB error log.
     - `time_zone` is PostgreSQL's `log_timezone`, an IANA name; empty for the other databases (Task 5).
   - **Pure resolvers:**
     - `func ResolveMySQLLogPath(value, datadir string) (path string, journald bool)`
@@ -287,7 +291,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
   - **PostgreSQL:** `SELECT name, setting FROM pg_catalog.pg_settings WHERE name IN ('logging_collector','log_destination','log_directory','log_filename','data_directory','cluster_name','log_timezone')`, and `SELECT extract(epoch from pg_catalog.pg_postmaster_start_time())`.
     - PMM's docs ask for a `SUPERUSER` account, or `rds_superuser` on RDS (`documentation/docs/install-pmm/install-pmm-client/connect-database/postgresql.md:35-69`). For a less privileged user `pg_settings` leaves out `data_directory` and `log_directory` [I]. A missing row is `ERROR`, with the reason "the PMM user can't read data_directory; it needs SUPERUSER or pg_read_all_settings".
     - Call `pg_current_logfile(<format>)` only to confirm the glob, and treat a permission error as "not needed".
-  - **MongoDB:** one `getCmdLineOpts` reply, for the shared `LogPath` and for `storage.dbPath`, and `serverStatus` for the PID. The resolver that turns them into an entry is pure. Destination `syslog` is `NOT_COLLECTABLE`, with the reason "MongoDB logs to syslog; add the OS log instead".
+  - **MongoDB:** one `getCmdLineOpts` reply, for the shared `LogPath` and for `storage.dbPath`, and `serverStatus` for the PID. The resolver that turns them into an entry is pure. A file destination gives preset `mongodb_json` (Task 5). Destination `syslog` is `NOT_COLLECTABLE`, with the reason "MongoDB logs to syslog; add the OS log instead".
 
 - [ ] **Step 0: Spike [I].** On CHAOS VMs with Ubuntu 24.04 and a RHEL 9-family OS, with these from their vendors' packages: MySQL 8.0 and 8.4, Percona Server for MySQL 8.0 and 8.4, MySQL 5.7 where a package exists, MariaDB 10.11 and 11.4, PostgreSQL 15, 17 and 18, MongoDB and Percona Server for MongoDB 6, 7 and 8. Use a throwaway Go program or `psql`/`mysql`/`mongosh`; record the results in this task before writing the tests.
   1. Each `SameInstance` marker and the fallback, over TCP and over the socket, against the running server. Also check that `getCmdLineOpts` reports `storage.dbPath`, that the working directory of `mysqld` and of `postgres` is the data directory, and what MariaDB offers as a marker.
@@ -438,7 +442,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
 - [ ] **Step 1: Write the failing tests.** Every mock is built with mockery's `newMockX(t)` and given exact arguments and `.Once()`.
   - In `managed/models` (`testdb.Open`, because the tests cover the migration, the keys and the cascade): `TestLogCollectionSetKinds` (insert, keep, delete with the discovered source, leave the hand-added source), `TestLogCollectionRequestsCascadeWithService`.
   - In `managed/services/agents` (sqlmock, and a fake `send`):
-    - `TestLogCollectionApplyCreatesSource`: an error-log entry gives one `log_sources` insert with `discovery='mysql_error'`, the `mysql_error` preset and the service id, and the row becomes `configured` with `next_attempt_at` one hour ahead.
+    - `TestLogCollectionApplyCreatesSource`: an error-log entry with `from_start` gives one `log_sources` insert with `discovery='mysql_error'`, the `mysql_error` preset, the service id and `from_start = true`; a later entry for the same path doesn't change `from_start`; and the row becomes `configured` with `next_attempt_at` one hour ahead.
     - `TestLogCollectionTwoLocalMySQLGetSeparateSources`: two services, two inserts, distinct `service_id`.
     - `TestLogCollectionPerKindState`: `error` is `COLLECTABLE` and `slow` is `NOT_COLLECTABLE`; the rows are `configured` and `not_collectable`.
     - `TestLogCollectionStoresRequestBeforeDiscovery`: the claim is committed before `send` is called, and no transaction is open during it.

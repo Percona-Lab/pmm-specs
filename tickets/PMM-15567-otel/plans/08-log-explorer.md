@@ -21,9 +21,10 @@
 **Depends on:**
 - plan 01, Tasks 2–4: the logs table with `PatternHash` and `RecordNumber` (D43), the reader user and its password in the secrets catalog, settings;
 - plan 01, Task 8: the contract workflow and `oteltest.NewContractDB`;
-- plan 02: data flowing, `pmm.log_source_id` on every record from a log source (D43, ADR-27), and `models.FindLogSources`.
+- plan 02: data flowing, `pmm.log_source_id` on every record from a log source (D43, ADR-27), and `models.FindLogSources`;
+- plan 03, Task 1: `useLogSources`, for the empty state.
 
-It can run in parallel with plan 03.
+It can run in parallel with plan 03 once plan 03, Task 1 has merged.
 
 **Code base:** re-checked against percona/pmm `main` at `5be40ed6d3`. Line numbers in references this check did not touch may still be off.
 
@@ -111,7 +112,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
     - `source` is the log source's label from inventory: its path, or its journald units.
     - `service_type` is the string `management.v1.UniversalService.service_type` uses (`mysql`, `postgresql`, …), so the UI can build dashboard and QAN links.
     - In a list response, `body` is cut to 2,048 characters with `body_truncated` set, and both maps are empty.
-  - `rpc Search(SearchRequest{Filters filters = 1; uint32 limit = 2; string cursor = 3; bool full_records = 4;}) returns (SearchResponse{repeated LogRecord records = 1; string older_cursor = 2;})` at `POST /v1/logs:search`. Rows always come newest first.
+  - `rpc Search(SearchRequest{Filters filters = 1; uint32 limit = 2; string cursor = 3; bool full_records = 4;}) returns (SearchResponse{repeated LogRecord records = 1; string older_cursor = 2; google.protobuf.Timestamp server_time = 3;})` at `POST /v1/logs:search`. Rows always come newest first. `server_time` is pmm-managed's clock when the query ran; the live tail anchors on it (Task 5).
     - With no `cursor`: the newest `limit` rows of the range. With the `older_cursor` of a response: the next older rows.
     - `older_cursor` is the position of the oldest row returned. It is empty when a page came back shorter than `limit`: nothing older is left.
     - `full_records` returns whole bodies and both attribute maps. Only export uses it (Task 5).
@@ -287,7 +288,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - the tail control (Task 5).
 - **States:**
   - OTEL turned off (`settings.otel.collectorEnabled` from `useSettings`): peak-ui `EmptyState` with `RealTimeDatabaseOffIllustration` and a link to `/settings/otel`;
-  - no rows: the table's `EmptyState` with `NothingFoundIllustration`. With a service filter set it adds how that service's log is collected: `pmm-admin add … --collect-logs`, or Settings → OTEL → Log sources;
+  - no rows: the table's `EmptyState` with `NothingFoundIllustration`. With a service filter set it reads that service's sources (`useLogSources({ serviceId })`, plan 03, Task 1). With a source in `LOG_SOURCE_STATE_COLLECTING` it says the log is being collected and has no lines in this range yet; with a source in another state it shows that state's reason; with none it says how to collect the log: `pmm-admin add … --collect-logs`, or Settings → OTEL → Log sources;
   - an API error: an MUI `Alert` with the server message (`error.response?.data?.message`).
 
 - [ ] **Step 1: Write the failing tests.**
@@ -299,7 +300,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - `LogsExplorer.utils.test.ts`: `parseTimeExpr` for `now`, `now-15m`, an ISO instant and a bad value; `getLogsUrl` gives `logs.f.serviceId=["s1"]`.
   - `reads filters from URL`, `writes filters to URL` (with `logs.f.*` and `logs.q`), and `a link with only a service filter opens the last 15 minutes`.
   - `facet options show counts`, and `lists a service with no lines`.
-  - `shows disabled state`, `shows empty state`.
+  - `shows disabled state`, `shows empty state`, and `empty state says a collecting source has no lines yet`: with a service filter and that service's source `COLLECTING`, the text says the log is being collected and doesn't tell the user to set up collection.
   - `debounces text search`.
 - [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/logs src/api/logs.wire.test.tsx`. Expected: FAIL.
 - [ ] **Step 3: Implement** the API module, the mappers, the hooks, the page shell, the filters, the route and the nav entry.
@@ -363,7 +364,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 
 **Interfaces:**
 - **Live tail** (D53): `useLogsTail(filters, shown, { intervalMs, enabled })` keeps a buffer of its own. While it is on, the table shows the buffer, then the rows of `shown` (the rows of `useLogsSearch`) that are not in it, cut to 1,000 rows.
-  - A tick is its own request (query key `['logs:tail', filters]`), not a page of `useLogsSearch`, so it never cancels a "Load older" in flight: `searchLogs` with `start` 60 seconds before the newest row shown (the range's start while there is none), no `end`, no cursor and `limit: 1000`.
+  - A tick is its own request (query key `['logs:tail', filters]`), not a page of `useLogsSearch`, so it never cancels a "Load older" in flight: `searchLogs` with `start` 60 seconds before the earlier of the newest row shown and the server's current time (the range's start while there is none), no `end`, no cursor and `limit: 1000`. `SearchResponse` carries the server's time (`server_time`), and the page keeps the last one it got, so neither a line stamped in the future (a node clock ahead; plan 01 stores up to one day ahead, D42) nor the browser's clock can move the window.
   - The new buffer is the response, then the old buffer's rows it lacks (by `eventId`), cut to 1,000. A response under 1,000 rows holds its whole window, so those rows are all older and the browser sorts nothing; a line from a slower source appears in its place.
   - A response of 1,000 rows without the row that was newest means lines were skipped: the tail says so, with a link that opens the skipped range in the table with the tail off.
   - It stops while `document.visibilityState === 'hidden'`, and while the details pane is open (as `RealtimeOverview.tsx:146-160` pauses its refresh).
@@ -377,6 +378,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 
 - [ ] **Step 1: Write the failing tests.**
   - `live tail keeps its rows through empty ticks`: ten ticks that return only rows already shown leave the table as it was.
+  - `live tail ignores a future row`: after a response with one row stamped an hour ahead of `server_time`, the next tick asks for `start` 60 s before `server_time`, and another source's new row appears.
   - `live tail shows a late row once`: the tick asks for `start` 60 s before the newest row shown, with no `end` and no cursor; its response adds a row 10 s below the newest. The table shows that row where the response has it, and no row twice.
   - `live tail caps rows`: four ticks of 300 new rows leave 1,000 rows, newest first.
   - `a tick leaves load older alone`: a "Load older" pending across a tick is not aborted, and its page is appended.
