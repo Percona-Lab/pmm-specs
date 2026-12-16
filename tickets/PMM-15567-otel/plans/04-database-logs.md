@@ -245,7 +245,6 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
       string preset = 6;
       string time_zone = 7;
       string reason = 8;
-      bool from_start = 9;
     }
     ```
     - `kinds` take the values `error`, `slow` and `general` for MySQL, and `log` for PostgreSQL, MongoDB and Valkey (Task 6).
@@ -260,7 +259,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
       - `ERROR`: anything that may pass on a retry: no connection, a timeout, a setting the PMM user can't read.
     - `path` and `units` are set only when the trust rules passed, except with `NOT_ALLOWED`, where they are there for the message.
     - A journald entry carries its database's preset; plan 02, Task 4 sends its operators after the hidden `journald` preset's.
-    - A `COLLECTABLE` file entry sets `from_start` when the files the source's patterns match (the path, `path.*` and `path-*`) total at most 1 MiB, so a quiet log, such as MySQL's error log, shows its existing lines as soon as it is collected. Test: `TestDiscoverFromStart`, with a 10 KiB and a 2 MiB error log.
+    - Discovery says nothing about how much of a file is read: pmm-agent decides that when it renders the source (plan 02, Task 6), so a source that becomes readable later, after the command D30 gives, still shows its recent lines.
     - `time_zone` is PostgreSQL's `log_timezone`, an IANA name; empty for the other databases (Task 5).
   - **Pure resolvers:**
     - `func ResolveMySQLLogPath(value, datadir string) (path string, journald bool)`
@@ -442,7 +441,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
 - [ ] **Step 1: Write the failing tests.** Every mock is built with mockery's `newMockX(t)` and given exact arguments and `.Once()`.
   - In `managed/models` (`testdb.Open`, because the tests cover the migration, the keys and the cascade): `TestLogCollectionSetKinds` (insert, keep, delete with the discovered source, leave the hand-added source), `TestLogCollectionRequestsCascadeWithService`.
   - In `managed/services/agents` (sqlmock, and a fake `send`):
-    - `TestLogCollectionApplyCreatesSource`: an error-log entry with `from_start` gives one `log_sources` insert with `discovery='mysql_error'`, the `mysql_error` preset, the service id and `from_start = true`; a later entry for the same path doesn't change `from_start`; and the row becomes `configured` with `next_attempt_at` one hour ahead.
+    - `TestLogCollectionApplyCreatesSource`: an error-log entry gives one `log_sources` insert with `discovery='mysql_error'`, the `mysql_error` preset and the service id, and the row becomes `configured` with `next_attempt_at` one hour ahead.
     - `TestLogCollectionTwoLocalMySQLGetSeparateSources`: two services, two inserts, distinct `service_id`.
     - `TestLogCollectionPerKindState`: `error` is `COLLECTABLE` and `slow` is `NOT_COLLECTABLE`; the rows are `configured` and `not_collectable`.
     - `TestLogCollectionStoresRequestBeforeDiscovery`: the claim is committed before `send` is called, and no transaction is open during it.

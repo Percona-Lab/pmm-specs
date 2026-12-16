@@ -371,13 +371,13 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `managed/services/supervisord/supervisord.go`:
     - a `{{define "otel-collector"}}` block in `templates` (:222-413);
     - `UpdateOtelCollector`, and a `continue` for `otel-collector` in the loop of `UpdateConfiguration` (:118-151), next to the `victoriametrics` and `nomad-server` cases;
-    - the `OtelCollectorEnabled` param in `marshalConfig` (:450-533), which `UpdateOtelCollector` fills from its `run` argument: Task 6b decides whether the collector runs.
+    - the `OtelCollectorEnabled` param: `marshalConfig` (:450-533) sets it to `false`, so every template still renders through it (`missingkey=error`, :222); `UpdateOtelCollector` renders this template with `marshalOtelCollectorConfig(tmpl, settings, run)`, which sets it to `run`. Task 6b decides whether the collector runs.
   - `build/ansible/roles/pmm-images/tasks/main.yml`: a `file` task for `/etc/otel-collector`, `state: directory`, owner `pmm`, group `root`, mode `0775`, next to the `/etc/victoriametrics-promscrape.yml` task (:172-178). The image runs as UID 1000 or as any UID in group 0 (`build/docker/server/entrypoint.sh:31-32`), so the directory can't be created at runtime and must be group-writable, like `/etc/supervisord.d`.
   - `build/ansible/pmm-docker/post-build.yml`: add `otel-collector.ini` to "Remove auto-generated config files" (:48-58), and a task that removes `/etc/otel-collector/config.yaml`. pmm-managed runs during the image build and writes both.
 - Test: `managed/services/supervisord/supervisord_test.go`
 
 **Interfaces:**
-- Consumes the `OtelSettings` fields `CollectorEnabled` and `IngestPaused` (Task 4).
+- Consumes nothing from the OTEL settings: whether the collector runs is the `run` argument, which Task 6b computes.
 - Produces:
   - the supervisord program `otel-collector`, with every field the other programs set:
     ```ini
@@ -406,12 +406,12 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
   Run it in the dev container (`make env-up`): `docker exec -u root pmm-server go test ./managed/services/supervisord/ -run TestDevContainer`. Expected: PASS. If the second assertion fails (the program keeps running), `UpdateOtelCollector` also runs `supervisorctl stop otel-collector` when the program should not run; add that to Step 4 and to the tests below.
 - [ ] **Step 2: Write the failing tests.**
-  - `TestConfig` (:36) picks up the new template; its golden file `managed/testdata/supervisord.d/otel-collector.ini` has `autostart = false`, because the test's settings don't enable OTEL.
-  - `TestConfigOtelCollectorAutostart`: `marshalConfig` renders `autostart = true` for settings with `CollectorEnabled: new(true)`, and `autostart = false` for the same settings with `IngestPaused: true`.
+  - `TestConfig` (:36) picks up the new template; its golden file `managed/testdata/supervisord.d/otel-collector.ini` has `autostart = false`, because `marshalConfig` always renders it so.
+  - `TestConfigOtelCollectorAutostart`: `marshalOtelCollectorConfig` renders `autostart = true` with `run` true and `autostart = false` with `run` false, for the same settings, OTEL enabled in both.
   - `TestUpdateOtelCollector`, with a temp config directory and a fake `supervisorctl` that appends its arguments to a file (extend `fakeSupervisorctl`, :248-262, with that one line):
-    - first call, enabled: returns `true`; the file has `autostart = true`; the recorded calls are exactly `reread` and `update otel-collector`;
-    - same settings again: returns `false`; no further call;
-    - disabled: returns `true`; the file is still there, with `autostart = false`; `reread` and `update otel-collector` again.
+    - first call, `run` true: returns `true`; the file has `autostart = true`; the recorded calls are exactly `reread` and `update otel-collector`;
+    - `run` true again: returns `false`; no further call;
+    - `run` false: returns `true`; the file is still there, with `autostart = false`; `reread` and `update otel-collector` again.
   - `TestUpdateConfigurationSkipsOtelCollector`: after `UpdateConfiguration(settings)` on a temp directory with the fake `supervisorctl`, there is no `otel-collector.ini`.
   - `TestProgramStatus`, with the status lines of `TestProgramRunningStatuses` (:265-295): `RUNNING`, `BACKOFF`, and "" for no output.
 - [ ] **Step 3: Run them.** `cd managed && go test ./services/supervisord/`. Expected: FAIL.
@@ -449,9 +449,9 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - the credential `secrets.ClickHouseOtelWriterPassword` (Task 2). Nothing here reads a password from the environment;
   - from `supervisord.Service`, in the `supervisordService` interface in `deps.go`: `UpdateOtelCollector` (Task 6) and, as they exist on `main`, `RestartSupervisedService` (`supervisord.go:217`) and `ProgramState` (:185).
 - Produces:
-  - `func New(params Params) *Service`, with `Params{DB *reform.DB; Supervisord supervisordService; StateUpdater stateUpdater; Writer writerProbe; ConfigPath string; ClickHouse ServerConfigParams}`. `writerProbe` is defined here and reused by `GetStatus` (Task 9). `stateUpdater` is `RequestStateUpdate(ctx context.Context, pmmAgentID string)` in `deps.go`. `ClickHouse` holds the fixed part of the config; the service fills `QueueBytes` and `LogsRetentionDays` from the settings.
+  - `func New(params Params) *Service`, with `Params{DB *reform.DB; Supervisord supervisordService; StateUpdater stateUpdater; Writer writerProbe; ConfigPath string; ClickHouse ServerConfigParams}`. `writerProbe` is defined here and reused by `GetStatus` (Task 9). Its error carries the ClickHouse exception, so `UpdateConfiguration` reads the code with `errors.As` [I: clickhouse-go's `*clickhouse.Exception`, at the pinned version]. `stateUpdater` is `RequestStateUpdate(ctx context.Context, pmmAgentID string)` in `deps.go`. `ClickHouse` holds the fixed part of the config; the service fills `QueueBytes` and `LogsRetentionDays` from the settings.
   - `func (s *Service) UpdateConfiguration(ctx context.Context, settings *models.Settings) error`. Under the service's own mutex, which the API path and the loop share:
-    1. `run` is `settings.IsOtelCollectorEnabled() && !settings.Otel.IngestPaused`, and, when that holds, `Writer.Probe(ctx)` succeeds. The probe fails when the schema is missing or `otel_writer` can't insert, and then the collector does not run: `/otlp/` answers 502 and the node collectors keep their records in their disk queues, instead of the server accepting records ClickHouse would reject (D48). The probe's error is the call's error, so `LastError` and `GetStatus` show it, and the loop tries again within 30 s.
+    1. `run` is `settings.IsOtelCollectorEnabled() && !settings.Otel.IngestPaused`, and, when that holds, the writer can insert. `Writer.Probe(ctx)` decides: success means yes; a permanent ClickHouse error means no (code 60, unknown table; 81, unknown database; 497, access denied; 516, authentication failed), and then `/otlp/` answers 502 and the node collectors keep their records in their disk queues, instead of the server accepting records ClickHouse would reject (D48); any other error, a timeout included, keeps the previous pass's answer (no before the first success), so a slow or restarting ClickHouse doesn't stop and start the collector. The probe's error is the call's error, so `LastError` and `GetStatus` show it, and the loop tries again within 30 s.
     2. If `run`: create `QueueDir` with `os.MkdirAll`, render the config, and write it with `dir.WriteFileAtomic` (`managed/utils/dir/dir.go:51`), mode 0600, only when the content differs from the file. If not `run`, the config file is left as it is.
     3. Call `Supervisord.UpdateOtelCollector(run)`. This starts or stops the program when the state changed, and the config is already in place when it starts.
     4. If `run`, the config changed and the ini did not: `RestartSupervisedService(ctx, "otel-collector")`.
@@ -469,7 +469,8 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `TestUpdateConfigurationUnchangedLeavesRunningProgram`: the file already holds the rendered config; `UpdateOtelCollector` returns `false`; `ProgramState(ctx, "otel-collector")` returns `new(true)`. No restart: the mock has no such expectation, so a call fails the test.
   - `TestUpdateConfigurationStartsStoppedProgram`: the same, with `ProgramState` returning `new(false)`; `RestartSupervisedService` is called once.
   - `TestUpdateConfigurationDisabled`: with `CollectorEnabled: new(false)`, and again with enabled settings and `IngestPaused: true`: `UpdateOtelCollector(false)` once, no config file is written, nothing else is called; `Probe` is not called.
-  - `TestUpdateConfigurationWaitsForWriter`: enabled settings, and `Probe` returns `errors.New("code: 60")` once. `UpdateOtelCollector(false)` is called once, no config file is written, and `UpdateConfiguration` returns an error whose text contains "code: 60". With `Probe` returning nil on the next call, the collector is configured and started.
+  - `TestUpdateConfigurationWaitsForWriter`: enabled settings, and `Probe` returns a ClickHouse exception with code 60 once. `UpdateOtelCollector(false)` is called once, no config file is written, and `UpdateConfiguration` returns an error whose text contains "code: 60". With `Probe` returning nil on the next call, the collector is configured and started.
+  - `TestUpdateConfigurationKeepsRunningOnProbeTimeout`: after a pass where `Probe` returned nil, a pass where it returns `context.DeadlineExceeded` calls `UpdateOtelCollector(true)` and doesn't stop the collector; `LastError` names the timeout.
   - `TestUpdateConfigurationRecordsError`: `UpdateOtelCollector` returns an error; `UpdateConfiguration` returns it wrapped, and `LastError()` is its text; after a successful call `LastError()` is "".
   - `TestReconcileRequestsStateUpdateOnChange`, with `go-sqlmock` for the settings row (`SELECT settings FROM settings`) and, for each pass, the supervisord expectations its state needs: the first `reconcile` reads `{"otel":{"collector_enabled":false}}` and makes no state request; the second reads `{"otel":{"collector_enabled":true}}` and calls `RequestStateUpdate(ctx, models.PMMServerAgentID)` once; a third with the same row makes none; a fourth with `"ingest_paused":true` added calls it once more.
 
@@ -876,7 +877,7 @@ Each part goes into the PR of the task it documents (D36).
   - redaction is best-effort: what it masks and what it doesn't, from Task 8's corpus;
   - external ClickHouse: the database and the two users to create, their grants and the writer's `max_partitions_per_insert_block`, `PMM_CLICKHOUSE_OTEL_DATABASE` for two PMM Servers on one ClickHouse, and what `GET /v1/otel/status` shows when one is missing;
   - `/otlp/` accepts OpenTelemetry data from Admin credentials. This replaces the statement in the 3.8.0 and 3.8.1 release notes that PMM accepts no inbound OpenTelemetry traffic (F18);
-  - downgrade: the `otel` database stays in place, unused. After a downgrade to a release before 3.13.0 and a later upgrade, OTEL is off and its settings are back at their defaults; the stored logs are kept.
+  - downgrade: not supported; an older server doesn't know the collector's agent row, which every install gets (ADR-25): it fails to send state to that pmm-agent and can't list it (`managed/services/agents/state.go:418-419`, `managed/services/converters.go:659-660`). As for any PMM release, going back means restoring a backup made before the upgrade (`documentation/docs/pmm-upgrade/upgrade_docker.md:8`).
 - [ ] **Step 2: Update the other pages and write the release-note entries**, each linking to the section page.
 - [ ] **Step 3: Build and read it.** `make doc-build-preview`, and read every changed page in the browser. CI runs `linkspector` on the PR.
 - [ ] **Step 4: Commit**, in each task's PR:

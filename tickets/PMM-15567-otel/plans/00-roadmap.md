@@ -51,10 +51,10 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - timestamps outside the retention window are stored under the time the server received the line, with the original in `pmm.original_timestamp`; a line without a timestamp gets the time the node read it (D42, D49);
 - delivery is at least once: nothing is lost across restarts and while ClickHouse is unreachable for less than the queues hold; a batch ClickHouse rejects is dropped and counted; a retry can store a line twice (D31, D48);
 - Purge deletes stored logs, not what is still queued;
-- the `docker run` mounts for journald and database logs;
+- the `docker run` mounts for journald and database logs, and the `pmm-client-data` volume that keeps the collector's checkpoints and queue across container upgrades;
 - a correction of the 3.8.0/3.8.1 statement that PMM accepts no inbound OTel traffic;
 - external ClickHouse: the database, the two users and `PMM_CLICKHOUSE_OTEL_DATABASE`; the two new rows in `credentials_as_files.md`;
-- downgrade behaviour: the `otel` database and the `log_sources`, `log_parser_presets`, `server_log_source_seeds` and `log_collection_requests` tables stay in place, unused; an older server ignores them, and an older client never receives the agent type. After a downgrade below 3.13.0 and a later upgrade, OTEL is off and its settings are at their defaults; the logs stay.
+- downgrade: not supported. An older server doesn't know the collector's agent row, which every install gets (ADR-25): it fails to send state to that pmm-agent and can't list it (`managed/services/agents/state.go:418-419`, `managed/services/converters.go:659-660`). As for any PMM release, going back means restoring a backup made before the upgrade (`documentation/docs/pmm-upgrade/upgrade_docker.md:8`). An older pmm-client never receives the agent type.
 
 **Follow-ups** (not planned here):
 - Generated passwords for every built-in ClickHouse user (`default`, `grafana`, `otel_writer`, `otel_reader`), kept across upgrades (D34). No ticket yet.
@@ -93,10 +93,10 @@ enum OtelLogSourceKind { OTEL_LOG_SOURCE_KIND_UNSPECIFIED = 0; OTEL_LOG_SOURCE_K
 enum LogSourceState { LOG_SOURCE_STATE_UNSPECIFIED = 0; LOG_SOURCE_STATE_COLLECTING = 1; LOG_SOURCE_STATE_NOT_ALLOWED = 2;
                       LOG_SOURCE_STATE_NOT_READABLE = 3; LOG_SOURCE_STATE_NOT_FOUND = 4; LOG_SOURCE_STATE_JOURNALD_UNAVAILABLE = 5;
                       LOG_SOURCE_STATE_AGENT_TOO_OLD = 6; LOG_SOURCE_STATE_PRESET_REJECTED = 7; }
-message OtelLogSource { string id = 1; OtelLogSourceKind kind = 2; string path = 3; repeated string units = 4; bool from_start = 8;
+message OtelLogSource { string id = 1; OtelLogSourceKind kind = 2; string path = 3; repeated string units = 4;
                         string operators_yaml = 5; map<string,string> resource_attributes = 6; bool discovered = 7; }
 message OtelCollectorParams { repeated OtelLogSource log_sources = 1; map<string,string> resource_attributes = 2;
-                              bool send_to_local_receiver = 3; uint32 sending_queue_mib = 4; }
+                              bool send_to_local_receiver = 3; uint32 sending_queue_mib = 4; uint32 logs_retention_hours = 6; }
 message LogSourceStatus { string log_source_id = 1; LogSourceState state = 2; string reason = 3; }
 ```
 
@@ -119,10 +119,10 @@ message LogDiscoveryRequest { string service_id = 1; inventory.v1.ServiceType se
                               TextFiles text_files = 5; bool tls = 6; bool tls_skip_verify = 7; repeated string kinds = 8; }
 message LogDiscoveryResponse { repeated LogDiscoveryEntry entries = 1; }
 message LogDiscoveryEntry { string kind = 1; LogDiscoveryOutcome outcome = 2; OtelLogSourceKind source_kind = 3; string path = 4;
-                            repeated string units = 5; string preset = 6; string time_zone = 7; string reason = 8; bool from_start = 9; }
+                            repeated string units = 5; string preset = 6; string time_zone = 7; string reason = 8; }
 ```
 
-A refused discovery is an empty `LogDiscoveryResponse` with a gRPC status, never a bare status. `NOT_ALLOWED` covers a path outside `allowed-paths` and a unit outside `allowed-journald-units`. A journald entry carries its database's preset. A `COLLECTABLE` file entry carries `bool from_start = 9` when every file the source's patterns match totals at most 1 MiB; pmm-managed stores it on the new source once and never changes it, and pmm-agent then renders `start_at: beginning`, so a quiet log shows its existing lines at once. filelog applies `start_at` only to a file it has no checkpoint for [I; plan 02, Task 6's spike].
+A refused discovery is an empty `LogDiscoveryResponse` with a gRPC status, never a bare status. `NOT_ALLOWED` covers a path outside `allowed-paths` and a unit outside `allowed-journald-units`. A journald entry carries its database's preset. pmm-agent reads the lines already in a discovered file source when the files its patterns match total at most 1 MiB at render, so a quiet log shows its recent lines at once; it drops those older than `logs_retention_hours` (plan 02, Task 6). filelog ignores `start_at` for a receiver that has stored offsets, so nothing is read twice while its checkpoints last.
 
 **Public API** (`api/otel/v1/otel.proto`, package `otel.v1`, service `OtelService`, auth rule `"/v1/otel": admin`)
 
@@ -175,7 +175,7 @@ On the wire enums are names (`LOG_SOURCE_KIND_FILE`, `LOG_SOURCE_STATE_COLLECTIN
 | `Patterns` | `POST /v1/logs:patterns` | 08 (Task 7, after 3.13.0) |
 
 Fixed across plans (plan 08, Task 1 holds the full messages):
-- **Cursors** are opaque and built only by the server. `SearchResponse` returns `older_cursor`, which pages back; there is no forward cursor. The live tail re-reads the 60 seconds before the earlier of the newest row shown and the server's time, which `SearchResponse` returns as `server_time`, with a `Search` that has no `end` (D53).
+- **Cursors** are opaque and built only by the server. `SearchResponse` returns `older_cursor`, which pages back; there is no forward cursor. The live tail re-reads from 60 seconds before the previous response's `server_time`, the server's clock that `SearchResponse` returns, with a `Search` that has no `end` (D53).
 - **Time:** only `Search` may omit `end`, which then has no upper bound. One 25 s deadline bounds each RPC; past it the RPC returns `DeadlineExceeded`.
 - **Severity** is the `Severity` enum name (`SEVERITY_ERROR`) in filters, histogram keys and facet values; unknown is `SEVERITY_UNSPECIFIED`.
 - **Order:** `(Timestamp, RecordNumber, EventId)` (D43).
