@@ -73,7 +73,7 @@ Names that more than one plan uses. A plan that needs to change one changes it h
 |---|---|---|
 | `StartJobRequest.RunScript run_script` | new member of the `job` oneof | The request of [spec §6.2](../spec.md#62-what-a-run-is): `files`, `command`, `env`, `start_within`, `max_output_bytes`, `keep_files_for`. The run's time limit is the existing `StartJobRequest.timeout` |
 | `JobResult.RunScript run_script` | new member of the `result` oneof | `outcome` (enum), `exit_code`, `reason`, `dropped_output_bytes`, `started_at`, `finished_at` |
-| `JobProgress.RunScript run_script` | new member of the `result` oneof | `started` (the process is running) and `logs` (chunks with `chunk_id`, `stream`, `data`, and `dropped_before`: the bytes dropped just before the chunk) |
+| `JobProgress.RunScript run_script` | new member of the `result` oneof | `started` (the process is running) and `logs` (chunks with `chunk_id`, `stream`, `data`, `dropped_before`: the bytes dropped just before the chunk, and `read_at`: when pmm-agent read the chunk) |
 | `JobMessagesRequest` / `JobMessagesResponse` | agent to server, acknowledged | A batch of `JobProgress` and `JobResult` for `run_script` jobs. The response answers each item: stored, or discarded |
 | `ListRunsRequest` / `ListRunsResponse` | server to agent | Every run id pmm-agent knows, with its phase (`waiting`, `running`, `delivering`), and the host facts: `user` and `enabled`. Sent on every connect, repeated until answered, after any start that got no answer, and again once the deadline of a start it could not yet judge has passed |
 | `ReadRunFileRequest` / `ReadRunFileResponse` | server to agent | List `out/`, or read one file by offset and length |

@@ -138,6 +138,9 @@ Numbers are taken after the highest one in each oneof at `122590fc6` [V]: `Start
       string data = 3;
       // Bytes of this run's output that were dropped between the previous chunk and this one.
       int64 dropped_before = 4;
+      // When pmm-agent read the end of this data from the process, by the host's clock.
+      // It does not order the chunks: chunk_id does.
+      google.protobuf.Timestamp read_at = 5;
     }
     // The process is running.
     bool started = 1;
@@ -467,8 +470,8 @@ func newOutbox(runBytes, hostBytes, tailBytes int64) *outbox
 
 // addOutput hands one piece of a run's output to the outbox. While the run is within its bounds
 // the piece is queued as a chunk; beyond them it goes to the run's tail buffer (Rules below).
-// It never blocks.
-func (o *outbox) addOutput(jobID string, stream agentv1.JobProgress_RunScript_Stream, data string)
+// readAt is when the piece was read. It never blocks.
+func (o *outbox) addOutput(jobID string, stream agentv1.JobProgress_RunScript_Stream, data string, readAt time.Time)
 
 // addStarted is never dropped and does not count toward the bounds.
 func (o *outbox) addStarted(jobID string, at time.Time)
@@ -488,12 +491,15 @@ func (o *outbox) next(ctx context.Context, maxBytes int) (*agentv1.JobMessagesRe
 func (o *outbox) acknowledge(batch *agentv1.JobMessagesRequest, resp *agentv1.JobMessagesResponse) []string
 
 // pump reads r in pieces of at most 32 KiB, carries a rune split by a read to the next one,
-// replaces invalid UTF-8 and NUL bytes with U+FFFD, and hands each piece to emit.
-func pump(r io.Reader, emit func(string))
+// replaces invalid UTF-8 and NUL bytes with U+FFFD, and hands each piece to emit with the time
+// its read returned.
+func pump(r io.Reader, emit func(data string, readAt time.Time))
 ```
 
 Rules:
 - **Chunks:** one per read, at most 32 KiB read [V, prototype :54, :434-466]. `chunk_id` counts up from 0 per run over both streams [V, prototype :385], and is taken only when a chunk is queued, so ids have no gaps.
+- **Read time [D]:** a chunk's `read_at` is the time the read that ended its data returned, by the host's clock. The tail buffer keeps what it holds as pieces, each of one stream and with one read time, and what it pushes out comes off its oldest piece. A chunk cut from the tail buffer carries the read time of the piece that holds its last byte. The value is fixed when the chunk is queued and never changed, so a chunk that is sent again carries the same time. Nothing is ordered by it: `chunk_id` is the order. It adds at most 14 bytes to a chunk, which the batch size counts and the bounds below do not.
+- **`JobProgress.timestamp` [D]:** set when the entry is made, and the same when the entry is sent again: the `at` of `addStarted` for a `started` message, and the `read_at` of its chunk for output. An entry of output is one `JobProgress` with one chunk, so that each chunk gets its own answer ([plan 02 Task 6](02-managed-runs-api.md#task-6-receiving-jobmessagesrequest)).
 - **Replacement:** invalid UTF-8 and NUL become U+FFFD ([spec §6.3](../spec.md#63-delivery-of-output-and-results)): PostgreSQL does not store a NUL in a text column [I]. Every byte count below is of the text after replacement, which is what pmm-managed stores, so the two sides count the same bytes. A 32 KiB read can grow to 96 KiB this way (three bytes for each byte replaced); a batch of 256 KiB still holds at least one chunk.
 - **The bounds:** a run may hold `RunScriptRunQueueBytes` (4 MiB) of unanswered output in the queue, and the host `RunScriptHostQueueBytes` (32 MiB); a run's output in total is capped by its `max_output_bytes`. Each run has a tail: `RunScriptKeptTailBytes` (64 KiB), or half of its `max_output_bytes`, rounded down, when that is less. The tail is reserved inside the run's 4 MiB and inside its `max_output_bytes`, so neither of those two caps is exceeded. The tails are not part of the host's 32 MiB: a run whose output finds the host's queue full still keeps its tail. So pmm-agent holds at most 32 MiB of queued output and one tail for each run it knows, and [Task 6](#task-6-the-manager-slots-queue-stop-list-directories) bounds those runs: 80 (16 running and 64 waiting), which is 5 MiB of tails.
 - **What is dropped, and what is kept ([ADR-04](../adr/ADR-04-acknowledged-delivery.md)):** while a run is within its bounds, its output is queued as it comes; that is the start of its output. Output that finds a bound full goes into the run's tail buffer, which holds the newest bytes up to the run's tail size; what it pushes out is counted in `dropped_output_bytes`. When answers free room in the queue, the tail buffer is moved into the queue first, then output is queued as it comes again. At the end of the run, `addResult` moves what the tail buffer holds into the queue before the result. The first chunk queued after a drop carries, in `dropped_before`, the bytes dropped since the chunk before it, so a reader knows where each gap is and how large; the result carries the run's total. So the start of the output and its last 64 KiB always reach pmm-managed, and a failing script's last lines with them. None of this ever blocks the reader: the script never waits for the network.
@@ -506,6 +512,7 @@ Rules:
   - `TestOutboxKeepsTail`: 200 pieces of 1 KiB with `max_output_bytes` 64 KiB and a 16 KiB tail → what is queued is the first 48 KiB and, after `addResult`, the last 16 KiB, in order; the result's `dropped_output_bytes` is the 136 KiB between them, and so is `dropped_before` on the first chunk of the tail.
   - `TestOutboxSmallCap`: `max_output_bytes` 1 KiB with the 64 KiB tail setting → the tail is 512 bytes: of 3 KiB of output the first 512 bytes and the last 512 are queued, with `dropped_before` 2 KiB; `max_output_bytes` 1 → one byte queued and no tail. Neither run passes its cap.
   - `TestOutboxResultNeverDropped`: a full outbox still takes `addStarted` and `addResult`.
+  - `TestOutboxReadAt`: a queued chunk carries the time `addOutput` was given; with stdout and stderr pieces in the tail buffer, each chunk cut from it carries the time of the piece that holds its last byte, on that piece's stream; a tail buffer moved into the queue a second time gives only times of pieces added after the first move; `next` called twice with no answer between returns the same `read_at` and the same `timestamp`.
   - `TestBatchSize`: 20 chunks of 32 KiB → the first batch holds 7 and is at most 256 KiB.
   - `TestBatchHoldsResultUntilChunksAcked`: chunks 0–2 and the result of run A → the first batch holds the chunks only; after they are answered, the next holds the result.
   - `TestBatchKeepsOrderAcrossRuns`: entries of runs A and B interleaved come out in the order they were added.
@@ -591,7 +598,7 @@ The life of a run in the `Manager`:
   - `TestDuplicateStartRefused`: two `Start` calls with one id → the second returns the error; one process (the script appends to a file in `out/`; one line). The same after the first run's result was answered, while its entry is kept.
   - `TestRunDirRemoval`: after the end, the run directory holds only `out/`; with an empty `out/` nothing is left and the listing is empty; with a file and `keep_files_for` 200 ms, `out/` is gone 1 s later.
   - `TestNewRemovesOldRunDirs`: a leftover `<TempDir>/run-script/x/out/f` is gone after `New`.
-  - `TestOrder`: progress `started`, then chunks in order, then the result, as `NextBatch` yields them.
+  - `TestOrder`: progress `started`, then chunks in order, then the result, as `NextBatch` yields them; every chunk carries a `read_at` that is not before the run's `started_at`.
 - [ ] **Step 2: Run:** `go test -race -count=1 -run 'TestSlots|TestUnanswered|TestExpired|TestStopWhile|TestTimedOut|TestOutcomes|TestRunLog|TestListRuns|TestDuplicate|TestRunDir|TestNewRemoves|TestOrder' ./agent/runner/scripts/` → FAIL (undefined: `New`).
 - [ ] **Step 3: Implement** `manager.go`.
 - [ ] **Step 4: Run** the same command → PASS. Then `cd agent && make test` → PASS within the 80 s per package.

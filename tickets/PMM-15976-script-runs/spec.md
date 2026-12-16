@@ -317,6 +317,7 @@ The reasons for `not_started` are checked in a fixed order: the pmm-agent is not
 
 On the host [V, prototype, unless marked]:
 - Two readers take stdout and stderr in pieces of at most 32 KiB. Each piece becomes a log chunk with the run's id, a stream mark and a number that counts up from 0.
+- **Each chunk carries the time it was read, by the host's clock [D].** A chunk can reach PMM Server long after the script printed it, and only pmm-agent knows when that was. PMM Extensions builds a task's step timeline from these times ([§8.5](#85-hosts-logs-files-stop)). The number orders the chunks; the time does not.
 - The chunks go into a queue in memory. The script never waits for the network: one script kept running through a 20-minute cut, another ended 20 minutes into a 75-minute cut, and all their output arrived afterward.
 - **The queue is bounded [D].** The prototype's has no limit, so a script that prints during a long cut grows pmm-agent without end. Each run may hold 4 MiB, and all runs on a host together 32 MiB. Beyond that output is dropped from the middle and counted: the start of a run's output and its last 64 KiB are kept, because a failing script prints its error last. A run whose `max_output_bytes` is under 128 KiB keeps half of it as its end. The first chunk after a gap says how many bytes were dropped there, and the result says how many in all. `max_output_bytes` counts in the same way. The kept ends are held beside the 32 MiB, one for each run pmm-agent knows: 5 MiB with 16 runs and 64 waiting.
 - Output must be text. Bytes that are not valid UTF-8, and NUL bytes, are replaced: PostgreSQL does not store a NUL in a text column [I].
@@ -396,7 +397,7 @@ Two tables, added by one migration ([ADR-05](adr/ADR-05-run-records-and-retentio
 | Table | Holds |
 |---|---|
 | `script_runs` | One row per run: id, agent, node, state, reason, exit code, the request without its secrets (file names, sizes and modes; command; names of the environment variables; limits), times of each state, the time a stop was asked for (`stop_requested_at`), bytes stored and dropped |
-| `script_run_logs` | `(run_id, chunk_id)`, stream, data, and the bytes dropped just before the chunk. Deleted with the run |
+| `script_run_logs` | `(run_id, chunk_id)`, stream, data, the bytes dropped just before the chunk, and the time pmm-agent read it. Deleted with the run |
 
 The prototype keeps runs in the existing `jobs` and `job_logs` tables and changes how every job type's log is stored [V]. Own tables keep backups untouched.
 
@@ -415,7 +416,7 @@ A beta gRPC service, `scripts.v1beta1.ScriptsService`, served through grpc-gatew
 | `StartRun` | `POST /v1/scripts/runs` | Returns the record. A run that cannot start is a record in state `not_started`, not an error |
 | `GetRun` | `GET /v1/scripts/runs/{run_id}` | Returns at once |
 | `ListRuns` | `GET /v1/scripts/runs` | By agent, by final or not, and by a list of run ids; paged |
-| `GetRunLogs` | `GET /v1/scripts/runs/{run_id}/logs` | By chunk offset, the shape of `GET /v1/backups/{artifact_id}/logs` (`api/backup/v1/backup.proto:156-165`). A chunk says how many bytes were dropped just before it |
+| `GetRunLogs` | `GET /v1/scripts/runs/{run_id}/logs` | By chunk offset, the shape of `GET /v1/backups/{artifact_id}/logs` (`api/backup/v1/backup.proto:156-165`). A chunk says how many bytes were dropped just before it, and when pmm-agent read it |
 | `StopRun` | `POST /v1/scripts/runs/{run_id}:stop` | Returns at once. Says whether the stop was sent or is held |
 | `ListRunFiles` | `GET /v1/scripts/runs/{run_id}/files` | Regular files in `out/` |
 | `ReadRunFile` | `GET /v1/scripts/runs/{run_id}/files/{name}` | By offset and length, at most 2 MiB per call. Relayed from the host, never stored |
@@ -537,7 +538,7 @@ The first release has no `run_as`: every task runs as it does today, and no task
 - **Logs.** The executor copies chunks into PMM Extensions' own log store, as the prototype's does, and splits them into the two steps at the wrapper's marks. Where output was dropped, a mark can be gone with it, so after a gap the executor takes what follows as the script's own output, which is the part that is anonymized.
 - **Files.** `list_files` and `stream_file` read `ListRunFiles` and `ReadRunFile`. A task's result file is read right after the run ends, inside `keep_files_for`.
 - **Stop.** The shared stop path stores nothing of the output written before a stop: it syncs without a log writer (`app/tasks/execution/models.py:104`, with `app/tasks/execution/executors/nomad/models.py:2233-2240`). That is the 0 of 40 lines in [§3.3](#33-what-today-gets-wrong). It is fixed in the base class, for every executor.
-- **Events.** The step timeline that the history shows comes from Nomad's task states today (`executors/nomad/models.py:743-773`). Under the new executor it is built from the run's state times and the wrapper's step marks.
+- **Events.** The step timeline that the history shows comes from Nomad's task states today (`executors/nomad/models.py:743-773`). Under the new executor it is built from the run's state times and the wrapper's step marks. A mark's time is the read time of the chunk that ends its line ([§6.3](#63-delivery-of-output-and-results)), not the time the executor copied it.
 - **`om`** in pmm-managed reads the executor host name from PMM Extensions (`api/om/v1/om.proto:536-538`). The name does not change; the texts that say "Nomad" do.
 
 ---
