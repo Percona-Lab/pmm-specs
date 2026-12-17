@@ -208,6 +208,10 @@ message LogChunk {
   string data = 3;
   // Bytes of the run's output that were dropped between the previous chunk and this one.
   int64 dropped_before = 4;
+  // When pmm-agent read the end of this data from the process, by the host's clock.
+  // If pmm-agent sent no valid time, when PMM Server received the chunk.
+  // It does not order the chunks: chunk_id does.
+  google.protobuf.Timestamp read_at = 5;
 }
 message GetRunLogsRequest {
   string run_id = 1 [(validate.rules).string.uuid = true];
@@ -367,11 +371,12 @@ CREATE TABLE script_run_logs (
   stream SMALLINT NOT NULL,
   data TEXT NOT NULL,
   dropped_before BIGINT NOT NULL,
+  read_at TIMESTAMP NOT NULL,
   PRIMARY KEY (run_id, chunk_id)
 );
 ```
 
-- **Two clocks.** `finished_at` is what pmm-agent reported, by the host's clock, and is for display. `final_at` is the moment pmm-managed stored the final state, by the server's clock, and is what the cleaner counts from ([Task 10](#task-10-the-cleaner-and-the-runs-of-a-removed-pmm-agent)). A host whose clock is behind by more than the retention would otherwise get its run deleted at the next pass, possibly before the caller has read the final state.
+- **Two clocks.** `finished_at` is what pmm-agent reported, by the host's clock, and is for display. `final_at` is the moment pmm-managed stored the final state, by the server's clock, and is what the cleaner counts from ([Task 10](#task-10-the-cleaner-and-the-runs-of-a-removed-pmm-agent)). A host whose clock is behind by more than the retention would otherwise get its run deleted at the next pass, possibly before the caller has read the final state. A chunk's `read_at` is by the host's clock too, and is for display: chunks are ordered by `chunk_id`.
 - **A stop not yet delivered is a column.** `stop_requested_at` on the run's row says that a stop was asked for; it is sent again at each check while it is set and the run is open ([Task 7](#task-7-the-check-with-pmm-agent)). A table of its own would repeat the run's id and its pmm-agent, with at most one row per run, and would need a rule to delete the row at the final transition.
 
 - `script_run_model.go`, with `//go:generate go tool reform` as `advisor_run_model.go` [V]. It also holds the types `scripts` and `agents` share ([Task 4](#task-4-who-may-call), package boundaries):
@@ -418,7 +423,7 @@ type ScriptRunRequest struct {
 type ScriptRun struct { … }
 
 //reform:script_run_logs
-type ScriptRunLog struct { RunID string; ChunkID uint32; Stream int16; Data string; DroppedBefore int64 }
+type ScriptRunLog struct { RunID string; ChunkID uint32; Stream int16; Data string; DroppedBefore int64; ReadAt time.Time }
 ```
 
 - `script_run_helpers.go`. Every function takes `ctx` and a `*reform.Querier`, as `advisor_run_helpers.go` does [V]:
@@ -484,7 +489,7 @@ func FindScriptRunsOfRemovedAgents(ctx context.Context, q *reform.Querier) ([]*S
   - `TestScriptRunRunningClearsReason`: a queued record moved to `running` reads an empty reason.
   - `TestFindScriptRunsByIDs`: three ids of which one does not exist → the two records, one open and one final; with a pmm-agent filter beside the ids, only that pmm-agent's.
   - `TestRequestScriptStop`: sets `stop_requested_at` on an open run and returns `true`; a second call keeps the first time; on a final run it returns `false` and sets nothing.
-  - `TestAddScriptRunLogs`: chunks 0, 1, 2 stored; chunk 1 again → counted as neither stored nor refused, data unchanged; with `max_output_bytes` 10 and chunks of 6 bytes → the second refused, `dropped_bytes` 6.
+  - `TestAddScriptRunLogs`: chunks 0, 1, 2 stored, each with its `read_at`; chunk 1 again, with another `read_at` → counted as neither stored nor refused, data and `read_at` unchanged; with `max_output_bytes` 10 and chunks of 6 bytes → the second refused, `dropped_bytes` 6.
   - `TestFindScriptRunLogs`: `offset` and `limit` by `chunk_id`, ordered by it.
   - `TestFindScriptRunsToCheck`: only that pmm-agent's rows; `running`, and `pending` with `queued_at` before `asked`; `pending` without `queued_at` only with `start_deadline` before `asked`.
   - `TestLatestPendingStartDeadline`: two `pending` records of the pmm-agent with deadlines after `asked` → the later one; a `pending` record past its deadline, an accepted record and another pmm-agent's record → nil.
@@ -765,9 +770,9 @@ type scriptRunsService interface {
    The prototype answered even after a failed write (prototype `handler.go:173-185`) [V]; that is not kept.
 3. **`discarded`, and a stop:** an item for a run with no open record: no row at all (after a restore of PMM Server), or a final record (a late result, or output after the run was closed). The run's id gets one `StopJobRequest` to the pmm-agent that sent the item, with `agentCallTimeout`, from a goroutine started after the commit, so the loop is not held. A failed send is logged; the next check sends it again ([Task 7](#task-7-the-check-with-pmm-agent), step 5).
 4. **`discarded` without a stop:** an item whose run has an open record of another pmm-agent. Nothing is stored, no stop is sent to either pmm-agent, and pmm-managed logs a warning with both pmm-agent ids.
-5. **Logs:** `AddScriptRunLogs` per run, so `(run_id, chunk_id)` dedups: a chunk already stored is answered `stored`. A chunk refused because it would pass `max_output_bytes` is `discarded`, and its bytes are counted in `dropped_bytes`. A chunk's `dropped_before` is stored with it. A chunk that pmm-managed itself discards leaves a hole in the run's stored `chunk_id`s, which is how a reader sees that gap. Bytes are counted on the text as received, after pmm-agent's replacement of invalid bytes; [plan 01](01-agent-run-script.md) counts the same text.
+5. **Logs:** `AddScriptRunLogs` per run, so `(run_id, chunk_id)` dedups: a chunk already stored is answered `stored`. A chunk refused because it would pass `max_output_bytes` is `discarded`, and its bytes are counted in `dropped_bytes`. A chunk's `dropped_before` and `read_at` are stored with it, the time cut to the microsecond as `models.Now` cuts it (`managed/models/models.go:44`) [V]: the column keeps no more. A chunk with no `read_at`, or with one that `CheckValid` refuses, is stored with `models.Now()` instead, the time pmm-managed received it by the server's clock: every pmm-agent that knows `run_script` sends the time, and the output is worth more than its time. So the column is never empty, and no reader has to handle a chunk without a time. A chunk that pmm-managed itself discards leaves a hole in the run's stored `chunk_id`s, which is how a reader sees that gap. Bytes are counted on the text as received, after pmm-agent's replacement of invalid bytes; [plan 01](01-agent-run-script.md) counts the same text.
 6. **A message before its start's answer.** A `pending` record that receives an item from its own pmm-agent has been accepted: `MarkScriptRunQueued` first, which leaves it `pending`, then on along the arrows. A `started` progress, or a result that implies the process ran, moves it on to `running` first.
-7. **`started`:** `TransitionScriptRun(running, StartedAt)`; `stored`.
+7. **`started`:** `TransitionScriptRun(running, StartedAt)`, with the message's `timestamp` as `StartedAt` ([plan 01 Task 5](01-agent-run-script.md#task-5-output-the-bounded-outbox-and-batches)); `stored`.
 8. **The result:** one case for every outcome pmm-agent can send, [plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds)'s enum:
 
    | Outcome | State | From |
@@ -785,6 +790,7 @@ type scriptRunsService interface {
 - [ ] **Step 1: Write the failing tests** on `testdb.Open(t, models.SkipFixtures, nil)`, with a run row per case and `mockAgentSender` for stops:
   - `TestJobMessagesStoresThenAnswers`: three chunks and `started` for an accepted run → three rows, state `running`, every item `stored`.
   - `TestJobMessagesDuplicateChunk`: chunk 1 twice in two requests → one row; both answers are `stored`.
+  - `TestJobMessagesReadAt`: a chunk with a `read_at` → stored as sent, to the microsecond; a chunk with none, and one whose `read_at` is not valid → both `stored`, with the time of receipt.
   - `TestJobMessagesStoreFailsNoAnswer`: the run's row locked by another transaction, with a statement timeout set for the test → no item is answered; nothing is stored; no stop is sent.
   - `TestJobMessagesPermanentFailure`: a chunk whose `data` holds a NUL byte, between two good chunks → the bad one `discarded` with its bytes in `dropped_bytes`, the two others `stored`.
   - `TestJobMessagesNoOpenRecord`: a chunk for an id with no row, and a chunk for a `succeeded` run → both `discarded`, nothing stored, one `StopJobRequest` per run id to the sender.
@@ -900,9 +906,9 @@ func (s *ScriptRunsService) ReadRunFile(ctx context.Context, runID, name string,
 - **`ListRuns`** ([spec §6.7](../spec.md#67-the-api)): `FindScriptRuns` by `pmm_agent_id`, `final` and `run_ids`, ordered by `created_at` descending (`script_runs_created_at_idx`), `page_size` default `defaultListPageSize`, with `total_items` and `total_pages` as `ListInsightsResponse` (`advisors.proto:302-306`) [V].
   - With `run_ids` the answer holds those records and no others, whatever their state. **It is not paged:** it holds every match, at most the 1,000 the field allows, with `total_pages` 1; a `page_size` or `page_index` beside `run_ids` is `codes.InvalidArgument`. So one call answers for every run it names, and the caller needs no page size. This is the call PMM Extensions' check of finishing runs makes every second for its open runs, with `final: true` ([plan 04](04-extensions-executor.md)); a caller that follows one run uses `GetRun`.
   - An id that does not exist is absent from the answer. So is a run that retention deleted before the caller read it: the caller treats an absent id as a run it can no longer learn about. In PMM Extensions the 30 s sweep's `GetRun` finds it gone and closes the history as LOST ([plan 04 Task 7](04-extensions-executor.md#task-7-sync-logs-steps-and-anonymization)).
-- **`GetRunLogs`**: `FindScriptRunLogs(offset, limit)`, `limit` default 100. Each chunk carries its `dropped_before`. `end` is true when the run is final and the page holds the run's last stored chunk. Unlike `BackupService.GetLogs` (`backup_service.go:426-475`) [V], there is no `last_chunk` row: the final state marks the end. A run whose output the cleaner deleted ([Task 10](#task-10-the-cleaner-and-the-runs-of-a-removed-pmm-agent)) returns no chunks and `end: true`, and its record says `output_deleted`.
+- **`GetRunLogs`**: `FindScriptRunLogs(offset, limit)`, `limit` default 100. Each chunk carries its `dropped_before` and its `read_at`. `end` is true when the run is final and the page holds the run's last stored chunk. Unlike `BackupService.GetLogs` (`backup_service.go:426-475`) [V], there is no `last_chunk` row: the final state marks the end. A run whose output the cleaner deleted ([Task 10](#task-10-the-cleaner-and-the-runs-of-a-removed-pmm-agent)) returns no chunks and `end: true`, and its record says `output_deleted`.
 - **`ListRunFiles` and `ReadRunFile`**: relayed to pmm-agent with `ReadRunFileRequest` and `agentCallTimeout`; nothing is stored. No stream on this replica → `codes.FailedPrecondition` "pmm-agent is not connected"; pmm-agent's own error (no such file, not a regular file, a run it no longer knows) → `codes.NotFound` with its text. A known run whose `out/` is empty or gone lists no files, which is not an error. Confinement to `out/` is pmm-agent's ([spec §6.7](../spec.md#67-the-api), [plan 01](01-agent-run-script.md)). The gateway writes `data` as base64 in JSON [I: grpc-gateway's `JSONPb` for `bytes`].
-- **Logging of the two polled calls.** `logRequest` logs every call at info (`interceptors.go:42-82`) [V]. A caller asks about its open runs every second while one is finishing, so pmm-managed would log a line a second. A new `polledEndpointsRE` (`^/scripts.v1beta1.ScriptsService/(GetRun|ListRuns)$`) makes `UnaryAdd` log those two methods at debug; an error is still logged as today. `dropEndpointsRE` gains `ReadRunFile` and `GetRunLogs`, so a debug log does not print up to 2 MiB of a file or a page of output. The agent channel's own debug log prints every message whole (`channel/channel.go:261-267`) [V], including a 2 MiB file read; that is debug level only, and this plan leaves it as it is.
+- **Logging of the two polled calls.** `logRequest` logs every call at info (`interceptors.go:42-82`) [V]. A caller asks about its open runs every second while one is finishing, so pmm-managed would log a line a second. A new `polledEndpointsRE` (`^/scripts.v1beta1.ScriptsService/(GetRun|ListRuns)$`) makes `UnaryAdd` log those two methods at debug; an error is still logged as today. `dropEndpointsRE` gains `ReadRunFile` and `GetRunLogs`, so a debug log does not print up to 2 MiB of a file or a page of output. The agent channel's own debug log prints every message whole (`channel/channel.go:261-267`) [V], with a run's output and the bytes of a file read hidden ([plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds)).
 
 - [ ] **Step 1: Write the failing tests:**
   - `TestStopRunConnected`: a `running` run → `stop_requested_at` set and one `StopJobRequest`; `sent: true`.
@@ -911,7 +917,7 @@ func (s *ScriptRunsService) ReadRunFile(ctx context.Context, runID, name string,
   - `TestStopRunFinal`: a `succeeded` run → the record unchanged, `sent: false`, no `stop_requested_at`, no send.
   - `TestListRuns`: filters, order and paging.
   - `TestListRunsByIDs`: three ids of which one does not exist → the two records, one open and one final; with `final: true` beside the ids, only the final one; 1,000 ids of final runs in one call with no `page_size` → all 1,000 in the answer, `total_pages` 1; `run_ids` with `page_size` or `page_index` → `InvalidArgument`.
-  - `TestGetRunLogs`: offsets; `dropped_before` as it was stored; `end` false while open, true once final and read to the last chunk; `end: true` with no chunks for a run whose output was deleted.
+  - `TestGetRunLogs`: offsets; `dropped_before` and `read_at` as they were stored; `end` false while open, true once final and read to the last chunk; `end: true` with no chunks for a run whose output was deleted.
   - `TestReadRunFile`: the request carries offset and length; pmm-agent's error → `NotFound`; no stream here → `FailedPrecondition`.
   - `TestPolledCallsLogAtDebug` (interceptors): a `GetRun` and a `ListRuns` call through `UnaryAdd` log nothing at info; one that fails still logs its error; another method still logs at info.
 - [ ] **Step 2: Run** in the devcontainer: `… go test -race -p 1 -run 'TestStopRun|TestListRuns|TestGetRunLogs|TestReadRunFile' ./services/agents/ ./services/scripts/` and on the host `cd managed && go test -race -p 1 -run TestPolledCallsLogAtDebug ./utils/interceptors/` → FAIL.

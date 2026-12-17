@@ -73,14 +73,14 @@ Names that more than one plan uses. A plan that needs to change one changes it h
 |---|---|---|
 | `StartJobRequest.RunScript run_script` | new member of the `job` oneof | The request of [spec §6.2](../spec.md#62-what-a-run-is): `files`, `command`, `env`, `start_within`, `max_output_bytes`, `keep_files_for`. The run's time limit is the existing `StartJobRequest.timeout` |
 | `JobResult.RunScript run_script` | new member of the `result` oneof | `outcome` (enum), `exit_code`, `reason`, `dropped_output_bytes`, `started_at`, `finished_at` |
-| `JobProgress.RunScript run_script` | new member of the `result` oneof | `started` (the process is running) and `logs` (chunks with `chunk_id`, `stream`, `data`, and `dropped_before`: the bytes dropped just before the chunk) |
+| `JobProgress.RunScript run_script` | new member of the `result` oneof | `started` (the process is running) and `logs` (chunks with `chunk_id`, `stream`, `data`, `dropped_before`: the bytes dropped just before the chunk, and `read_at`: when pmm-agent read the chunk) |
 | `JobMessagesRequest` / `JobMessagesResponse` | agent to server, acknowledged | A batch of `JobProgress` and `JobResult` for `run_script` jobs. The response answers each item: stored, or discarded |
 | `ListRunsRequest` / `ListRunsResponse` | server to agent | Every run id pmm-agent knows, with its phase (`waiting`, `running`, `delivering`), and the host facts: `user` and `enabled`. Sent on every connect, repeated until answered, after any start that got no answer, and again once the deadline of a start it could not yet judge has passed |
 | `ReadRunFileRequest` / `ReadRunFileResponse` | server to agent | List `out/`, or read one file by offset and length |
 
 All are additions. Field and oneof numbers are the next free ones at the time; [plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds) checks them against `main` and against `buf breaking`.
 
-Sensitive fields (the values of `env`, the content of `files`) are of a string kind **and** carry the `sensitive` option: log redaction on both sides covers only fields that are both (`utils/logger/protobuf.go:120-166`); [plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds) proves it with a test that logs a request at debug level, which is where both sides log whole messages.
+Fields that must not reach a log carry the `sensitive` option: the values of `env`, the content of `files`, a chunk's `data` and the `data` of a file read. Log redaction on both sides covers string fields that carry it (`utils/logger/protobuf.go:120-166`), and [plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds) adds bytes fields. Its tests format a request, a chunk and a file read as both sides log whole messages, which is at debug level.
 
 ### States
 
