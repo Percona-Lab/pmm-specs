@@ -80,7 +80,7 @@ Names that more than one plan uses. A plan that needs to change one changes it h
 
 All are additions. Field and oneof numbers are the next free ones at the time; [plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds) checks them against `main` and against `buf breaking`.
 
-Sensitive fields (the values of `env`, the content of `files`) are of a string kind **and** carry the `sensitive` option: log redaction on both sides covers only fields that are both (`utils/logger/protobuf.go:120-166`); [plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds) proves it with a test that logs a request at debug level, which is where both sides log whole messages.
+Fields that must not reach a log carry the `sensitive` option: the values of `env`, the content of `files`, a chunk's `data` and the `data` of a file read. Log redaction on both sides covers string fields that carry it (`utils/logger/protobuf.go:120-166`), and [plan 01 Task 1](01-agent-run-script.md#task-1-the-protocol-the-shared-limits-and-a-tree-that-builds) adds bytes fields. Its tests format a request, a chunk and a file read as both sides log whole messages, which is at debug level.
 
 ### States
 
