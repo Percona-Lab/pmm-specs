@@ -24,7 +24,7 @@
 
 **Release gating** (D25, D29, D30 and D32, re-targeted at 3.13.0 by D36):
 - Phase 0, plans 01, 02, 03 and 08 (Tasks 1–6), and plan 04 Tasks 2–5 make up the **3.13.0** Technical Preview. 3.12.0 was branched on 2026-12-11 without OTel code. Plan 08 is required: the native explorer is the only log UI (D26, ADR-23).
-- **Release criterion** (D29, D30): Add a MySQL, PostgreSQL or MongoDB service with `pmm-admin add` on the same host as its database; within a few minutes its log shows in the explorer, filtered to that service, with no log source configured by hand. It must also hold when the database is down at add time, which needs `--skip-connection-check`: once it is back, its log appears within one retry interval, at most 13 minutes for the first ten failures and 73 minutes after them (plan 04, Task 3). Packaged pmm-agent runs as root, and so does the collector (D35), so it reads every database log the allow-list covers (D47). When pmm-agent runs as a non-root user and can't read a log (D30), it passes when the request's reason and `pmm-admin` give the exact command, and the log appears within one retry interval after the user runs it.
+- **Release criterion** (D29, D30): Add a MySQL, PostgreSQL or MongoDB service with `pmm-admin add` on the same host as its database; a line written to its log after that shows in the explorer within a few minutes, filtered to that service, with no log source configured by hand. It must also hold when the database is down at add time, which needs `--skip-connection-check`: once it is back, its log appears within one retry interval, at most 13 minutes for the first ten failures and 73 minutes after them (plan 04, Task 3). Packaged pmm-agent runs as root, and so does the collector (D35), so it reads every database log the allow-list covers (D47). When pmm-agent runs as a non-root user and can't read a log (D30), it passes when the request's reason and `pmm-admin` give the exact command, and the log appears within one retry interval after the user runs it.
 - **Release condition** (D32): QA (PMM-15578) runs that workflow on a Feature Build, on Ubuntu 24.04 and on one RHEL 9-family OS, with MySQL 8.4, PostgreSQL 17 and MongoDB 7 in their default configuration, and records the packages used. Numbered marker lines are written through each database while ClickHouse is stopped for 10 minutes, and while pmm-agent, the server collector and PMM Server are each restarted. It passes when every marker is in `otel.logs` at least once; duplicates are allowed (D31). Writing a marker into MySQL's error log needs `log_error_verbosity = 3` [I], the one recorded deviation from the default configuration.
 - **Default** (ADR-25): upgraded installs stay off until an Admin turns OTEL on. New installs are on only if the capacity test (PMM-15592) has passed by 3.13.0 code freeze; the build-time constant `OtelOnForNewInstalls` records the result.
 - Plan 04 Tasks 1, 6 and 7 are Phase 1b. Plan 08 Task 7 (the Patterns view) follows in the release after 3.13.0 (D27).
@@ -96,7 +96,7 @@ enum LogSourceState { LOG_SOURCE_STATE_UNSPECIFIED = 0; LOG_SOURCE_STATE_COLLECT
 message OtelLogSource { string id = 1; OtelLogSourceKind kind = 2; string path = 3; repeated string units = 4;
                         string operators_yaml = 5; map<string,string> resource_attributes = 6; bool discovered = 7; }
 message OtelCollectorParams { repeated OtelLogSource log_sources = 1; map<string,string> resource_attributes = 2;
-                              bool send_to_local_receiver = 3; uint32 sending_queue_mib = 4; uint32 logs_retention_hours = 6; }
+                              bool send_to_local_receiver = 3; uint32 sending_queue_mib = 4; }
 message LogSourceStatus { string log_source_id = 1; LogSourceState state = 2; string reason = 3; }
 ```
 
@@ -122,7 +122,7 @@ message LogDiscoveryEntry { string kind = 1; LogDiscoveryOutcome outcome = 2; Ot
                             repeated string units = 5; string preset = 6; string time_zone = 7; string reason = 8; }
 ```
 
-A refused discovery is an empty `LogDiscoveryResponse` with a gRPC status, never a bare status. `NOT_ALLOWED` covers a path outside `allowed-paths` and a unit outside `allowed-journald-units`. A journald entry carries its database's preset. pmm-agent reads the lines already in a discovered file source when the files its patterns match total at most 1 MiB at render, so a quiet log shows its recent lines at once; it drops those older than `logs_retention_hours` (plan 02, Task 6). filelog ignores `start_at` for a receiver that has stored offsets, so nothing is read twice while its checkpoints last.
+A refused discovery is an empty `LogDiscoveryResponse` with a gRPC status, never a bare status. `NOT_ALLOWED` covers a path outside `allowed-paths` and a unit outside `allowed-journald-units`. A journald entry carries its database's preset. Every file source starts reading at the end of its file; lines already in it are not collected.
 
 **Public API** (`api/otel/v1/otel.proto`, package `otel.v1`, service `OtelService`, auth rule `"/v1/otel": admin`)
 

@@ -34,7 +34,7 @@ Details that keep the job correct (D42):
 - An unreachable replica is skipped, and the pass runs on the others [I]. A pass that gets no disk numbers does nothing and reports it.
 - "Today" is ClickHouse's date, and the disk is the one the table's storage policy uses.
 
-**Timestamps.** A record with no timestamp gets the time the node read it. Before storing, the server collector then replaces a record timestamp older than the logs retention, or more than one day ahead, with the time it received the record, and keeps the original in the attribute `pmm.original_timestamp`. An initial read of a small discovered log drops its lines older than the retention on the node, so they aren't filed at today's date (plan 02, Task 6). A node's backlog can be older than the retention when it arrives, so the record's own observed time is not used for that. The `otel_writer` profile also raises `max_partitions_per_insert_block`, so a retention above about 100 days can't make an insert fail for good.
+**Timestamps.** A record with no timestamp gets the time the node read it. Before storing, the server collector then replaces a record timestamp older than the logs retention, or more than one day ahead, with the time it received the record, and keeps the original in the attribute `pmm.original_timestamp`. A node's backlog can be older than the retention when it arrives, so the record's own observed time is not used for that. The `otel_writer` profile also raises `max_partitions_per_insert_block`, so a retention above about 100 days can't make an insert fail for good.
 
 QAN tables are never touched.
 
