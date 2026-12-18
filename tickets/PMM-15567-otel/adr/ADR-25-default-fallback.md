@@ -38,4 +38,4 @@ Turning OTEL on at runtime is how every upgraded install opts in, so it must wor
 - 3.13.0 ships on time whether or not PMM-15592 passes.
 - Running deployments get no new workload on upgrade. Fewer installs try the Technical Preview, and its problems surface later.
 - A later release can turn OTEL on for upgrades; that needs its own decision, which amends this one.
-- An Admin who turned OTEL on keeps it on after any later upgrade, because the setting is stored. The exception is a server that ran a release older than 3.13.0 in between: that release rewrites the settings row without the `otel` key.
+- An Admin who turned OTEL on keeps it on after any later upgrade, because the setting is stored. A server can't go back to a release older than 3.13.0 without restoring a backup (ADR-28).
