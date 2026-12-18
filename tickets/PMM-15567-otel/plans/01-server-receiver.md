@@ -87,12 +87,12 @@ These inputs and conditions are implied by the spec but no task naturally tests 
      - If it retries every error, Task 5 renders `max_elapsed_time: 1h`: a rejected batch is dropped and counted after an hour, and so is one retried through a longer ClickHouse outage [I]. Task 12 says so; tell the roadmap owner.
 
      Record also how the refused insert appears in `system.query_log`, and that `INSERT … SELECT … WHERE 0` is refused without the grant and stores nothing with it. Task 9 relies on both; without them it reads `SHOW GRANTS` as the writer and reports no refused inserts.
-  8. OTTL in the `transform` processor has `Now()`, `Duration()`, time comparison, `error_mode: ignore` and the `observed_time` path (D42, D49; without that path, Task 5 sets `time_unix_nano` from `observed_time_unix_nano`); filelog's `include_file_record_number` sets `log.file.record_number` (D43); the `filter` processor drops log records with an OTTL condition on `time`, and the name of the metric that counts them (D55).
+  8. OTTL in the `transform` processor has `Now()`, `Duration()`, time comparison, `error_mode: ignore` and the `observed_time` path (D42, D49; without that path, Task 5 sets `time_unix_nano` from `observed_time_unix_nano`); filelog's `include_file_record_number` sets `log.file.record_number` (D43); the `filter` processor drops log records with an OTTL condition on `time`, and the name of the metric that counts them (D55); the `redaction` processor with `allow_all_keys: true` and `blocked_key_patterns` masks the value of every matching key in log attributes and resource attributes, inside nested maps and arrays too, and keeps every other key (D57). If it doesn't reach nested values, Task 5 puts `flatten(attributes)` in front of it.
 
   If point 2 or 4 fails, D41's fallback applies: the `batch` processor goes back in front of the exporter (and into the list in Step 2), and the docs say that up to 5 s of acknowledged records can be lost on a hard kill. Tell the roadmap owner before going on: D31's wording changes.
 - [ ] **Step 2: Write the component check.** `check-components.sh <binary>` runs `<binary> components`, extracts the component names, sorts them, and `diff`s them against `expected-components.txt`. The expected list:
   - `receivers: filelog, journald, otlp`
-  - `processors: filter, memory_limiter, probabilistic_sampler, resource, tail_sampling, transform`
+  - `processors: filter, memory_limiter, probabilistic_sampler, redaction, resource, tail_sampling, transform`
   - `exporters: clickhouse, otlphttp`
   - `extensions: file_storage`
   - `providers: file` [I: that `components` prints providers at the pinned version; if it doesn't, the script runs the binary with `--config=env:PMM_NO_SUCH_VAR` and expects it to refuse the scheme]
@@ -321,7 +321,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `func escapeConfmap(s string) string`, which replaces `$` with `$$`. It is applied to every string that comes from env, files or settings.
 - Config content:
   - `receivers.otlp.protocols.http.endpoint` = `ReceiverEndpoint` (`127.0.0.1:4318`). No `grpc` key.
-  - Processors, in this order: `memory_limiter` (`check_interval: 1s`, `limit_mib: 256`), then `transform/timestamp`, `filter/retention` and `transform/redact`, all with `error_mode: ignore`, so one record's failing statement doesn't fail the batch [I: Task 1, Step 1, point 8]. No `batch` processor (D41).
+  - Processors, in this order: `memory_limiter` (`check_interval: 1s`, `limit_mib: 256`), then `transform/timestamp`, `filter/retention`, `transform/redact` and `redaction/keys`, the transforms with `error_mode: ignore`, so one record's failing statement doesn't fail the batch [I: Task 1, Step 1, point 8]. No `batch` processor (D41).
   - `transform/timestamp` (D42, D49), `log_statements`, context `log`, with `<H>` = `LogsRetentionDays` × 24 [I: function and path names; Task 1, Step 1, point 8]:
     - `delete_key(attributes, "pmm.original_timestamp")`, so a sender can't set it;
     - `set(time, observed_time) where time_unix_nano == 0`, then `set(time, Now()) where time_unix_nano == 0` for a sender that set neither;
@@ -341,6 +341,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     - `replace_pattern(body, "(?i)(\\bpassword\\s+')[^']*", "$$1[REDACTED]")`, for PostgreSQL `CREATE ROLE` and `ALTER ROLE … PASSWORD '…'`, which the default `log_min_error_statement = error` writes to the log when the statement fails [I];
     - the same eight as `replace_all_patterns(attributes, "value", …)` and `replace_all_patterns(resource.attributes, "value", …)`.
     - The regexes above are a starting point; Task 8's corpus decides them.
+  - `redaction/keys` (D57): `allow_all_keys: true`, `blocked_key_patterns: ["(?i)(pass|pwd|secret|token|api.?key|authorization|cookie|credential)"]`, `summary: silent`. The patterns above match the text in front of a secret, which a preset that parsed the line into attributes has removed: after a JSON, key/value or CSV preset the attribute `password` holds only the secret, and the `json` preset replaces the body with its message. Matching on the key name covers those records, at any depth [I: Task 1, Step 1, point 8].
   - `exporters.clickhouse`:
     - `endpoint: tcp://<addr>?dial_timeout=10s`, `database: <Database>`, `username`, `password`, `logs_table_name: logs`, `create_schema: false`, `timeout: 10s`, `async_insert: false` (D56): the exporter already batches, and its default `true` would make D41's no-loss claim depend on `wait_for_async_insert`, which nothing pins;
     - `retry_on_failure: {enabled: true, initial_interval: 5s, max_interval: 30s, max_elapsed_time: 0}`, or `1h` if Task 1, Step 1, point 7 found that the exporter retries a rejected batch (D48). With 0 a batch is never dropped for age (D41). The struct field for `max_elapsed_time` has no `omitempty`: a missing key means the exporter's default, which gives up;
@@ -348,13 +349,13 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     - The queue is sized in bytes, because it shares its volume with PostgreSQL, VictoriaMetrics and ClickHouse. When it is full the receiver refuses new data and the node collectors keep it.
   - `extensions.file_storage`: `directory: QueueDir`, `compaction.on_start: true`; listed in `service.extensions`. In HA each replica has its own, on its `/srv` volume. pmm-managed creates the directory (Task 6b).
   - `service.telemetry.metrics`: a pull reader on `TelemetryEndpoint` (`127.0.0.1:4319`), level `normal`.
-  - `service.pipelines.logs: [otlp] → [memory_limiter, transform/timestamp, filter/retention, transform/redact] → [clickhouse]`.
+  - `service.pipelines.logs: [otlp] → [memory_limiter, transform/timestamp, filter/retention, transform/redact, redaction/keys] → [clickhouse]`.
 
 - [ ] **Step 1: Write the failing tests.** `testParams` is a package-level value in the test file: `ClickHouseAddr: "127.0.0.1:9000"`, `Database: "otel"`, `Username: "otel_writer"`, `Password: "otel_writer"`, `ReceiverEndpoint: "127.0.0.1:4318"`, `TelemetryEndpoint: "127.0.0.1:4319"`, `QueueDir: "/srv/otelcol/server-queue"`, `QueueBytes: 1 << 30`, `LogsRetentionDays: 7`.
   - `TestServerCollectorConfigGolden`: `ServerCollectorConfig(testParams)` equals `testdata/server-config.golden.yaml`, read with `os.ReadFile`.
   - `TestServerCollectorConfigEscapesSecrets`: with the password ``p$a'"#ss${env:HOME}``, the unmarshalled `exporters.clickhouse.password` is ``p$$a'"#ss$${env:HOME}``.
   - `TestServerCollectorConfigHasNoGRPC`: the keys of `receivers.otlp.protocols` are exactly `[http]`.
-  - `TestServerCollectorConfigDelivery`: `exporters.clickhouse.async_insert` is `false` and `sending_queue.batch.sizer` is `items`; `exporters.clickhouse.retry_on_failure` **has** the key `max_elapsed_time`, with the value Task 1 chose (0 or `1h`); `sending_queue.storage` is `file_storage` and `sending_queue.sizer` is `bytes`; the logs pipeline's processors are exactly `[memory_limiter, transform/timestamp, filter/retention, transform/redact]`.
+  - `TestServerCollectorConfigDelivery`: `exporters.clickhouse.async_insert` is `false` and `sending_queue.batch.sizer` is `items`; `exporters.clickhouse.retry_on_failure` **has** the key `max_elapsed_time`, with the value Task 1 chose (0 or `1h`); `sending_queue.storage` is `file_storage` and `sending_queue.sizer` is `bytes`; the logs pipeline's processors are exactly `[memory_limiter, transform/timestamp, filter/retention, transform/redact, redaction/keys]`.
   - `TestServerCollectorConfigTimestampWindow`: with `LogsRetentionDays: 3`, the `filter/retention` condition contains `Duration("72h")` and the `transform/timestamp` statements `Duration("24h")`.
 - [ ] **Step 2: Run them.** `cd managed && go test ./services/otel/ -run ServerCollectorConfig`. Expected: FAIL, the package does not exist.
 - [ ] **Step 3: Implement `ServerCollectorConfig`** with typed structs, one per config section.
@@ -548,7 +549,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     - a TCP connection to `127.0.0.1:4317` is refused;
     - the row arrived at all, which proves the collector logged in with the password above, taken verbatim (Review Focus 2).
 
-    Also send every line of `testdata/redaction-corpus.txt`. It has three sections:
+    Also send every line of `testdata/redaction-corpus.txt`, and every record of `testdata/redaction-parsed.json`: records as presets leave them, with the secret in attributes and not in the body, such as `password: hunter2` from the `json` preset, MongoDB's nested `attr.authInfo.pwd`, an `http.request.header.authorization` array, and a resource attribute `db.connection_token`. No secret of the second file is stored; every other attribute is stored unchanged (D57). The first file has three sections:
     - `# must-mask`: JSON `"password": "…"`, MySQL, PostgreSQL and MongoDB connection strings with credentials, `https://user:pass@host`, `PGPASSWORD=…`, `--password=…`, `IDENTIFIED BY '…'`, PostgreSQL `ALTER ROLE … PASSWORD '…'` and `CREATE ROLE … ENCRYPTED PASSWORD '…'`, bearer and `glsa_` tokens. Each line names its secret; the test fails if any secret is stored.
     - `# must-keep`: lines the test expects stored unchanged, such as MySQL's `Access denied for user 'u'@'h' (using password: YES)`.
     - `# known-gaps`: personal data and free-text secrets that the patterns don't cover. The test asserts they pass through unmasked, so the docs can list exactly what redaction misses.
@@ -561,6 +562,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `TestContractRejectedBatchDoesNotBlock` (D48): the same request and retention, with the writer moved to the `default` profile, so ClickHouse refuses it; 10 s later, 10 records dated now. Within 60 s the 10 are stored, and `system.query_log` has the writer's refused insert with its `exception`.
 - [ ] **Step 2: Prove the tests can fail.** Run each against a scratch copy of the generator's output with the change it covers taken out, and record the failures in the PR:
   - without `transform/redact`: `TestContractRedactionAndSchema` fails on the secrets;
+  - without `redaction/keys`: it fails on the secrets of `redaction-parsed.json`;
   - with `max_elapsed_time: 300s`: `TestContractLongOutage` loses records;
   - with a `batch` processor in front and no batching in the exporter: `TestContractQueueSurvivesKill` loses records;
   - without `transform/timestamp`, and again without `filter/retention`: `TestContractTimestampWindow` fails;
@@ -875,6 +877,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 - Modify:
   - `documentation/docs/admin/security/credentials_as_files.md` (the table at :20-28): the two credentials of Task 2.
   - `documentation/docs/install-pmm/install-pmm-server/deployment-options/docker/env_var.md`: `PMM_ENABLE_OTEL`, `PMM_CLICKHOUSE_OTEL_DATABASE`, and the user and password variables.
+  - `documentation/docs/reference/third-party/clickhouse.md` (:100-116): the XML example of the `grafana` user gets `<grants><query>GRANT SELECT ON pmm.*</query></grants>`, as the built-in user has (`build/ansible/roles/clickhouse/files/default-users.xml`); without a grant list a ClickHouse user has every privilege, and the Grafana datasource would let every org member read `otel.*`. The page says to grant that user nothing on the OTEL database (D57, ADR-23).
   - `documentation/api/`: the status and purge endpoints, and the `otel` block of the settings (PR template checkbox).
   - `documentation/docs/release-notes/next.md`: one entry per ticket under `## 📈 Improvements`.
 
