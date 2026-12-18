@@ -48,7 +48,8 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - where database log discovery works: native installs, and pmm-agent sharing the database's filesystem; what `not_local` means (plan 04, Task 2);
 - the collector runs under pmm-agent's user, root on packaged installs (ADR-26); with a non-root pmm-agent, the commands that add its user to `adm` and `systemd-journal`, and the one command per database that `pmm-admin` prints: plan 04, Task 2's spike fixes which databases need one (D30);
 - the allow-list: its default covers the database packages' log locations only, and how to add a directory for OS and application logs in `pmm-agent.yaml` (D38);
-- timestamps outside the retention window are stored under the time the server received the line, with the original in `pmm.original_timestamp`; a line without a timestamp gets the time the node read it (D42, D49);
+- a line older than the retention is dropped and counted; one dated more than a day ahead is stored under the time the server received it, with the original in `pmm.original_timestamp`; a line without a timestamp gets the time the node read it (D42, D49, D55);
+- the cap never drops the last three days and never pauses ingest; it raises an alert, and only a disk above the watermark pauses ingest (D55);
 - delivery is at least once: nothing is lost across restarts and while ClickHouse is unreachable for less than the queues hold; a batch ClickHouse rejects is dropped and counted; a retry can store a line twice (D31, D48);
 - Purge deletes stored logs, not what is still queued;
 - the `docker run` mounts for journald and database logs, and the `pmm-client-data` volume that keeps the collector's checkpoints and queue across container upgrades;
@@ -223,8 +224,8 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 **Server collector**
 - supervisord program `otel-collector`, log `/srv/logs/otel-collector.log`. Its ini is always present, and `autostart` carries the state; `otel.Service` is its only writer (`supervisord.UpdateOtelCollector`).
 - Config `/etc/otel-collector/config.yaml`, mode 0600, owned by the UID PMM Server runs as; the directory is `pmm:root` 0775, so an arbitrary UID with gid 0 can write it.
-- Pipeline `otlp → memory_limiter → transform/timestamp → transform/redact → clickhouse`. `retry_on_failure.max_elapsed_time: 0`, or `1h` if plan 01, Task 1's spike finds that the exporter retries a batch ClickHouse rejects (D48), and batching in the exporter after the disk queue (D41). A full queue answers 429 or 503, and node collectors retry.
-- `pmm.original_timestamp`: set by the server collector on a record whose time it replaced (D42), as Unix nanoseconds in a string. A record with no timestamp gets its observed time and no attribute (D49).
+- Pipeline `otlp → memory_limiter → transform/timestamp → filter/retention → transform/redact → clickhouse`. `retry_on_failure.max_elapsed_time: 0`, or `1h` if plan 01, Task 1's spike finds that the exporter retries a batch ClickHouse rejects (D48), and batching in the exporter after the disk queue (D41). A full queue answers 429 or 503, and node collectors retry.
+- `pmm.original_timestamp`: set by the server collector on a record dated more than a day ahead, whose time it replaced (D42, D55), as Unix nanoseconds in a string. A record with no timestamp gets its observed time and no attribute (D49).
 - `supervisord.ProgramStatus(ctx, program) string` returns supervisord's state word. `GetStatus.collector_running` is true only for `RUNNING`, and `last_error` is the first of: a missing schema, the writer's failed insert probe, inserts ClickHouse refused in the last 10 minutes, no disk numbers, the reconcile error (D48, D49).
 - OTLP/HTTP receiver on `127.0.0.1:4318`; self-metrics on `127.0.0.1:4319`. No gRPC.
 - Export queue on disk: `file_storage` in `/srv/otelcol/server-queue` (D31).

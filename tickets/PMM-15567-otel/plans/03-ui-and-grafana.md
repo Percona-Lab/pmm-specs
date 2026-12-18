@@ -202,7 +202,7 @@ Only this task needs plan 04, Task 3 (`collection_requests`).
 **Files:**
 - Create:
   - `dashboards/dashboards/OTel/OTel_Collectors.json` (uid `pmm-otel-collectors`, Metrics datasource)
-  - in `managed/data/alerting-templates/`: `otel_collector_dropping_records.yml`, `otel_collector_queue_full.yml`, `otel_ingest_paused.yml` and `otel_logs_dropped_for_disk.yml`
+  - in `managed/data/alerting-templates/`: `otel_collector_dropping_records.yml`, `otel_collector_queue_full.yml`, `otel_ingest_paused.yml`, `otel_logs_over_cap.yml` and `otel_logs_dropped_for_disk.yml`
 - Modify:
   - `dashboards/pmm-app/src/plugin.json` (the dashboard in its `includes` array)
   - `managed/services/alerting/provisioning_render_test.go`: its test of the shipped templates loads `managed/data/alerting-templates` with `loadBuiltinTemplatesFromDir` (:53; the loader is at `managed/services/alerting/service.go:196-254`)
@@ -215,16 +215,17 @@ Only this task needs plan 04, Task 3 (`collection_requests`).
   - queue size against capacity: `otelcol_exporter_queue_size / otelcol_exporter_queue_capacity`;
   - memory limiter refusals: `otelcol_processor_refused_log_records_total`;
   - the server collector's ClickHouse insert errors: the `job="otel-collector-server"` series of the same failed-send metric;
-  - `pmm_managed_otel_ingest_paused`.
+  - `pmm_managed_otel_ingest_paused` and `pmm_managed_otel_over_cap`.
 
   Check each metric name against the pinned collector's `/metrics` on a Feature Build before you commit. The server collector's job carries `instance` and no `node_name`, like Nomad's (`managed/services/victoriametrics/scrape_configs.go:110-121`): the panels and the first two templates copy `instance` into `node_name` for it with `label_replace`, like `clickhouse_down.yml`.
 - **Templates**, each named `pmm_<file name without .yml>`, with exactly the annotations `summary` and `description` (the loader's rule, `service.go:233-241`):
   - dropping records: `sum by (node_name)(increase(otelcol_exporter_send_failed_log_records_total[10m])) > 0`, severity warning;
   - queue full: `max by (node_name)(otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.9 for 5m`, severity warning;
   - ingest paused: `max(pmm_managed_otel_ingest_paused) == 1 for 1m`, severity critical;
+  - logs over the cap (D55): `max(pmm_managed_otel_over_cap) == 1 for 10m`, severity warning; its description says that the last three days alone exceed `max_disk_gb` and that ingest goes on;
   - logs dropped early for disk space (D49): `sum(increase(pmm_managed_otel_dropped_partitions_total{reason=~"cap|watermark"}[1h])) > 0` (plan 01, Task 10), severity warning.
 
-- [ ] **Step 1: Write the failing test.** Extend the shipped-templates test so it asserts that the four new template names load and that each expression parses (`parser.ParseExpr`, from `github.com/prometheus/prometheus/promql/parser`). Run `cd managed && go test ./services/alerting/`. Expected: FAIL.
+- [ ] **Step 1: Write the failing test.** Extend the shipped-templates test so it asserts that the five new template names load and that each expression parses (`parser.ParseExpr`, from `github.com/prometheus/prometheus/promql/parser`). Run `cd managed && go test ./services/alerting/`. Expected: FAIL.
 - [ ] **Step 2: Implement** the templates and the dashboard. Run `cleanup-dash.py` on the dashboard.
 - [ ] **Step 3: Run the checks.** The same Go test, and `cleanup-dash.py --check-only`. Expected: PASS. Then, on a Feature Build, stop `otel-collector` on the server; within 1 minute the queue panel grows on the clients, and it drains after a restart (PMM-15593 AC).
 - [ ] **Step 4: Commit.** `git add dashboards managed/data/alerting-templates managed/services/alerting`, then `git commit -s -m "PMM-15593 Add collector health dashboard and alerts"`.
@@ -243,7 +244,7 @@ These land in the same PRs as the code they describe (D36): the PR of Tasks 2–
   - the retention, size-cap and watermark fields, the status card and Purge;
   - parser presets: cloning a built-in, the validation errors;
   - log sources: adding and removing one, changing its preset, the states and their reasons, the node's allow-list and its default (D38), and what removing a discovered source does;
-  - the collector health dashboard and the four alert templates.
+  - the collector health dashboard and the five alert templates.
 - `next.md` gets one entry each under `## 📈 Improvements`, for PMM-15574 and PMM-15593, each opening with the linked ticket key and linking to `../configure-pmm/otel.md`.
 
 - [ ] **Step 1: Write the page and the entries** with the PR whose behaviour they describe.
