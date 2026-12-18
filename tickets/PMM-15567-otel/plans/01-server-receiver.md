@@ -51,6 +51,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 7. **The disk is above the watermark because of data that isn't logs.** Expected: no log partition is dropped, ingest pauses with the reason "the disk is full of other data" (D42). Test in Task 10 (`TestPlanCleanup`).
 8. **PMM Server runs as an arbitrary UID in group 0** (OpenShift, `docker run --user`). Expected: pmm-managed can write the collector config, and the collector starts. Check in Task 6 (Step 6, on a Feature Build).
 9. **A record whose timestamp is years old, in the future or missing, and a backfilled file whose lines span months.** Expected: the first is stored in today's partition, with the original time kept (D42), or at the time the node read it when it has none (D49); the second is stored under its own dates, and the batch does not fail on the number of partitions. Tests in Task 8 (`TestContractTimestampWindow`, `TestContractBackfillAcrossManyDays`).
+10. **pmm-managed or Grafana restarts while nodes push.** Expected: `/otlp/` answers 503, which otlphttp retries, and never a 401 or 500, which it treats as permanent and drops the batch. Only a credential that Grafana itself refused gets a 401 (D32). Tests in Task 7 (`TestAuthDefinitiveHeader`, `TestOTLPAuth`); the restarts themselves are in the D32 run.
 
 ---
 
@@ -491,18 +492,21 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `build/ansible/roles/nginx/files/conf.d/pmm.conf`:
     - an upstream `otel-collector { server 127.0.0.1:4318; keepalive 32; }` next to the others (:1-48);
     - `location /otlp/ { proxy_pass http://otel-collector/; proxy_http_version 1.1; proxy_set_header Connection ""; client_body_buffer_size 10m; }`, modelled on `location = /victoriametrics/api/v1/write` (:261-267). Unlike that one it is a prefix location. It inherits the server-level `auth_request` (:109) and `client_max_body_size 10m` (:71).
-  - `managed/services/grafana/auth_server.go`: `"/otlp": admin` in `rules` (:55-155). The key has no trailing slash: `resolveRule` (:645) walks prefixes with `nextPrefix`, and `/otlp` would never reach `"/otlp/"`.
+    - In that location, the answers a node must retry. otlphttp retries only 429, 502, 503 and 504 and drops the batch on any other status, but `auth_request` answers 401 when pmm-managed can't reach Grafana (`httpStatusForAuthError`, :422) and 500 when pmm-managed itself is down. So the location adds `auth_request_set $otlp_auth_definitive $upstream_http_x_pmm_auth_definitive;`, `error_page 401 = @otlp_unauthorized;`, `error_page 500 = @otlp_unavailable;` and `error_page 403 = @access_denied;`: a location's own `error_page` replaces every server-level one (:94, :137-138). `@otlp_unauthorized` returns 401 when `$otlp_auth_definitive` is set and 503 otherwise; `@otlp_unavailable` returns 503. `auth_request_set` sets its variables before the status is acted on, so they survive the redirect to the named location [I: Task 7's api-test confirms the 401 branch; the 503 branches are checked in the D32 run].
+  - `managed/services/grafana/auth_server.go`:
+    - `"/otlp": admin` in `rules` (:55-155). The key has no trailing slash: `resolveRule` (:645) walks prefixes with `nextPrefix`, and `/otlp` would never reach `"/otlp/"`.
+    - `authError` gains `definitive bool`, set where Grafana answered 401 or 403 for the credentials (the `definitive` of :831) and cached with the error; `returnAuthError` sets the header `X-Pmm-Auth-Definitive: 1` when it is true. An internal error, an unreachable Grafana and a rejected service token (Grafana answers 400 on a hiccup) never set it. Other locations ignore the header.
 - Test:
   - `managed/services/grafana/auth_server_test.go` (`TestResolveRule`, :192)
   - `api-tests/server/otlp_test.go`
 
-- [ ] **Step 1: Write the failing tests.** Add `TestResolveRule` cases `{http.MethodPost, "/otlp/v1/logs", admin}` and `{http.MethodPost, "/otlp", admin}`. In `api-tests/server/otlp_test.go`, with a helper `setCollectorEnabled(t, enabled)` that changes `otel.collector_enabled` through `PUT /v1/server/settings` and restores the previous value in `t.Cleanup`:
-  - `TestOTLPAuth`: a POST of `{"resourceLogs":[]}` to `/otlp/v1/logs` gives 401 without credentials and 403 with a Viewer created in the test (`createUserWithRole`, `api-tests/server/auth_test.go:318`). Both hold whatever the collector's state is. Then `setCollectorEnabled(t, true)`, and poll the same POST as Admin for up to 90 s until it returns 200.
+- [ ] **Step 1: Write the failing tests.** Add `TestResolveRule` cases `{http.MethodPost, "/otlp/v1/logs", admin}` and `{http.MethodPost, "/otlp", admin}`. Add `TestAuthDefinitiveHeader`, with a test server standing in for Grafana: when it answers 401, the 401 to nginx has `X-Pmm-Auth-Definitive: 1`, also on the second request, served from the cache; when it answers 500, answers 400 to a service token, or is closed, the 401 has no such header. In `api-tests/server/otlp_test.go`, with a helper `setCollectorEnabled(t, enabled)` that changes `otel.collector_enabled` through `PUT /v1/server/settings` and restores the previous value in `t.Cleanup`:
+  - `TestOTLPAuth`: a POST of `{"resourceLogs":[]}` to `/otlp/v1/logs` gives 401 without credentials and with a wrong Admin password, and 403 with a Viewer created in the test (`createUserWithRole`, `api-tests/server/auth_test.go:318`). Both hold whatever the collector's state is. Then `setCollectorEnabled(t, true)`, and poll the same POST as Admin for up to 90 s until it returns 200.
   - `TestOTLPWhenCollectorDisabled`: `setCollectorEnabled(t, false)`, then poll the POST as Admin for up to 90 s until it returns 502. api-tests can't run `supervisorctl`; the status code is the observable effect.
 
   The two tests change one server-wide setting, so they don't run in parallel with each other.
-- [ ] **Step 2: Run the unit test.** `cd managed && go test ./services/grafana/ -run TestResolveRule`. Expected: FAIL, `/otlp/v1/logs` resolves to `grafanaAdmin`.
-- [ ] **Step 3: Implement** the rule and the nginx location.
+- [ ] **Step 2: Run the unit tests.** `cd managed && go test ./services/grafana/ -run 'TestResolveRule|TestAuthDefinitiveHeader'`. Expected: FAIL, `/otlp/v1/logs` resolves to `grafanaAdmin`, and no 401 has the header.
+- [ ] **Step 3: Implement** the rule, the header and the nginx location.
 - [ ] **Step 4: Run them again.** The unit test is expected to PASS. The nginx location and the `otelcol` binary are part of the image, so run the api-tests against a Feature Build: `PMM_SERVER_URL=https://admin:<password>@<host>/ go test -count=1 -p 1 -v ./api-tests/server -run OTLP -pmm.server-insecure-tls`. Expected: PASS.
 - [ ] **Step 5: Commit.**
   ```bash
