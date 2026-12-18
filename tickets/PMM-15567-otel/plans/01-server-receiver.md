@@ -836,6 +836,8 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `charts/pmm-ha/templates/_helpers.tpl`: user and password helpers that copy `pmm.clickhouse.datasourceUser` and `pmm.clickhouse.datasourcePassword` (:869-893), and two checks in `pmm.offlineRender.validate` (:148-159).
   - `charts/pmm-ha/templates/clickhouse-cluster.yaml`: a `users.d/pmm-otel-users.xml` drop-in next to the data source user's (:117-150), the two user-name checks (:8-12), the shards check (:13-16), and the ClickHouse container's `env` (:227-235).
   - `charts/pmm-ha/templates/statefulset.yaml`: `PMM_ENABLE_OTEL` and the `PMM_CLICKHOUSE_OTEL_*` entries, next to the data source ones (:318-338), and a secret volume with its mount, next to `encryption-key` (:421-423, :515-518).
+  - `charts/pmm-ha/templates/_helpers.tpl`: `PMM_CLICKHOUSE_OTEL_DATABASE`, default `otel`, in the backup job's env next to `PMM_CLICKHOUSE_DATABASE` (:968-969 at `ab0566a`).
+  - `charts/pmm-ha/files/pmm-backup.sh` and `charts/pmm-ha/tests/pmm-backup-unit.sh`: `ch_one_pmm` (:4020) takes the database name, and `restore_clickhouse` runs it for `CH_DB` and for `CH_OTEL_DB="${PMM_CLICKHOUSE_OTEL_DATABASE:-otel}"`, each with its own UUID, before `clickhouse-backup restore --rm`. Without that, the backup's `otel` is restored without the one-UUID guard that keeps replicas from splitting (PMM-15785), and restoring a backup is the only way back from an upgrade (ADR-28). A backup made before OTEL has no `otel` tables, so the database comes back empty and qan-api2's chain migrates it again. The dry-run line and the usage text name both databases.
   - `charts/pmm-ha/README.md` and `Chart.yaml` (version bump).
 
 **Interfaces:**
@@ -856,8 +858,9 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `offlineRender.enabled` with `otel.enabled: true`: no chart-managed secret; the drop-in uses `from_env` for both users; the ClickHouse container has both variables from `secret.name`; the StatefulSet takes the user names from values and mounts the two password keys of `secret.name`;
   - `offlineRender.enabled` with `clickhouse.otel.writer.password` set fails the render;
   - `otel.enabled: true` with `clickhouse.cluster.shards: 2` fails the render.
-- [ ] **Step 2: Run them.** `helm unittest charts/pmm-ha -f 'tests/otel_test.yaml'`. Expected: FAIL.
-- [ ] **Step 3: Implement** the values, the helpers, the secret, the drop-in, the env entries and the checks. In the README:
+  - In `tests/pmm-backup-unit.sh`, next to the `ch_one_pmm` cases (:3971-3989): a restore drops and creates both `pmm` and `otel` on each of three pods, with one UUID per database and different UUIDs for the two; `PMM_CLICKHOUSE_OTEL_DATABASE=logs2` recreates `logs2` and never `otel`.
+- [ ] **Step 2: Run them.** `helm unittest charts/pmm-ha -f 'tests/otel_test.yaml'` and `bash charts/pmm-ha/tests/pmm-backup-unit.sh`. Expected: FAIL.
+- [ ] **Step 3: Implement** the values, the helpers, the secret, the drop-in, the env entries, the checks and the restore of both databases. In the README:
   - OTEL needs `clickhouse.cluster.shards: 1`;
   - size the ClickHouse volume (`clickhouse.storage.size`, 50Gi by default, which also holds Query Analytics) against `max_disk_gb`;
   - with `offlineRender.enabled`, set `otel.enabled: true` and add the two keys to the secret before turning OTEL on;
