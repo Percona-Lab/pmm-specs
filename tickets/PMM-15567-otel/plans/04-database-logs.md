@@ -4,7 +4,7 @@
 >
 > **Order:** Task 5 merges before Tasks 2–4, because their discovery results and checks name its presets (`mongodb_json`, `mysql_slow`, `mysql_general`, `postgres_csv`, `postgres_json`). An unknown preset stays an error that names it; nothing falls back to `raw`.
 >
-> **Release split (D29, D36):** Tasks 2, 3, 4 and 5 ship in 3.13.0. Tasks 1, 6 and 7 are Phase 1b. Task 3's `DiscoverLogSources` RPC ships in 3.13.0; the `--discover` flag that calls it comes with Task 1. In 3.13.0 an existing service is switched on or off with `pmm-admin update <type> <name> --collect-logs` (Task 4).
+> **Release split (D29, D36):** Tasks 2, 3, 4 and 5 ship in 3.13.0. Tasks 1, 6 and 7 are Phase 1b. Task 3's `DiscoverLogSources` RPC ships in 3.13.0; the `--discover` flag that calls it comes with Task 1. Services that exist at the upgrade get the default of a new add from Task 3's migration, so turning OTEL on collects their logs; after that an existing service is switched on or off with `pmm-admin update <type> <name> --collect-logs` (Task 4).
 >
 > **Code base:** re-checked against percona/pmm `main` at `95edead5cd` (2026-12-11). Line numbers in references that this re-check did not touch may still be off.
 >
@@ -383,6 +383,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
     - `ListLogSourcesResponse` gains `repeated LogCollectionRequest collection_requests = 2`, so the API and the UI show requests that have no source yet.
   - `managed/models/database.go`: one migration, numbered after `main`'s latest at merge time (131 at `95edead5cd`) and after plan 02's, with no column `DEFAULT` left behind (`managed/AGENTS.md`):
     - `CREATE TABLE log_collection_requests (service_id VARCHAR NOT NULL, kind VARCHAR NOT NULL, state VARCHAR NOT NULL, reason TEXT NOT NULL, discovered_preset VARCHAR NOT NULL, attempts INTEGER NOT NULL, next_attempt_at TIMESTAMP NOT NULL, claimed_until TIMESTAMP, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, PRIMARY KEY (service_id, kind), FOREIGN KEY (service_id) REFERENCES services (service_id) ON DELETE CASCADE)`, and an index on `next_attempt_at`;
+    - In the same migration, the default of D2 for every service that exists at the upgrade, because nobody could have opted out yet: one `pending` row, with the values `SetLogCollectionKinds` inserts, per `mysql` service (kind `error`) and per `postgresql` and `mongodb` service (kind `log`) whose node is the node of the pmm-agent of one of its agents (`agents.pmm_agent_id` → that pmm-agent's `runs_on_node_id`), the add path's rule. `pmm-server-postgresql` (`PMMServerPostgreSQLServiceName`) is left out: plan 02 already collects `/srv/logs/postgresql.log`. While OTEL is off the rows only wait, as after a new add.
     - No change to `log_sources`: plan 02, Task 3b creates it with the `time_zone` column that Task 5 uses.
   - `managed/services/management/mysql.go` (`addMySQL`, :63-219), `postgresql.go` (:36-194) and `mongodb.go` (:33-211): the add path below.
   - `managed/services/management/service_update.go` (`UpdateService`, :46-116) and `service_update_params.go` (`serviceChange`, :30-62; the per-type converters from :90): the update path below.
@@ -463,6 +464,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
     - `TestLogCollectionOtelOffStoresOnlyRequest`: with OTEL off, `ReconcileNow` returns the `pending` rows, `send` is not called, and there is no insert into `log_sources` or `agents`. `TestLogCollectionOtelOnCollectsPending`: the scheduler pass after OTEL is turned on reconciles the same rows and a `configured` row that is not due; the pass after it sends nothing.
   - In `managed/services/management` (sqlmock, the mocked `logDiscoverer`):
     - `TestLogCollectionAddMySQLStoresRequests`: `collect_logs: "error,slow"` gives two inserts inside the add transaction, then `ReconcileNow` once, after the commit; its result is in the response.
+    - `TestLogCollectionRequestsForExistingServices` (in `managed/models`, with `testdb.Open`, since the migration is what it tests): fixtures at the previous migration with a local MySQL, a MySQL whose pmm-agent is on another node, a local PostgreSQL, `pmm-server-postgresql` and a local ProxySQL. After the migration there are exactly two rows: the local MySQL's `error` and the local PostgreSQL's `log`, both `pending`.
     - `TestLogCollectionSkipConnectionCheckStoresRequest`: with `skip_connection_check`, the rows are stored and `ReconcileNow` is called.
     - `TestLogCollectionDiscoveryFailureDoesNotFailAdd`: `ReconcileNow` returns an error; the add succeeds, and the response has the `pending` rows.
     - `TestLogCollectionRemoteServiceNoRequest`: a service on another node gets no insert, no `ReconcileNow`, and one `NOT_LOCAL` entry with the exact reason, on add and on update.
@@ -527,7 +529,8 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
 - [ ] **Step 4: Run them again.** Same command, then `make prepare-pr`. Expected: PASS. Then on CHAOS VMs with MySQL 8.4, PostgreSQL 17 and MongoDB 7 (`pmm-qa:chaos-docker-provisioning`), with OTEL turned on, check the acceptance criteria of PMM-15584/85/86:
   - a default add creates the source; once it reports `COLLECTING`, write a marker line (**Global Constraints**) and find it in the `logs` table within 1 minute, labelled with the service. Then run Task 3's `TestLogDiscoveryCollectable` against that service;
   - with OTEL turned off, a default add prints nothing about logs, `pmm-admin list` shows no `otel_collector` agent, and after OTEL is turned on the marker arrives within two minutes;
-  - a service added before the feature: `pmm-admin update mysql <name> --collect-logs=error` starts collection, and `--collect-logs=none` removes the source and it does not come back after an hour;
+  - upgrade a PMM Server 3.12.0 that monitors a local MySQL, PostgreSQL and MongoDB to this build and turn OTEL on: each gets its source with no user action, and a marker arrives;
+  - for one of them, `pmm-admin update mysql <name> --collect-logs=none` removes the source and it does not come back after an hour, and `--collect-logs=error` starts collection again;
   - a remote add prints nothing on the default, and the `not_local` reason with the flag typed;
   - with the database stopped, `pmm-admin add … --skip-connection-check` adds the service and prints the request as `failed`; after the database starts, a marker arrives within the time the release criterion gives, with no user action;
   - restart pmm-agent: the source goes back to `COLLECTING` with no user action, and a marker written after the restart arrives;
