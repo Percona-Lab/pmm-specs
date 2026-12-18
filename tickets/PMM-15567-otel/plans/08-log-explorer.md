@@ -117,18 +117,18 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
     - `older_cursor` is the position of the oldest row returned. It is empty when a page came back shorter than `limit`: nothing older is left.
     - `full_records` returns whole bodies and both attribute maps. Only export uses it (Task 5).
   - `rpc Context(ContextRequest{string event_id = 1; google.protobuf.Timestamp timestamp = 2; uint32 before = 3; uint32 after = 4;}) returns (ContextResponse{repeated LogRecord before = 1; LogRecord record = 2; repeated LogRecord after = 3;})` at `POST /v1/logs:context`.
-    - `timestamp` is required: the lookup reads one second of one partition (`TimestampTime`, `Timestamp` and `EventId` all equal). An unknown line is `NotFound`.
+    - `timestamp` is required: the lookup reads one second of one partition (`TimestampTime`, `Timestamp` and `EventId` all equal). `event_id` is `EventId` in decimal: a JavaScript number can't hold a `UInt64`. An unknown line is `NotFound`.
     - `record` is the clicked line, whole. `before` and `after` are list-shaped, oldest first; each defaults to 50 and is capped at 200.
     - The surrounding lines come from the same log source: the same `pmm.log_source_id` or, for a record without one, the same node, service and app. The query also pins `PmmNodeId`, `PmmServiceId` and `ServiceName` to the line's values, so it reads one range of the sort key, and looks at most 24 hours to each side.
 - **Go:**
   - `type SearchParams struct { Database string; Filters *logsv1.Filters; Limit uint32; Cursor Cursor; Lower time.Time; Full bool }` and `func BuildSearchQuery(p SearchParams) (string, []any, error)` in `query.go`.
     - It reads `<Database>.logs`, as every builder does; no SQL writes `otel` (D46). `main.go` passes the database name and the RPC deadline to the service.
-    - It filters on `TimestampTime`, `PmmNodeId IN {node_ids:Array(String)}`, `PmmServiceId IN {…}`, `ServiceName IN {…}` and `ResourceAttributes['pmm.log_source_id'] IN {…}`.
-    - Severity is a set of `SeverityNumber` ranges taken from the class table. Text is a case-insensitive literal substring match on `Body`, for non-ASCII text too [I: `positionCaseInsensitiveUTF8`; `TestContractSearchTextCaseInsensitive` decides the function, and Task 2b records whether any index helps it].
+    - It filters on `TimestampTime`, `PmmNodeId IN {node_ids:Array(String)}`, `PmmServiceId IN {…}`, `ServiceName IN {…}` and `PmmLogSourceId IN {…}` (D56).
+    - Severity is a set of `SeverityNumber` ranges taken from the class table. Text is a case-insensitive literal substring match on `Body`, for non-ASCII text too: `lowerUTF8(Body) LIKE {text:String}`, where the parameter is `%` + the lowercased text with `\`, `%` and `_` escaped + `%`, so the `ngrambf_v1` index on `lowerUTF8(Body)` skips granules (D56). Text shorter than the index's 4-character n-grams still matches, without the index's help.
     - It orders by `Timestamp, RecordNumber, EventId`, descending, and ends with `LIMIT {limit:UInt32} SETTINGS max_execution_time = 30`.
     - A list query selects `substringUTF8(toValidUTF8(Body), 1, 2048)`, with `lengthUTF8(Body) > 2048` as `body_truncated`, and no map column. `SeverityText`, a full query's `Body` and both maps' keys and values go through `toValidUTF8` too: one invalid byte in a proto3 `string` fails the whole response [I: protobuf-go, and the function names; `TestContractSearchLongAndBrokenBodies` decides].
-  - `type Cursor struct { Ns int64; RecordNumber uint64; EventID string }`, base64-JSON encoded by `Encode` and `Decode` in `cursor.go`. A cursor that doesn't decode is `InvalidArgument`.
-    - A page after a cursor adds `(Timestamp, RecordNumber, EventId) < (…)` and `TimestampTime <=` the cursor's second, so the `minmax` index and the partitions bound what it reads.
+  - `type Cursor struct { Ns int64; RecordNumber uint64; EventID uint64 }`, base64-JSON encoded by `Encode` and `Decode` in `cursor.go`. A cursor that doesn't decode is `InvalidArgument`.
+    - A page after a cursor adds `(Timestamp, RecordNumber, EventId) < (…)` and `TimestampTime <=` the cursor's second, so the sort key's time column and the partitions bound what it reads.
     - This is keyset pagination (ADR-04): skipping a count of rows would give duplicates and gaps.
   - **Stepped read.** A page doesn't sort the whole range. `Search` runs the page query with `Lower` 15 minutes below the upper bound (the server's clock when `end` is unset), then 6 hours below, then at `start`, and returns the first result that has `limit` rows, or the last one.
   - Node and service names and types are resolved through `models.FindNodesByIDs` and `models.FindServicesByIDs`, and source labels through `models.FindLogSources` (plan 02), with a 30 s cache.
@@ -140,7 +140,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   // Unit tests, no ClickHouse.
   func TestBuildSearchQueryUsesParameters(t *testing.T) { /* Database "logs2", Text "x' OR 1=1 --": the SQL has "FROM logs2.logs", "{text:String}" and "SETTINGS max_execution_time = 30", and neither "?" nor "OR 1=1"; the arguments hold clickhouse.Named("text", "x' OR 1=1 --") */ }
   func TestBuildSearchQueryBoundsByCursor(t *testing.T) { /* TimestampTime <= the cursor's second and tuple <, descending */ }
-  func TestCursorRoundTrip(t *testing.T) { /* Ns above 2^53 and RecordNumber = MaxUint64 survive Encode/Decode */ }
+  func TestCursorRoundTrip(t *testing.T) { /* Ns above 2^53, and RecordNumber and EventID = MaxUint64, survive Encode/Decode */ }
   func TestSearchRejectsBadCursor(t *testing.T) { /* "abc" → InvalidArgument */ }
   func TestSearchRejectsMissingOrLongRange(t *testing.T) { /* no start → InvalidArgument; 32 days → InvalidArgument; no end → no upper TimestampTime bound */ }
   func TestSearchDeadline(t *testing.T) { /* a 50 ms deadline, and a first query that blocks until its context ends: DeadlineExceeded with the message, no second step */ }
@@ -156,7 +156,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   func TestContractSearchPages(t *testing.T) { /* 500 rows over 3 timestamps, half of them journald rows (RecordNumber 0), which only EventId orders; limit 37: walk older to the end, with OPTIMIZE TABLE <db>.logs FINAL between pages; each row exactly once. A row stamped an hour ahead comes back without end, not with end = now */ }
   func TestContractSearchOrdersTiesByRecordNumber(t *testing.T) { /* 5 lines of one file, same timestamp, record numbers 1..5, inserted shuffled: Search returns 5..1, Context returns 1..5 */ }
   func TestContractSearchHostileValues(t *testing.T) { /* bodies and ids holding % _ ' \ ? {x:String} "; DROP TABLE logs" NUL newline: each is found by itself and only by itself, the table keeps its row count, and the reader's queries in system.query_log (the fixture's INSERT runs as the admin) show none of the values */ }
-  func TestContractSearchTextCaseInsensitive(t *testing.T) { /* "error" finds "ERROR"; "ошибка" finds "ОШИБКА"; a body with invalid UTF-8 doesn't fail the query */ }
+  func TestContractSearchTextCaseInsensitive(t *testing.T) { /* "error" finds "ERROR"; "ошибка" finds "ОШИБКА"; "50%_off" finds only the literal text, not "50xyoff"; a body with invalid UTF-8 doesn't fail the query */ }
   func TestContractSearchLongAndBrokenBodies(t *testing.T) { /* a body of 3,000 two-byte characters, and a body and an attribute value with the bytes 0xFF 0xFE: Search, with and without full_records, and Context return them, proto.Marshal accepts each response, the list body is 2,048 characters with body_truncated, and paging goes on past both rows */ }
   func TestContractSearchSteppedEqualsSingle(t *testing.T) { /* sparse and dense fixtures: the stepped read returns the rows one query over the whole range returns */ }
   func TestContractSourceFilter(t *testing.T) { /* a file source with rows under error.log and error.log.1, and a journald source with no log.file.path: filtering by each log_source_id returns that source's rows, all of them */ }
@@ -228,15 +228,14 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - a page open over 7 days: every query under 10 s;
   - nothing reaches the RPC deadline.
 - **Also recorded:**
-  - `EXPLAIN indexes = 1` of the first page: whether partitions and the `minmax` index on `TimestampTime` prune it;
+  - `EXPLAIN indexes = 1` of the first page and of the rare-word search: whether partitions, the sort key's time column and the `ngrambf_v1` index prune them, measured after `OPTIMIZE TABLE … FINAL`, since unmerged parts read fewer rows and flatter the result;
   - whether ClickHouse reads `Body` only for the rows it returns [I: lazy materialization], with the list query's cut body;
-  - what the source count costs: it reads `ResourceAttributes` for every row in range;
+  - what the source count costs: it reads `PmmLogSourceId` for every row in range;
   - whether a query whose HTTP request was aborted leaves `system.processes`.
 
 - [ ] **Step 1: Load the table** on a development VM running a Feature Build of Tasks 1 and 2. First raise `otel.logs_retention_days` and `otel.max_disk_gb` so that the cleaner (plan 01, Task 10) drops nothing, and after the load check that `count()` is 100 million. Then run `TestExplorerQueryCost`.
 - [ ] **Step 2: Record the numbers** in the PR description and on PMM-15592.
 - [ ] **Step 3: Act on a miss before Task 3 starts.** Each has one remedy:
-  - the source count is over budget: plan 01's chain gains a migration with `PmmLogSourceId LowCardinality(String) MATERIALIZED ResourceAttributes['pmm.log_source_id']`, and the builder uses it;
   - a 7-day page open is over budget: the page's quick ranges stop at 24 hours, and longer ranges are absolute only;
   - the first page is over budget: shorten the first step of the stepped read;
   - an aborted request keeps running: `Search`, `Histogram` and `Facets` cancel on the gateway's context, with a test.
