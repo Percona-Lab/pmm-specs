@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-17
 - **Epic:** [PMM-15299](https://perconadev.atlassian.net/browse/PMM-15299), "MongoDB Clusters Overview [Phase 1, MongoDB Operations MVP]". Phase 2 is [PMM-15350](https://perconadev.atlassian.net/browse/PMM-15350). The PMM Extensions side belongs with [PMM-15254](https://perconadev.atlassian.net/browse/PMM-15254).
-- **Code base:** percona/pmm `main` at `22e4425987` (2026-12-17) and percona/pmm-extensions `main` at `32ba6094df` (2026-12-17). Line numbers refer to those commits; re-check them before you edit, because both move. Paths that start with `api/`, `managed/`, `ui/`, `build/` or `documentation/` are in percona/pmm. Paths that start with `app/`, `tests/`, `sidecar/`, `settings.yaml` or `CHANGELOG.md` are in percona/pmm-extensions.
+- **Code base:** percona/pmm `main` at `22e4425987` (2026-12-17) and percona/pmm-extensions `main` at `32ba6094df` (2026-12-17). Line numbers refer to those commits; re-check them before you edit, because both move. Paths that start with `api/`, `managed/`, `ui/`, `build/` or `documentation/` are in percona/pmm. Paths that start with `app/`, `tests/`, `sidecar/`, `settings.yaml` or `CHANGELOG.md` are in percona/pmm-extensions. Text that [PMM-16040](https://perconadev.atlassian.net/browse/PMM-16040) changed describes percona/pmm pull request 6530 at `ae05a1e40f` and percona/pmm-extensions pull request 1859 at `71ba4874bd`, which merge together, and cites lines at those commits.
 - **Implemented by:** the tickets listed in [README.md](README.md). This document records what they built. It proposes nothing.
 
 Marks used below:
@@ -199,7 +199,7 @@ Host and service lists from `om_inventory` are read page by page, 200 items a pa
 | Settings, `om.enabled` | The switch. Absent means off | `managed/models/settings.go:39,217-222`, `managed/models/settings_helpers.go:105-106,233-234` |
 | `om_topology_runs` | One row per collection run: status `success`, `partial` or `failed` (`failed` does not occur on main, [§7.2](#72-topology-and-fleet)), sources and errors | migration 122, `managed/models/database.go:1218-1246`; `managed/models/om_model.go:32-39,78-95` |
 | `om_topology_snapshots` | The topology document of each kept run, deleted with its run | migration 122, `managed/models/database.go:1236-1244`; `managed/models/om_model.go:120-131`, `managed/models/om_helpers.go:25-39,86-99` |
-| `om_bootstrap_secrets` | Per install: the monitoring user's name and password, the keyFile, and the optional administrator's name and password. Encrypted at rest | migrations 123 and 125, `managed/models/database.go:1247-1255,1265-1269`; `managed/models/secret_types.go:30-43,158-266` |
+| `om_bootstrap_secrets` | Per install: the monitoring user's name and password, the keyFile, and the administrator's name and password: the one the request named, or a temporary one when it named none. Encrypted at rest. The administrator's password is blanked once `initiate_replica_set` has succeeded, the run rolls back or the run ends ([§7.5](#75-install)) | migrations 123 and 125, `managed/models/database.go:1247-1255,1265-1269`; `managed/models/secret_types.go:30-43,158-266`; `managed/services/om/stepper.go:113-118`, `managed/services/om/bootstrap_decision.go:258-265` |
 | `om_bootstrap_run_configs` | Per install: environment, cluster, created_at, registered_at | migration 124, `managed/models/database.go:1256-1264` |
 
 - Collection runs are pruned to the newest 100 (`managed/services/om/service.go:44`, `managed/services/om/store.go:38-92`) [V]. The first `GetTopology` after a start loads the newest stored snapshot (`managed/services/om/store.go:96-119`, `managed/services/om/service.go:243-249,423-441`) [V].
@@ -214,13 +214,13 @@ All in the schema `om` ([§3](#3-components-and-how-they-connect)).
 | `om_host` | One row per node that a scan found with an executor host or a MongoDB service (`app/extensions/apps/om_inventory/enumeration.py:186-194`). Rows are not pruned ([§7.6](#76-forget)). Columns: `node_id`, name, address, `executor_host`, the latest `observed` document and freshness columns | `app/extensions/apps/om_inventory/models.py:186-336` |
 | `om_service` | One row per service: `service_id`, `node_id`, name, port, role, `observed` and freshness columns | `models.py:339-392` |
 | `om_inventory_run` | One row per scan: status, counts, `hosts_finished`, the nodes it covered, scope, error | `models.py:395-514` |
-| `bootstrap_run` | One row per install: status, install method, OS, MongoDB version, replica set name, data and log path, port, bind IP, `cancel_requested`, the hosts with their steps, the run steps, member settings, error | `app/extensions/apps/om_bootstrap/models.py:102-226` |
+| `bootstrap_run` | One row per install: status, install method, OS, MongoDB version, replica set name, data and log path, port, bind IP, `cancel_requested`, `create_admin_user` (whether the request named the administrator, whom the install then keeps), the hosts with their steps, the run steps, member settings, error | `app/extensions/apps/om_bootstrap/models.py:102-226`; `create_admin_user`: `models.py:195` and migration `e6ad42050b77` |
 
 - The freshness columns of a host or service are `first_seen_at`, `last_attempt_at`, `last_success_at`, `failing_since`, `consecutive_failures`, `last_error`, `last_error_code` and `last_run_id` (`app/extensions/apps/om_inventory/models.py:186-277`) [V].
 - Scan statuses are `running`, `success`, `partial`, `failed` and `skipped` (`models.py:96-119`) [V].
 - Install statuses are `running`, `succeeded`, `failed` and `rolled_back` (`app/extensions/apps/om_bootstrap/models.py:78-99`) [V]. Step statuses are `pending`, `running`, `succeeded`, `failed` and `skipped` (`app/extensions/apps/om_bootstrap/strategy.py:62-69`) [V].
 - Scans are pruned to the newest `RUN_RETENTION` ([§9](#9-settings-defaults-and-limits)) after each scan that completes. A running scan is never pruned, and a scan that is skipped or stops on an error prunes nothing (`app/extensions/apps/om_inventory/service.py:1353-1411`, `app/extensions/apps/om_inventory/crud.py:562-591`) [V].
-- Migrations: three for `om_inventory`, five for `om_bootstrap`, under each app's `migrations/versions/` [V].
+- Migrations: three for `om_inventory`, six for `om_bootstrap`, under each app's `migrations/versions/` [V].
 
 ---
 
@@ -330,7 +330,7 @@ A host is not eligible when any of these holds (`managed/services/om/inventory.g
 
 ### 7.5 Install
 
-**Accepting the request.** `TriggerHostBootstrap` checks, in this order (`managed/services/om/inventory.go:614-733`) [V]:
+**Accepting the request.** `TriggerHostBootstrap` checks, in this order (`managed/services/om/inventory.go:614-740`) [V]:
 1. Exactly one or three nodes (`:622-626`). The proto also requires them to be unique (`api/om/v1/om.proto:894-898`).
 2. Member settings: a delayed member needs priority 0 and no vote; a hidden member needs priority 0; at least one member votes and at least one can become primary (`managed/services/om/inventory.go:363-417`).
 3. The administrator: a password needs a username; the username `pmm` is reserved; an empty password is generated; MongoDB must accept the password (`inventory.go:472-503`).
@@ -339,13 +339,14 @@ A host is not eligible when any of these holds (`managed/services/om/inventory.g
 6. The supported releases are read from `om_bootstrap` (`managed/services/om/install_support.go:55-77`).
 7. Each host must have an executor host that is not reported unreachable or unhealthy, and a reported and supported OS release. All hosts must run the same OS (`inventory.go:505-579`).
 8. The MongoDB version must be supported on every host (`install_support.go:136-153`).
-9. pmm-managed creates the run in `om_bootstrap` with install method `packages` (`inventory.go:686-702`). `om_bootstrap` checks the request again and refuses more: a data or log path that is not absolute with at least two segments, and a non-voting member whose priority is not 0 (`app/extensions/apps/om_bootstrap/api_routes.py:135,178-181`, `app/extensions/apps/om_bootstrap/strategy.py:135-156`).
-10. If `om_bootstrap` did not apply a requested setting, the run is cancelled and the request fails (`inventory.go:704-711`).
-11. When an administrator is asked for, the run's credentials are stored, and a failure cancels the run. Otherwise the monitoring password and the keyFile are generated when the first step needs them (`managed/services/om/stepper.go:273-329`). When `environment` or `cluster` is set, the labels are stored; a failure there is only logged ([§6.1](#61-pmm-managed)) (`inventory.go:713-730`).
+9. pmm-managed creates the run in `om_bootstrap` with install method `packages`, and with `create_admin_user` set when the request named an administrator (`inventory.go:686-702`). `om_bootstrap` checks the request again and refuses more: a data or log path that is not absolute with at least two segments, a non-voting member whose priority is not 0, a delayed member that votes, and member settings under which no member can become primary (`app/extensions/apps/om_bootstrap/api_routes.py:136,181-184,503-520`, `app/extensions/apps/om_bootstrap/strategy.py:137-155,167-186`).
+10. If `om_bootstrap` planned the run without `initiate_replica_set`, it is older than this PMM: the run is cancelled and the request fails with `FailedPrecondition` (`inventory.go:704-710`).
+11. If `om_bootstrap` did not apply a requested setting, the run is cancelled and the request fails (`inventory.go:712-719`).
+12. When an administrator is asked for, the run's credentials are stored, and a failure cancels the run (`inventory.go:721-729`). Otherwise the stepper generates them when `distribute_keyfile` first needs them: the monitoring password, the keyFile and a temporary administrator, `pmm_bootstrap` (`managed/services/om/stepper.go:286-366`). When `environment` or `cluster` is set, the labels are stored; a failure there is only logged ([§6.1](#61-pmm-managed)) (`inventory.go:731-738`).
 
 Neither pmm-managed nor `om_bootstrap` checks whether another running install uses a host. Only the Nodes page marks such a host busy (`inventory.go:614-702`, `app/extensions/apps/om_bootstrap/api_routes.py:464-561`, `ui/packages/plugins/om/src/NodesPage.tsx:249,859-879`) [V].
 
-The response carries the run id, and the generated administrator password, which is returned only here (`api/om/v1/om.proto:990-996`) [V]. The UI then opens Automations.
+The response carries the run id, and the generated administrator password, which is returned only here (`api/om/v1/om.proto:990-996`) [V]. A temporary administrator's password is never returned (`inventory.go:740`) [V]. The UI then opens Automations.
 
 **The request** (`api/om/v1/om.proto:889-987`) [V]:
 
@@ -360,16 +361,16 @@ The response carries the run id, and the generated administrator password, which
 | `admin_username` | at most 64 characters, `^[A-Za-z0-9._@-]*$` |
 | `admin_password` | 8 to 128 characters, marked sensitive |
 
-**Steps.** `om_bootstrap` plans every step when the run is created (`app/extensions/apps/om_bootstrap/api_routes.py:464-480`) [V]. The packages strategy plans (`app/extensions/apps/om_bootstrap/strategies/packages.py:742-760,1134-1148,1294-1300,1369-1391`) [V]:
+**Steps.** `om_bootstrap` plans every step when the run is created (`app/extensions/apps/om_bootstrap/api_routes.py:469-578`) [V]. The packages strategy plans (`app/extensions/apps/om_bootstrap/strategies/packages.py:779-797,1163-1173,1266-1272,1294-1316`) [V]:
 
 | Phase | Steps, in order | Where |
 |---|---|---|
 | Host steps | `pre_check`, `configure_repository`, `install_package`, `distribute_keyfile`, `configure_mongod`, `start_service`, `verify` | each host |
-| Run steps | `rs_initiate`, `create_admin_user` (when an administrator is asked for), `create_pmm_monitoring_user` | once, after every host succeeded |
-| Finalize steps | `enable_auth` | each host, after every run step succeeded |
+| Run steps | `initiate_replica_set` | once, on the seed, after every host succeeded |
+| Finalize steps | none | - |
 | Rollback steps | `stop_service`, `remove_config`, `remove_keyfile`, `purge_package`, `remove_data` | each host |
 
-pmm-managed adds one more finalize step of its own, `confirm_monitoring`, shown per host. It reads pending until the install has succeeded, then running until the host's `om_inventory` row has a service, then succeeded (`managed/services/om/inventory.go:1009-1020`) [V].
+pmm-managed adds a finalize step of its own, `confirm_monitoring`, shown per host. It reads pending until the install has succeeded, then running until the host's `om_inventory` row has a service, then succeeded (`managed/services/om/inventory.go:1015-1036`) [V].
 
 **`pre_check`** refuses a host when (`strategies/packages.py:838-915`) [V]:
 - its OS release is not supported for the version;
@@ -382,14 +383,25 @@ pmm-managed adds one more finalize step of its own, `confirm_monitoring`, shown 
 
 **What an install sets up** [V]:
 - Members authenticate to each other with a keyFile at `/etc/mongod.key` (`strategies/packages.py:71-75`).
-- `mongod` always listens on `127.0.0.1` as well, unless the bind value already reaches it (`strategies/packages.py:203-210`, `app/extensions/apps/om_bootstrap/strategy.py:116-121`).
-- Authorization is turned on in the finalize step, after the users exist (`strategies/packages.py:1294-1300`).
-- PMM's monitoring user is `pmm`, with `clusterMonitor` and `read` on `local`. The administrator gets `root` (`strategies/packages.py:177-189`, `managed/services/om/stepper.go:43-46`).
+- `mongod` always listens on `127.0.0.1` as well, unless the bind value already reaches it, so that `initiate_replica_set` can connect there (`strategies/packages.py:207-214,266-275`).
+- `mongod` runs with authorization and the keyFile on from its first start on the config the install writes. `distribute_keyfile` places the keyFile, `configure_mongod` writes both settings into `/etc/mongod.conf`, and `start_service` restarts `mongod` on it. On Ubuntu, the `mongod` that the package starts when it is installed keeps the package's default config until that restart (`strategies/packages.py:535-552,1019-1029`).
+- PMM's monitoring user is `pmm`, with `clusterMonitor` and `read` on `local`. The administrator gets `root`. When the request named no administrator, the install uses a temporary one, `pmm_bootstrap`, and drops it at the end (`strategies/packages.py:193-205`, `managed/services/om/stepper.go:43-48`).
 - No TLS and no encryption at rest (`strategies/packages.py:29-34`).
 - `install_package` writes the run's id to `/etc/mongod.om-bootstrap`. Every rollback step does nothing on a host whose marker holds another id (`strategies/packages.py:36-43,81-86`).
 
+**`initiate_replica_set`** runs on the seed: the member with the highest priority among those that can become primary, and the first in the run's host order among equals (`app/extensions/apps/om_bootstrap/strategy.py:167-186`, `app/extensions/apps/om_bootstrap/api_routes.py:829-889`) [V]. It connects to the seed's `mongod` over `127.0.0.1` with `mongosh`, and in this order (`strategies/packages.py:680-747,1200-1264`) [V]:
+1. Initiates the replica set with the seed alone.
+2. Creates the administrator through MongoDB's localhost exception, and signs in as it.
+3. Creates PMM's monitoring user.
+4. Adds the other members one at a time, with their priority, votes, hidden and delay settings.
+5. Waits until every member is `PRIMARY` or `SECONDARY`.
+6. Drops the temporary administrator, when the request named none.
+
+Before it adds a member or drops the administrator, the seed calls an election (`replSetStepUp`) when it is not the writable primary. A repeated attempt skips what an earlier one did. When it cannot sign in as the temporary administrator but can as the monitoring user, it takes the administrator as already dropped. This relies on pmm-managed sending the same stored credentials on every attempt: the names and passwords of the administrator and the monitoring user, read from the run's secret ([§6.1](#61-pmm-managed)). When the administrator's password is no longer stored, pmm-managed cancels the run instead (`managed/services/om/stepper.go:206-212,294-310`) [V].
+
 **Driving it.** Every 15 s the stepper lists the newest 100 running and the newest 100 succeeded installs, skips those already registered, and advances each. An install outside those 100 is not advanced (`managed/services/om/stepper.go:29,82-126`, `managed/services/om/bootstrap_client.go:138-150`, `app/extensions/apps/om_bootstrap/api_routes.py:580-588`) [V]:
 - It dispatches the next host step of each host, the next run step once every host has succeeded, and the finalize steps once every run step has succeeded (`stepper.go:128-160`, `managed/services/om/bootstrap_decision.go:42-116`).
+- A running install with no `initiate_replica_set` step was planned by an `om_bootstrap` older than this PMM, such as one in flight during the upgrade. On every tick the stepper asks to cancel it and dispatches nothing for it. Once the cancel is recorded, the install rolls back like an aborted one, and its reason then says that PMM cancelled it (`stepper.go:130-156`, `managed/services/om/bootstrap_decision.go:142-157`).
 - A failed step is dispatched again once. `pre_check` is not retried (`bootstrap_decision.go:24-32`, `strategies/packages.py:1427-1436`).
 - When a step has used up its attempts, or an abort was requested, every host rolls back (`bootstrap_decision.go:205-213`).
 - When every host's rollback is done, pmm-managed finishes the run as `rolled_back` (`stepper.go:129-133`). A rollback step that has used up its attempts is not dispatched again. The run then stays `running`, and each tick logs that an operator must intervene (`bootstrap_decision.go:76-93`, `stepper.go:129-142`).
@@ -430,7 +442,7 @@ Both apps send their work to hosts as Nomad jobs, through PMM Extensions' task s
 | `om_inventory` | `run-python` | One job per executor host. The payload is a Python script that installs `pymongo>=4.6,<5` and writes one JSON line per record. Its config arrives in Nomad meta | `app/extensions/apps/om_inventory/dispatch.py:16-29,75-77`, `payload/probe.py:16-65` |
 | `om_bootstrap` | `exec-artifact` | One job per step and host, run as `sudo bash`. PMM Extensions writes each step's script and the host downloads it | `app/extensions/apps/om_bootstrap/dispatch.py:16-41` |
 
-- Steps that need a secret (`distribute_keyfile`, `create_pmm_monitoring_user`, `create_admin_user`) receive it from pmm-managed with the dispatch (`managed/services/om/stepper.go:273-302`) [V].
+- Steps that need a secret (`distribute_keyfile`, `initiate_replica_set`) receive it from pmm-managed with the dispatch (`managed/services/om/stepper.go:206-221,286-341`) [V].
 - Dispatch is fire and forget. `om_bootstrap` learns a step's result when a run is read, by reading the task's history (`app/extensions/apps/om_bootstrap/dispatch.py:52-58`, `app/extensions/apps/om_bootstrap/api_routes.py:614-620`) [V].
 - The PMM documentation lists what a host needs for scans and installs: PMM Client 3.2.0 or later from a package, pmm-agent as root, writable cgroups, the `iproute` package, `python3` with `venv`, access to PyPI, outbound port 4647 to PMM Server, HTTPS to `/extensions` on PMM Server for installs, and HTTPS to Percona's repository and the OS package mirrors (`documentation/docs/use/mongodb-operations.md:61-77`) [I].
 
@@ -475,8 +487,8 @@ Both apps send their work to hosts as Nomad jobs, through PMM Extensions' task s
 | Member priority 0 to 1000 | API and `om_bootstrap` | `api/om/v1/om.proto:956-987`, `app/extensions/apps/om_bootstrap/strategy.py:129` |
 | Free space for data: 5 GiB | `om_bootstrap` `pre_check` | `strategies/packages.py:172` |
 | Wait for `mongod` to answer: 60 s; one ping 10 s | `om_bootstrap` | `strategies/packages.py:158-163` |
-| Wait for a primary before creating the monitoring user: 30 s | `om_bootstrap` | `strategies/packages.py:201` |
-| Generated monitoring password 24 bytes, keyFile 756 bytes, base64 | pmm-managed | `managed/services/om/stepper.go:51-54` |
+| `initiate_replica_set`: up to 60 s for the seed to become primary before each of its writes, up to 300 s for every member to be `PRIMARY` or `SECONDARY`; the step stops after 540 s | `om_bootstrap` | `strategies/packages.py:174-183,1255-1263` |
+| Generated monitoring and temporary administrator passwords 24 bytes each, keyFile 756 bytes, base64 | pmm-managed | `managed/services/om/stepper.go:52-56` |
 | Scan run lease 2 min, renewed every 30 s; a scan waits at most 15 min for a worker | `om_inventory` | `app/extensions/apps/om_inventory/crud.py:46-51`, `service.py:112` |
 | Payload command timeout 15 s | scan payload | `payload/probe.py:92` |
 
@@ -553,6 +565,8 @@ As built. Each row records a choice the code makes and the ticket that made it.
 | D8 | Install only onto OS releases Percona supports for the version, read from one table in `om_bootstrap` | `releases.py:16-22,108-128`; [PMM-15797](https://perconadev.atlassian.net/browse/PMM-15797) |
 | D9 | Scans connect to MongoDB without credentials | `payload/probe.py:16-65`; [PMM-15974](https://perconadev.atlassian.net/browse/PMM-15974) |
 | D10 | `AUTO_SCAN` pauses only automatic scans | `app/extensions/apps/om_inventory/api_routes.py:679-686`, `app/extensions/apps/om_inventory/app.py:40-70`; [PMM-15860](https://perconadev.atlassian.net/browse/PMM-15860) |
+| D11 | `mongod` runs with authorization and the keyFile from its first start on the config the install writes. One run step on the seed forms the replica set and creates its users over `127.0.0.1`; a temporary administrator stands in when the request names none, and is dropped | `strategies/packages.py:535-552,680-747`; [PMM-16040](https://perconadev.atlassian.net/browse/PMM-16040) |
+| D12 | pmm-managed drives only installs planned with `initiate_replica_set`. It refuses a new one that an older `om_bootstrap` plans, and cancels a running one | `inventory.go:704-710`, `stepper.go:147-156`; [PMM-16040](https://perconadev.atlassian.net/browse/PMM-16040) |
 
 There are no open points. This folder records what is built.
 
@@ -563,12 +577,12 @@ There are no open points. This folder records what is built.
 Functional limits of what is on main.
 
 - **Installs.** One or three members only. No sharded cluster, no standalone, no arbiter, no mixed OS in one install ([§7.5](#75-install)) [V].
-- **Security options.** No TLS and no encryption at rest ([§7.5](#75-install)) [V]. The documentation lists steps to reduce exposure while an install runs (`documentation/docs/use/mongodb-operations.md:170-178`) [I].
+- **Security options.** No TLS and no encryption at rest ([§7.5](#75-install)) [V]. The documentation lists steps to reduce exposure (`documentation/docs/use/mongodb-operations.md:170-177`) [I].
 - **Lifecycle.** No uninstall, upgrade, restart, stop, scaling or reconfiguration of an installed replica set. No backup. The API has none of these (`api/om/v1/om.proto:1172-1413`) [V].
 - **Health.** The API gives no health verdict: `ClusterHealth` is always unspecified. The Fleet page derives one from the members' status ([§7.2](#72-topology-and-fleet)) [V].
 - **Fleet scope.** Fleet shows only services registered in PMM. A `mongod` without a PMM service shows only on Nodes, as unregistered ([§7.3](#73-scans)) [V].
 - **Running version.** Scans do not read the running version of MongoDB 8.1 or later with authorization ([§7.3](#73-scans)) [V].
-- **Member reachability.** Before `rs_initiate`, nothing checks that members reach each other on the MongoDB port. `pre_check` checks only that each host resolves every member's name (`strategies/packages.py:864-865`) [V]; the documentation says the rest (`documentation/docs/use/mongodb-operations.md:153-156`) [I].
+- **Member reachability.** Before `initiate_replica_set`, nothing checks that members reach each other on the MongoDB port. `pre_check` checks only that each host resolves every member's name (`strategies/packages.py:864-865`) [V]; the documentation says the rest (`documentation/docs/use/mongodb-operations.md:153-156`) [I].
 - **The `failed` install status** is never set by the stepper on main ([§7.5](#75-install)) [V].
 - **Deployments.** The documentation says Operations for MongoDB is not supported on AMI, PMM HA, or with an external PostgreSQL (`documentation/docs/use/mongodb-operations.md:21`) [I]. The topology collection and the stepper run only on the HA leader ([§3](#3-components-and-how-they-connect)) [V].
 - **Hosts.** Work reaches hosts only through Nomad: Nomad must be enabled in PMM Server and port 4647 published (`documentation/docs/use/mongodb-operations.md:26-27`) [I].
