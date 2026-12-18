@@ -31,7 +31,7 @@ Option 2.
 - checks each operator list against the operator allow-list itself, and doesn't rely on the server's validation; a source that fails is dropped with the state `PRESET_REJECTED` (D39);
 - accepts an agent id and source ids only when they are canonical UUIDs, since they become paths and component names, and rejects preset YAML with anchors, aliases, merge keys or tags;
 - validates a new config with its own collector before swapping it in, and keeps the running one when the new one is refused;
-- re-renders when a node-local input changes, such as a file that appears or a refilled discovery cache, and restarts the collector only when the rendered config changed (D40);
+- re-renders when a node-local input changes, such as a file that appears, and restarts the collector only when the rendered config changed (D40);
 - builds the collector YAML from typed structs, with no templates;
 - fills in the server endpoint and credentials from its own config;
 - escapes `$` in user strings as `$$`, so the collector's `${…}` expansion can't run;

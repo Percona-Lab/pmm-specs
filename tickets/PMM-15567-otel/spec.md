@@ -472,7 +472,7 @@ Plan 06 holds the task list. It is a design-level plan, to be re-planned once Ph
 **Review of 2026-12-14:**
 - A second review read the documents as merged, against `main` at `5be40ed6d3`.
 - D47–D54 were added. D47 withdraws the allow-list bypass that D37 kept, and D48, D49 and D50 correct D41, D42 and D44, which did not hold. They are proposed by that review and confirmed with the pull request that adds them.
-- ADR-28 (amendments to four Accepted records) was added as Proposed. ADR-04, ADR-05, ADR-18, ADR-19, ADR-21, ADR-23, ADR-26 and ADR-27 were revised to match.
+- ADR-28 (amendments to five Accepted records) was added as Proposed. ADR-04, ADR-05, ADR-18, ADR-19, ADR-21, ADR-23, ADR-26 and ADR-27 were revised to match.
 - The `otel.v1` log-source and preset messages are now written out in the roadmap, with one rule for the contract tests.
 - Scope is unchanged.
 
@@ -505,7 +505,7 @@ Plan 06 holds the task list. It is a design-level plan, to be re-planned once Ph
 - **A schema written by qan-api2 and a collector built from a pinned version can drift.** A CI contract test runs the pinned collector against the migrated schema (PMM-15571).
 - **The work is large.** 21 tickets, plus the three filed under the epic on 2026-10-11, across pmm, grafana, the helm charts and the build. The prototype took 413 commits without review. Follow the roadmap's order, and merge ADRs and the threat model first.
 - **Schedule.** On 2026-12-13 every epic ticket except PMM-15577 was still unassigned, and 3.12.0 had been cut without OTel code. 3.13.0 needs plans 01, 02, 03 and 08, and plan 04 Tasks 2–5, merged by its code freeze (D29, D36).
-- **Decisions still Proposed.** Fourteen ADRs wait for the architects, among them ADR-23 and ADR-26, which the plans follow while the Accepted ADR-07 and ADR-08 they supersede still say the opposite, and ADR-28, which amends four Accepted records. Phase 0 asks for the ADRs to be merged before plans 01 and 02; until then a plan can be overturned.
+- **Decisions still Proposed.** Fourteen ADRs wait for the architects, among them ADR-23 and ADR-26, which the plans follow while the Accepted ADR-07 and ADR-08 they supersede still say the opposite, and ADR-28, which amends five Accepted records. Phase 0 asks for the ADRs to be merged before plans 01 and 02; until then a plan can be overturned.
 - **No downgrade.** An older server doesn't know the collector's agent row, which every install gets (ADR-25): it fails to send state to that pmm-agent and can't list it (`managed/services/agents/state.go:418-419`, `managed/services/converters.go:659-660`). As for any PMM release, going back means restoring a backup made before the upgrade (`documentation/docs/pmm-upgrade/upgrade_docker.md:8`). The docs say so (plan 01, Task 12).
 - **Upstream behaviour not yet run.** Several design points rest on OpenTelemetry Collector and ClickHouse behaviour marked [I]: where the exporter batches (D41), what the cleaner's statements cost and free (D42), what stanza operators can write (D39). Each plan starts the affected task with a spike at the pinned versions.
 

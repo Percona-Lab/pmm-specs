@@ -142,7 +142,7 @@ A refused discovery is an empty `LogDiscoveryResponse` with a gRPC status, never
 
 `AddLogSource` takes exactly one of `pmm_agent_id` and `node_id`, and is an upsert on (collector, kind, path, units): the UI changes a source's preset this way, so there is no change RPC. A source's path, kind and owner are its identity. An absent `custom_labels` keeps the stored labels. pmm-admin removes sources by listing them first and sending their ids.
 
-The messages, in `api/otel/v1/otel.proto` (plan 02, Tasks 3 and 3b):
+The messages, in `api/otel/v1/otel.proto` (plan 02, Tasks 3 and 3b; `ListLogSourcesResponse.collection_requests` and `LogCollectionRequest` come with plan 04, Task 3):
 
 ```proto
 enum LogSourceKind { LOG_SOURCE_KIND_UNSPECIFIED = 0; LOG_SOURCE_KIND_FILE = 1; LOG_SOURCE_KIND_JOURNALD = 2; }
@@ -162,6 +162,8 @@ message LogParserPreset { string preset_id = 1; string name = 2; string descript
 ```
 
 On the wire enums are names (`LOG_SOURCE_KIND_FILE`, `LOG_SOURCE_STATE_COLLECTING`, `LOG_COLLECTION_STATE_FAILED`). A source's custom labels are inventory data and are not copied onto records (D52). `cloneable` is false for a built-in that uses `filter` or `router` (ADR-28). A collection request whose source exists is shown with that source; only a request without a source stands alone.
+
+**Default preset:** an `AddLogSource` with an empty `preset_name` gets `journald` for a journald source and `raw` for a file; pmm-managed fills it in before `UpsertLogSource`, which still refuses an empty or unknown name. The `journald` preset is hidden, so this is the only way the UI adds a journald source.
 
 **Time zones:** pmm-managed adds `location` to a source's `timestamp` operators only when the source has a `time_zone` (a discovered PostgreSQL log). Without one the operators are sent unchanged, and the time is read in the collector's own zone.
 
