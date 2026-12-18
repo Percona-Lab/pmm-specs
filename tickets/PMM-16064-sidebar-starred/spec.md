@@ -98,6 +98,7 @@ Guards, so a save never uses stale data or loops:
 - Every `/v1/users/me` save, the order's and others such as the tour's, runs one after another (one TanStack mutation `scope`), so quick menu moves reach the server in order and an older answer never lands after a newer one.
 - A save cancels the `/v1/users/me` reloads still in flight before it stores its answer: a reload the server answered before the save could otherwise land after it and bring the old order back.
 - The list and the unstar ask Grafana for the main organization (`X-Grafana-Org-Id: 1`). The order is one list per user, so a user who switched to another organization would otherwise save that organization's stars over it.
+- A starred entry links to its dashboard with `orgId=1`, so opening it in a new tab or reloading it switches Grafana back to the main organization. An in-app click from another organization does not move the Grafana frame, since pmm-compat is enabled only in the main organization; that holds for every menu link.
 - No save while an unstar from the section is pending, so a failed unstar leaves the saved order as it was.
 
 **Moves stay instant.** The drag code reorders the rows synchronously when a row is dropped, so the section keeps the order in local state, updates it at once and saves in the background. When the saved order changes, for example from another tab, the section takes it.
