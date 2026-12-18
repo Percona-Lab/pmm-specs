@@ -27,7 +27,7 @@ Grafana stays the only record of *which* dashboards are starred; PMM stores only
 
 ## 2. Current state
 
-- Grafana keeps stars per user and per dashboard, with no order [V]. `GET /graph/api/search?starred=true&type=dash-db` lists them, sorted by title [V]. The search API returns at most 1000 results unless asked for more [I].
+- Grafana keeps stars per user and per dashboard, with no order [V]. `GET /graph/api/search?starred=true&type=dash-db` lists them, sorted by title [V]. The search lists only the stars of one organization: the user's current one, unless `X-Grafana-Org-Id` names another [V]. PMM supports only the main organization (ID 1), and pmm-managed checks roles there only [V]. The search API returns at most 1000 results unless asked for more [I].
 - Grafana 12.4.5 fires no event when a dashboard is starred or unstarred. Its star button saves with `POST` or `DELETE /graph/api/user/stars/dashboard/uid/<uid>` [V]. The same API also takes the numeric dashboard id, and Grafana saves through the `collections.grafana.app` stars API when a feature flag turns that on [I].
 - Grafana rejects a dashboard UID longer than 40 characters (`uid too long, max 40 characters` in the 12.4.5 binary) [V].
 - pmm-managed already keeps per-user UI state, the product tour flags and the update snooze, in the `user_flags` table, one row per Grafana user ID (`managed/models/user_flags_model.go:29`) [V]. `GET /v1/users/me` creates the row on first use and `PUT /v1/users/me` updates only the fields sent (`managed/services/user/user.go:61`, `managed/services/user/user.go:88`) [V].
@@ -95,7 +95,9 @@ Guards, so a save never uses stale data or loops:
 - `DASHBOARD_STARS_CHANGED` invalidates both the starred list and `/v1/users/me`. Without the second, a tab opened earlier would merge a new star into its old copy of the order and overwrite a reorder made in another tab.
 - No save while either list is loading, refetching or failed.
 - The same list is never sent twice in a row, so a failing request does not repeat.
-- Saves run one after another (a TanStack mutation `scope`), so quick menu moves reach the server in order.
+- Every `/v1/users/me` save, the order's and others such as the tour's, runs one after another (one TanStack mutation `scope`), so quick menu moves reach the server in order and an older answer never lands after a newer one.
+- A save cancels the `/v1/users/me` reloads still in flight before it stores its answer: a reload the server answered before the save could otherwise land after it and bring the old order back.
+- The list and the unstar ask Grafana for the main organization (`X-Grafana-Org-Id: 1`). The order is one list per user, so a user who switched to another organization would otherwise save that organization's stars over it.
 - No save while an unstar from the section is pending, so a failed unstar leaves the saved order as it was.
 
 **Moves stay instant.** The drag code reorders the rows synchronously when a row is dropped, so the section keeps the order in local state, updates it at once and saves in the background. When the saved order changes, for example from another tab, the section takes it.
