@@ -1,7 +1,7 @@
 # ADR-25: Default state in the first OTEL release
 
 - Status: Proposed. Amends ADR-12 for the release that first ships OTEL, which is 3.13.0 (D36): upgraded installs stay off, and new installs are on only if the capacity test passes. ADR-12's default for upgrades does not come back by itself in a later release; that needs a new decision.
-- Date: 2026-11-05, revised 2026-11-09 and 2026-12-13
+- Date: 2026-11-05, revised 2026-11-09, 2026-12-13 and 2026-12-16
 - Tickets: PMM-15567, PMM-15592
 
 ## Context
@@ -21,7 +21,7 @@
 
 Option 3.
 
-- `OtelCollectorEnabledDefault = false` in `managed/models/settings.go`. `collector_enabled` is a `*bool` that stays unset until something sets it, and `IsOtelCollectorEnabled()` falls back to the default, as `IsAlertingEnabled()` does (`managed/models/settings.go:136-141`). An upgraded install therefore stays off until an Admin turns OTEL on.
+- `OtelCollectorEnabledDefault = false` in `managed/models/settings.go`. `collector_enabled` is a `*bool` that stays unset until something sets it, and `IsOtelCollectorEnabled()` falls back to the default, as `IsAlertingEnabled()` does (`managed/models/settings.go:147-152`). An upgraded install therefore stays off until an Admin turns OTEL on.
 - **New installs:** when the database is migrated from schema version 0, `seedOtelDefault` stores `collector_enabled = OtelOnForNewInstalls`, a build-time constant. It is `true` if PMM-15592 has passed by 3.13.0 code freeze and `false` if not; that is the only thing the go/no-go flips.
 - **pmm-ha chart:** no default for `otel.enabled`. The chart renders `PMM_ENABLE_OTEL` only when the user sets the value, so a chart upgrade can't turn OTEL on behind the operator's back. With `offlineRender.enabled`, the OTEL ClickHouse users exist only when `otel.enabled: true` and the secret holds their two passwords.
 - **Tests:** an upgrade with no `otel` key in the stored settings gives OTEL off; a new install stores `OtelOnForNewInstalls` (plan 01, Task 4).

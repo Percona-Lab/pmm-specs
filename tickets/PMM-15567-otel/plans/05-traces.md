@@ -2,7 +2,7 @@
 
 > **For agentic workers:** this plan is at **task level**. Its interfaces depend on code that plans 01–04 and 08 create. Before executing it, re-run superpowers:writing-plans on this file against the merged code to expand each task into steps. Then use superpowers:subagent-driven-development.
 
-**Goal:** Applications instrumented with OpenTelemetry send traces to their node's collector. PMM samples them, stores them in `otel_traces`, and shows them to Admins on a native Traces page in the PMM UI, with a service map and links from spans to PMM services, QAN and logs.
+**Goal:** Applications instrumented with OpenTelemetry send traces to their node's collector. PMM samples them, stores them in `traces`, and shows them to Admins on a native Traces page in the PMM UI, with a service map and links from spans to PMM services, QAN and logs.
 
 **Architecture:**
 - `pmm-admin add traces` turns on an OTLP receiver (gRPC and HTTP, on `127.0.0.1` only) in the node collector. That collector overwrites the PMM identity, samples probabilistically, caps the span rate, and forwards over the existing `/otlp/` path.
@@ -18,6 +18,22 @@
 
 **Depends on:** plans 01–03; plan 04, Task 1 (the shape of `remove traces`, D9); plan 08, Tasks 1–4 (the query code and the page that this plan follows).
 
+## Findings to resolve in the re-plan
+
+The review of 2026-12-18 found these against this plan. They are not applied above, because the re-plan rewrites the tasks; each one must be settled before Task 1 starts.
+
+1. **Senders off the host network can't reach the receiver.** It binds loopback only, so apps on a Docker bridge, in another pod (a pmm-client sidecar shares the database pod's network, not the app's) or on another host can't send. Contrib's `bearertokenauth` authenticates OTLP receivers today: build it in with receiver TLS, and allow a non-loopback bind with a per-collector token.
+2. **No pipeline for application OTLP logs**, although ADR-03 and ADR-27 assume one. File logs rarely carry a `TraceId`, so a span's link to logs will usually be empty. Add a logs pipeline to the same receiver, with the same identity overwrite.
+3. **Port clash on the PMM Server node.** The default HTTP port 4318 is the server receiver's `127.0.0.1:4318`. Refuse `add traces` there, or use other defaults.
+4. **Table names, settled in this round:** `otel.traces`, to match `otel.logs`, with the helpers `traces_trace_id_ts` (view `traces_trace_id_ts_mv`) and `traces_service_name` (view `traces_service_name_mv`); the plan below uses them. With `create_schema: false` the exporter writes only to `traces_table_name`, so the config renders `traces_table_name: traces`. Plan 01's cleaner already reads each table's signal from the map in `tables.go`, not from a name prefix, and ADR-05 says so.
+5. **Upstream's trace DDL changed** on 2026-12-03 (contrib #50878): its trace-id helper is now an `AggregatingMergeTree` partitioned by week and ordered by `TraceId`. A daily helper is PMM's own choice; name its engine.
+6. **The sampler's default mode drops spans.** In `hash_seed` mode, a span whose `tracestate` already carries an OTel `rv` or `th` value is dropped (`fail_closed: true`), and a sender's `sampling.priority` forces keep or drop. Set `mode: proportional` and document the override.
+7. **Traces share one cap with logs.** 1,000 spans a second from one node is 86M spans a day, the whole log load of ADR-12, so a trace burst would drop days of logs. Give each signal its own byte budget, and let a pause stop only the traces pipeline.
+8. **Span timestamps.** Spans keep the sender's times: one far out of range fails its batch with too many partitions, taking other nodes' spans with it, and times after 2262 overflow `DateTime64(9)`. Drop and count spans outside [now − traces retention, now + 1 day] (as D55 does for logs), with a contract test that mixes one into a valid batch.
+9. **`traces_service_name` isn't replicated in HA.** A plain `ReplacingMergeTree` lives on one replica, so the cleaner's drops and Purge reach only that one. Add a `ReplicatedReplacingMergeTree` value to qan-api2's engine template, and check every table's engine in `TestContractDataTablesCoverDatabase`.
+10. **Trace queries need bounds.** The service map's parent-child self-join holds every span of the range in memory and fails under 1 GiB beyond short windows. Cap its range or build edges with `GROUP BY TraceId`, and keep upstream's trailing `Timestamp` in the key.
+11. **Limits from the logs work:** a byte limit on the node's trace receiver, and per-table grants for the trace tables (D64).
+
 ## Global Constraints
 
 The roadmap's constraints apply. In addition:
@@ -30,7 +46,7 @@ The roadmap's constraints apply. In addition:
 
 **Identity** (ADR-02, D44):
 - Spans carry the node's `pmm.node_id` and `pmm.agent_id`, even when the sender set other values, and keep the sender's `service.name`.
-- A sender's `pmm.service_id` and `pmm.service_name` are removed. So a span has no service key: `otel_traces` has no `PmmServiceId` column, nothing filters spans by a stored service id, and plan 06 decides access to spans by node only.
+- A sender's `pmm.service_id` and `pmm.service_name` are removed. So a span has no service key: `traces` has no `PmmServiceId` column, nothing filters spans by a stored service id, and plan 06 decides access to spans by node only.
 
 **Sampling:**
 - Sampling defaults to 10 %, set per node with `--sampling-percent`.
@@ -56,7 +72,7 @@ The roadmap's constraints apply. In addition:
 - Each code PR carries its docs and its `release-notes/next.md` entry.
 
 **To confirm at the pinned versions** [I]. Each is the first step of the task named:
-- Task 1: the upstream exporter's trace DDL: its columns, the trace-id helper table and its materialized view, their partitioning and TTL. Also that with `create_schema: false` the exporter writes to `otel_traces` only.
+- Task 1: the upstream exporter's trace DDL: its columns, the trace-id helper table and its materialized view, their partitioning and TTL. Also that with `create_schema: false` the exporter writes to `traces` only.
 - Task 4: that `probabilistic_sampler` decides from the trace id and the percentage alone. And what the `tail_sampling` rate limit costs in memory: it may hold every trace for its decision wait.
 
 ## Review Focus
@@ -76,9 +92,9 @@ The roadmap's constraints apply. In addition:
   - `qan-api2/migrations/otel/sql/NN_traces.up.sql` and `NN_traces.down.sql`, the next number in the `otel` chain
   - `qan-api2/migrations/otel_test.go`
 - **Produces:**
-  - `otel_traces`: the upstream exporter's columns, plus `PmmNodeId LowCardinality(String) MATERIALIZED ResourceAttributes['pmm.node_id']`. `PARTITION BY toDate(Timestamp)`, `ORDER BY (PmmNodeId, ServiceName, SpanName, toDateTime(Timestamp))`, no TTL.
-  - `otel_traces_trace_id_ts (TraceId String, Start DateTime, End DateTime)`, filled by the materialized view `otel_traces_trace_id_ts_mv`. `PARTITION BY toDate(Start)`, no TTL, whatever the upstream template has.
-  - `otel_traces_service_name (Day Date, PmmNodeId LowCardinality(String), ServiceName LowCardinality(String))`, a `ReplacingMergeTree` filled by `otel_traces_service_name_mv`. `PARTITION BY Day`, `ORDER BY (PmmNodeId, ServiceName)`, no TTL.
+  - `traces`: the upstream exporter's columns, plus `PmmNodeId LowCardinality(String) MATERIALIZED ResourceAttributes['pmm.node_id']`. `PARTITION BY toDate(Timestamp)`, `ORDER BY (PmmNodeId, ServiceName, SpanName, toDateTime(Timestamp))`, no TTL.
+  - `traces_trace_id_ts (TraceId String, Start DateTime, End DateTime)`, filled by the materialized view `traces_trace_id_ts_mv`. `PARTITION BY toDate(Start)`, no TTL, whatever the upstream template has.
+  - `traces_service_name (Day Date, PmmNodeId LowCardinality(String), ServiceName LowCardinality(String))`, a `ReplacingMergeTree` filled by `traces_service_name_mv`. `PARTITION BY Day`, `ORDER BY (PmmNodeId, ServiceName)`, no TTL.
 - **Tests:**
   - `TestRunOtelCreatesTraces`: the tables exist, and inserting spans fills both helper tables.
   - `TestTraceTablesPartitionedByDayNoTTL`: for each of the three tables, `system.tables` shows a daily partition key and no TTL.
@@ -91,20 +107,20 @@ The roadmap's constraints apply. In addition:
   - `managed/services/otel/server_config.go`, its golden file and its test
   - `managed/services/otel/contract_test.go`
 - **Produces:**
-  - a `traces` pipeline: `[otlp] → [memory_limiter, transform/redact] → [clickhouse]`, with `traces_table_name: otel_traces`, queued and batched the way plan 01's logs pipeline is (D41, D48);
-  - redaction that also runs on `span.attributes`, where `db.statement` can carry `password=` (`trace_statements`, with the same patterns as logs).
+  - a `traces` pipeline: `[otlp] → [memory_limiter, transform/redact] → [clickhouse]`, with `traces_table_name: traces`, queued and batched the way plan 01's logs pipeline is (D41, D48);
+  - redaction that also runs on `span.attributes`, where `db.statement` can carry `password=`, on `resource.attributes` (`process.command_line`) and on span events' attributes (`trace_statements` and `spanevent` statements, with the same patterns as logs), and `transform/stringify` and `redaction/keys` in the traces pipeline (D57).
 - **Tests:**
   - an updated golden file;
-  - `TestContractTraces` (`oteltest.NewContractDB`): one OTLP JSON span with `db.statement` containing `password=hunter2` lands in `otel_traces` with the password masked.
+  - `TestContractTraces` (`oteltest.NewContractDB`): one OTLP JSON span with `db.statement` containing `password=hunter2` lands in `traces` with the password masked.
 - **Commit:** `PMM-15579 Store traces on PMM Server`
 
 ### Task 3: Retention, size cap and purge for the trace tables
 
 - **Files:**
-  - `managed/services/otel/tables.go`: append `otel_traces`, `otel_traces_trace_id_ts` and `otel_traces_service_name` to `dataTables` (plan 01, Task 9)
+  - `managed/services/otel/tables.go`: add `traces`, `traces_trace_id_ts` and `traces_service_name` to `dataTables` with `SignalTraces` (plan 01, Task 9)
   - `managed/services/otel/cleaner_test.go`, the purge test and `contract_test.go`
 - **Produces:**
-  - The cleaner drops the trace tables' partitions by `traces_retention_days` (it uses the traces retention for tables whose name starts with `otel_traces`), counts them in the size cap and the watermark, and `Purge` truncates them.
+  - The cleaner drops the trace tables' partitions by `traces_retention_days` (their signal in `dataTables`), counts them in the size cap and the watermark, and `Purge` truncates them.
   - The materialized views hold no data and are not listed.
 - **Tests:**
   - `TestPlanCleanupTracesRetention`: with a traces retention of 3 days and a logs retention of 7, a 5-day-old partition is dropped from each trace table and kept in `logs`; one dated 3 days ahead is dropped too.
@@ -132,7 +148,7 @@ The roadmap's constraints apply. In addition:
   - `TestRenderTracesOverwritesIdentity` (Review Focus 2).
   - `TestAddTracesFlags` and `TestRemoveTraces`.
   - `TestChangeTracesReceiverOldAgent`: `FailedPrecondition` for the newest version that must be refused.
-  - On a CHAOS VM: a port clash shows in `pmm-admin list`; `telemetrygen traces --otlp-insecure` at 100 % sampling lands in `otel_traces`, and at the default about 10 % does.
+  - On a CHAOS VM: a port clash shows in `pmm-admin list`; `telemetrygen traces --otlp-insecure` at 100 % sampling lands in `traces`, and at the default about 10 % does.
 - **Commit:** `PMM-15579 Add pmm-admin add/remove traces`
 
 ### Task 5: `TracesService`, Admin-only
@@ -157,7 +173,7 @@ It follows plan 08, Tasks 1 and 2: the same package layout, cursor, limits and `
   | `ServiceMap` | `POST /v1/traces:serviceMap` | edges from caller app to callee app, with calls, errors and p95 |
 
   - `Filters`: a time range, node ids, apps (`service.name`), span names, span kinds, status, a minimum duration and a trace id.
-  - `GetTrace` takes the trace's time window from `otel_traces_trace_id_ts`, caps the number of spans, and sets `partial` when the cap cut the trace or a span's parent is not in the response.
+  - `GetTrace` takes the trace's time window from `traces_trace_id_ts`, caps the number of spans, and sets `partial` when the cap cut the trace or a span's parent is not in the response.
   - nginx serves it through the generic `/v1/` location. No gRPC location is added.
 - **Tests:**
   - `TestBuildTraceSearchBindsEverything`, `TestTraceSearchRejectsMissingOrLongRange`;

@@ -22,11 +22,12 @@
 - plan 01, Tasks 2–4: the logs table with `PatternHash` and `RecordNumber` (D43), the reader user and its password in the secrets catalog, settings;
 - plan 01, Task 8: the contract workflow and `oteltest.NewContractDB`;
 - plan 02: data flowing, `pmm.log_source_id` on every record from a log source (D43, ADR-27), and `models.FindLogSources`;
-- plan 03, Task 1: `useLogSources`, for the empty state.
+- plan 03, Task 1: `useLogSources`, for the empty state;
+- plan 04, Task 3, for Task 3: the empty state reads `collectionRequests` from `ListLogSourcesResponse`.
 
 It can run in parallel with plan 03 once plan 03, Task 1 has merged.
 
-**Code base:** re-checked against percona/pmm `main` at `5be40ed6d3`. Line numbers in references this check did not touch may still be off.
+**Code base:** re-checked against percona/pmm `main` at `5be40ed6d3`; the UI citations of `router.tsx`, `grafana.utils.ts` and `Services.tsx` against `c15d6f6c88`. Line numbers in references this check did not touch may still be off.
 
 ## Global Constraints
 
@@ -116,19 +117,19 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
     - With no `cursor`: the newest `limit` rows of the range. With the `older_cursor` of a response: the next older rows.
     - `older_cursor` is the position of the oldest row returned. It is empty when a page came back shorter than `limit`: nothing older is left.
     - `full_records` returns whole bodies and both attribute maps. Only export uses it (Task 5).
-  - `rpc Context(ContextRequest{string event_id = 1; google.protobuf.Timestamp timestamp = 2; uint32 before = 3; uint32 after = 4;}) returns (ContextResponse{repeated LogRecord before = 1; LogRecord record = 2; repeated LogRecord after = 3;})` at `POST /v1/logs:context`.
-    - `timestamp` is required: the lookup reads one second of one partition (`TimestampTime`, `Timestamp` and `EventId` all equal). An unknown line is `NotFound`.
+  - `rpc Context(ContextRequest{string event_id = 1; google.protobuf.Timestamp timestamp = 2; uint32 before = 3; uint32 after = 4; string node_id = 5; string service_id = 6; string app = 7;}) returns (ContextResponse{repeated LogRecord before = 1; LogRecord record = 2; repeated LogRecord after = 3;})` at `POST /v1/logs:context`.
+    - `timestamp` is required, and the UI sends the row's `node_id`, `service_id` and `app` too: the lookup pins `PmmNodeId`, `PmmServiceId` and `ServiceName` to them as well as `TimestampTime`, `Timestamp` and `EventId`, so it reads one range of the sort key, about one granule, not a whole second of every node (D65). `event_id` is `EventId` in decimal: a JavaScript number can't hold a `UInt64`. An unknown line is `NotFound`.
     - `record` is the clicked line, whole. `before` and `after` are list-shaped, oldest first; each defaults to 50 and is capped at 200.
     - The surrounding lines come from the same log source: the same `pmm.log_source_id` or, for a record without one, the same node, service and app. The query also pins `PmmNodeId`, `PmmServiceId` and `ServiceName` to the line's values, so it reads one range of the sort key, and looks at most 24 hours to each side.
 - **Go:**
   - `type SearchParams struct { Database string; Filters *logsv1.Filters; Limit uint32; Cursor Cursor; Lower time.Time; Full bool }` and `func BuildSearchQuery(p SearchParams) (string, []any, error)` in `query.go`.
     - It reads `<Database>.logs`, as every builder does; no SQL writes `otel` (D46). `main.go` passes the database name and the RPC deadline to the service.
-    - It filters on `TimestampTime`, `PmmNodeId IN {node_ids:Array(String)}`, `PmmServiceId IN {…}`, `ServiceName IN {…}` and `ResourceAttributes['pmm.log_source_id'] IN {…}`.
-    - Severity is a set of `SeverityNumber` ranges taken from the class table. Text is a case-insensitive literal substring match on `Body`, for non-ASCII text too [I: `positionCaseInsensitiveUTF8`; `TestContractSearchTextCaseInsensitive` decides the function, and Task 2b records whether any index helps it].
+    - It filters on `TimestampTime`, `PmmNodeId IN {node_ids:Array(String)}`, `ServiceName IN {…}` and `PmmLogSourceId IN {…}` (D56). A service filter becomes `(PmmNodeId, PmmServiceId) IN {services:Array(Tuple(String, String))}`, each service paired with its node from inventory (`models.FindServicesByIDs`), the shape ADR-18 uses: on its own `PmmServiceId IN` can't use the sort key, whose first column is the node (D65).
+    - Severity is a set of `SeverityNumber` ranges taken from the class table. Text is a case-insensitive literal substring match on `Body`, for non-ASCII text too: `lowerUTF8(Body) LIKE {text:String}`, where the parameter is `%` + the lowercased text with `\`, `%` and `_` escaped + `%`, so the `ngrambf_v1` index on `lowerUTF8(Body)` skips granules (D56). Text shorter than the index's 4-character n-grams still matches, without the index's help.
     - It orders by `Timestamp, RecordNumber, EventId`, descending, and ends with `LIMIT {limit:UInt32} SETTINGS max_execution_time = 30`.
     - A list query selects `substringUTF8(toValidUTF8(Body), 1, 2048)`, with `lengthUTF8(Body) > 2048` as `body_truncated`, and no map column. `SeverityText`, a full query's `Body` and both maps' keys and values go through `toValidUTF8` too: one invalid byte in a proto3 `string` fails the whole response [I: protobuf-go, and the function names; `TestContractSearchLongAndBrokenBodies` decides].
-  - `type Cursor struct { Ns int64; RecordNumber uint64; EventID string }`, base64-JSON encoded by `Encode` and `Decode` in `cursor.go`. A cursor that doesn't decode is `InvalidArgument`.
-    - A page after a cursor adds `(Timestamp, RecordNumber, EventId) < (…)` and `TimestampTime <=` the cursor's second, so the `minmax` index and the partitions bound what it reads.
+  - `type Cursor struct { Ns int64; RecordNumber uint64; EventID uint64 }`, base64-JSON encoded by `Encode` and `Decode` in `cursor.go`. A cursor that doesn't decode is `InvalidArgument`.
+    - A page after a cursor adds `(Timestamp, RecordNumber, EventId) < (…)` and `TimestampTime <=` the cursor's second, so the sort key's time column and the partitions bound what it reads.
     - This is keyset pagination (ADR-04): skipping a count of rows would give duplicates and gaps.
   - **Stepped read.** A page doesn't sort the whole range. `Search` runs the page query with `Lower` 15 minutes below the upper bound (the server's clock when `end` is unset), then 6 hours below, then at `start`, and returns the first result that has `limit` rows, or the last one.
   - Node and service names and types are resolved through `models.FindNodesByIDs` and `models.FindServicesByIDs`, and source labels through `models.FindLogSources` (plan 02), with a 30 s cache.
@@ -140,7 +141,8 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   // Unit tests, no ClickHouse.
   func TestBuildSearchQueryUsesParameters(t *testing.T) { /* Database "logs2", Text "x' OR 1=1 --": the SQL has "FROM logs2.logs", "{text:String}" and "SETTINGS max_execution_time = 30", and neither "?" nor "OR 1=1"; the arguments hold clickhouse.Named("text", "x' OR 1=1 --") */ }
   func TestBuildSearchQueryBoundsByCursor(t *testing.T) { /* TimestampTime <= the cursor's second and tuple <, descending */ }
-  func TestCursorRoundTrip(t *testing.T) { /* Ns above 2^53 and RecordNumber = MaxUint64 survive Encode/Decode */ }
+  func TestBuildSearchQueryPairsServicesWithNodes(t *testing.T) { /* a service filter of s1 (on n1) and s2 (on n2) gives (PmmNodeId, PmmServiceId) IN {services} with [(n1,s1),(n2,s2)] and no bare PmmServiceId condition */ }
+  func TestCursorRoundTrip(t *testing.T) { /* Ns above 2^53, and RecordNumber and EventID = MaxUint64, survive Encode/Decode */ }
   func TestSearchRejectsBadCursor(t *testing.T) { /* "abc" → InvalidArgument */ }
   func TestSearchRejectsMissingOrLongRange(t *testing.T) { /* no start → InvalidArgument; 32 days → InvalidArgument; no end → no upper TimestampTime bound */ }
   func TestSearchDeadline(t *testing.T) { /* a 50 ms deadline, and a first query that blocks until its context ends: DeadlineExceeded with the message, no second step */ }
@@ -151,12 +153,13 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   func TestSearchResolvesNames(t *testing.T) { /* node_id, service_id, log_source_id → names, service_type and source label from the inventory mocks */ }
   func TestContextRequiresTimestamp(t *testing.T) { /* … */ }
   func TestContextUnknownEventIsNotFound(t *testing.T) { /* … */ }
+  func TestContextPinsTheLinesKey(t *testing.T) { /* the lookup's SQL binds the request's node_id, service_id and app to PmmNodeId, PmmServiceId and ServiceName */ }
 
   // contract_test.go: a real ClickHouse, through oteltest.NewContractDB; these run in otelcol.yml.
   func TestContractSearchPages(t *testing.T) { /* 500 rows over 3 timestamps, half of them journald rows (RecordNumber 0), which only EventId orders; limit 37: walk older to the end, with OPTIMIZE TABLE <db>.logs FINAL between pages; each row exactly once. A row stamped an hour ahead comes back without end, not with end = now */ }
   func TestContractSearchOrdersTiesByRecordNumber(t *testing.T) { /* 5 lines of one file, same timestamp, record numbers 1..5, inserted shuffled: Search returns 5..1, Context returns 1..5 */ }
   func TestContractSearchHostileValues(t *testing.T) { /* bodies and ids holding % _ ' \ ? {x:String} "; DROP TABLE logs" NUL newline: each is found by itself and only by itself, the table keeps its row count, and the reader's queries in system.query_log (the fixture's INSERT runs as the admin) show none of the values */ }
-  func TestContractSearchTextCaseInsensitive(t *testing.T) { /* "error" finds "ERROR"; "ошибка" finds "ОШИБКА"; a body with invalid UTF-8 doesn't fail the query */ }
+  func TestContractSearchTextCaseInsensitive(t *testing.T) { /* "error" finds "ERROR"; "ошибка" finds "ОШИБКА"; "50%_off" finds only the literal text, not "50xyoff"; a body with invalid UTF-8 doesn't fail the query */ }
   func TestContractSearchLongAndBrokenBodies(t *testing.T) { /* a body of 3,000 two-byte characters, and a body and an attribute value with the bytes 0xFF 0xFE: Search, with and without full_records, and Context return them, proto.Marshal accepts each response, the list body is 2,048 characters with body_truncated, and paging goes on past both rows */ }
   func TestContractSearchSteppedEqualsSingle(t *testing.T) { /* sparse and dense fixtures: the stepped read returns the rows one query over the whole range returns */ }
   func TestContractSourceFilter(t *testing.T) { /* a file source with rows under error.log and error.log.1, and a journald source with no log.file.path: filtering by each log_source_id returns that source's rows, all of them */ }
@@ -182,7 +185,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
 - **Histogram:**
   - `rpc Histogram(HistogramRequest{Filters filters = 1;}) returns (HistogramResponse{uint32 interval_seconds = 1; repeated HistogramBucket buckets = 2;})` at `POST /v1/logs:histogram`.
   - `message HistogramBucket { google.protobuf.Timestamp start = 1; map<string,uint64> counts = 2; }`. `counts` is keyed by the class's enum name. Buckets without rows are left out; the chart draws them as zero.
-  - `func HistogramInterval(rangeDur time.Duration) time.Duration` returns the smallest of 1s, 5s, 10s, 30s, 1m, 5m, 10m, 30m, 1h, 3h, 6h, 12h and 24h that the range holds at most 119 times. Buckets start at multiples of the interval in UTC (`toStartOfInterval` [I: `TestContractHistogram` checks it]), so an unaligned range has one more, and its first and last bucket count only rows inside the range.
+  - `func HistogramInterval(rangeDur time.Duration) time.Duration` returns the smallest of 1s, 5s, 10s, 30s, 1m, 5m, 10m, 30m, 1h, 3h, 6h, 12h and 24h that the range holds at most 119 times. Buckets start at multiples of the interval in UTC: `toStartOfInterval(TimestampTime, INTERVAL <n> SECOND, 'UTC')`, because without the third argument hour and day intervals align in the server's time zone (D65) [I: `TestContractHistogram` checks it], so an unaligned range has one more, and its first and last bucket count only rows inside the range.
 - **Facets:**
   - `rpc Facets(FacetsRequest{Filters filters = 1;}) returns (FacetsResponse{repeated FacetValue nodes = 1; repeated FacetValue services = 2; repeated FacetValue apps = 3; repeated FacetValue sources = 4; repeated FacetValue severities = 5;})` at `POST /v1/logs:facets`.
   - `message FacetValue { string value = 1; string label = 2; uint64 count = 3; }`.
@@ -228,15 +231,16 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - a page open over 7 days: every query under 10 s;
   - nothing reaches the RPC deadline.
 - **Also recorded:**
-  - `EXPLAIN indexes = 1` of the first page: whether partitions and the `minmax` index on `TimestampTime` prune it;
+  - `EXPLAIN indexes = 1` of the first page and of the rare-word search: whether partitions, the sort key's time column and the `ngrambf_v1` index prune them, measured after `OPTIMIZE TABLE … FINAL`, since unmerged parts read fewer rows and flatter the result;
   - whether ClickHouse reads `Body` only for the rows it returns [I: lazy materialization], with the list query's cut body;
-  - what the source count costs: it reads `ResourceAttributes` for every row in range;
+  - what the source count costs: it reads `PmmLogSourceId` for every row in range;
+  - the `ngrambf_v1` index's size on disk (`system.data_skipping_indices`) against `Body`'s, and how many granules it skips, also when the table holds multi-line records of up to 1 MiB (D61): one such record can fill a granule's 64 KiB filter, so the index can't skip that granule;
   - whether a query whose HTTP request was aborted leaves `system.processes`.
 
 - [ ] **Step 1: Load the table** on a development VM running a Feature Build of Tasks 1 and 2. First raise `otel.logs_retention_days` and `otel.max_disk_gb` so that the cleaner (plan 01, Task 10) drops nothing, and after the load check that `count()` is 100 million. Then run `TestExplorerQueryCost`.
 - [ ] **Step 2: Record the numbers** in the PR description and on PMM-15592.
 - [ ] **Step 3: Act on a miss before Task 3 starts.** Each has one remedy:
-  - the source count is over budget: plan 01's chain gains a migration with `PmmLogSourceId LowCardinality(String) MATERIALIZED ResourceAttributes['pmm.log_source_id']`, and the builder uses it;
+  - the text index is larger than a third of `Body`, or skips little: plan 01's chain gains a migration that drops it and adds it again with another `GRANULARITY`;
   - a 7-day page open is over budget: the page's quick ranges stop at 24 hours, and longer ranges are absolute only;
   - the first page is over budget: shorten the first step of the stepped read;
   - an aborted request keeps running: `Search`, `Histogram` and `Facets` cancel on the gateway's context, with a test.
@@ -252,7 +256,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - `pages/logs/LogsExplorer.tsx`, `LogsExplorer.constants.ts`, `LogsExplorer.messages.ts`, `LogsExplorer.test.tsx`, and `LogsExplorer.utils.ts` with its test
   - `pages/logs/filters/LogsFilters.tsx` and `LogsFilters.test.tsx`
 - Modify:
-  - `ui/apps/pmm/src/router.tsx`: route `logs`, next to `rta` (:136)
+  - `ui/apps/pmm/src/router.tsx`: route `logs`, next to `rta` (:151)
   - `ui/apps/pmm/src/types/settings.types.ts`: `otel: OtelSettings` in `Settings`, unless plan 03, Task 1 has added it already; the page reads `collectorEnabled` from it
   - `ui/apps/pmm/src/contexts/navigation/navigation.constants.ts`: `NAV_LOGS`, next to `NAV_RTA` (:463), with url `${PMM_NEW_NAV_PATH}/logs`. Where the item is placed it gets the `<PreviewChip level="tech" />` badge (the pattern at `navigation.utils.tsx:370`) and is shown to Admins only.
 
@@ -263,7 +267,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
     - `getNextPageParam` returns the last page's `olderCursor`, or `undefined` when it is empty or five pages are loaded: the page holds at most 1,000 rows;
     - `refetchOnWindowFocus: false`, so rows don't move under the reader.
   - `useLogsHistogram(filters)` with key `['logs:histogram', filters]`, and `useLogsFacets(filters)` with key `['logs:facets', filters]`.
-  - `useLogsContext(ref)` with key `['logs:context', ref]`, enabled only while the details pane is open. `ref` is `{ eventId, timestamp }`, both strings as received.
+  - `useLogsContext(ref)` with key `['logs:context', ref]`, enabled only while the details pane is open. `ref` is `{ eventId, timestamp, nodeId, serviceId, app }`, all strings as received from the row (D65).
   - A relative range stays relative in the key and is resolved to `start` and `end` inside the query function.
 - **URL state.** The page calls `useTableUrlState({ paramPrefix: 'logs', sync: { sort: false, pagination: false } })` once. Every filter is a column filter of the lines table, and the text is its global filter:
 
@@ -405,10 +409,10 @@ A dashboard runs inside the Grafana iframe, so a plain link to `/pmm-ui/logs` wo
   - `ui/apps/pmm/src/components/redirect/LogsRedirect.tsx` and its test, following `InventoryRedirect.tsx`
   - `dashboards/misc/test_logs_links.py` (`unittest`)
 - Modify:
-  - `ui/apps/pmm/src/router.tsx`: a fallback route `graph/logs` with `<LogsRedirect />`, next to `graph/inventory/*` (:284)
-  - `ui/apps/pmm/src/contexts/grafana/grafana.utils.ts`: `'/graph/logs'` in `MIGRATED_GRAFANA_PATHS` (:13-19), so the iframe stays hidden
+  - `ui/apps/pmm/src/router.tsx`: a fallback route `graph/logs` with `<LogsRedirect />`, next to `graph/inventory/*` (:299)
+  - `ui/apps/pmm/src/contexts/grafana/grafana.utils.ts`: `'/graph/logs'` in `MIGRATED_GRAFANA_PATHS` (:13-20), so the iframe stays hidden
   - `ui/apps/pmm/src/pages/inventory/Inventory.utils.ts`: `getServiceLogsUrl`, built on `getLogsUrl` (Task 3)
-  - `ui/apps/pmm/src/pages/inventory/services/Services.tsx`: a "Logs" item in `renderRowActionMenuItems` (:137-189), next to the dashboard and QAN items; `Services.messages.ts` and `Services.test.tsx`
+  - `ui/apps/pmm/src/pages/inventory/services/Services.tsx`: a "Logs" item in `renderRowActionMenuItems` (:138-190), next to the dashboard and QAN items; `Services.messages.ts` and `Services.test.tsx`
   - the service summary dashboards `dashboards/dashboards/MySQL/MySQL_Instance_Summary.json`, `PostgreSQL/PostgreSQL_Instance_Summary.json` and `MongoDB/MongoDB_Instance_Summary.json`, and `OS/Node_Summary.json`: a link "Logs" to `/graph/logs?service_id=${service_id}&from=${__from:date:iso}&to=${__to:date:iso}`, or `node_id=${node_id}` from Node Summary. All four have those variables.
 
 **Interfaces:**
