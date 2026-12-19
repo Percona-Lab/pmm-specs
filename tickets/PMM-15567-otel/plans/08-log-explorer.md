@@ -27,7 +27,7 @@
 
 It can run in parallel with plan 03 once plan 03, Task 1 has merged.
 
-**Code base:** re-checked against percona/pmm `main` at `5be40ed6d3`. Line numbers in references this check did not touch may still be off.
+**Code base:** re-checked against percona/pmm `main` at `5be40ed6d3`; the UI citations of `router.tsx`, `grafana.utils.ts` and `Services.tsx` against `c15d6f6c88`. Line numbers in references this check did not touch may still be off.
 
 ## Global Constraints
 
@@ -254,7 +254,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - `pages/logs/LogsExplorer.tsx`, `LogsExplorer.constants.ts`, `LogsExplorer.messages.ts`, `LogsExplorer.test.tsx`, and `LogsExplorer.utils.ts` with its test
   - `pages/logs/filters/LogsFilters.tsx` and `LogsFilters.test.tsx`
 - Modify:
-  - `ui/apps/pmm/src/router.tsx`: route `logs`, next to `rta` (:136)
+  - `ui/apps/pmm/src/router.tsx`: route `logs`, next to `rta` (:151)
   - `ui/apps/pmm/src/types/settings.types.ts`: `otel: OtelSettings` in `Settings`, unless plan 03, Task 1 has added it already; the page reads `collectorEnabled` from it
   - `ui/apps/pmm/src/contexts/navigation/navigation.constants.ts`: `NAV_LOGS`, next to `NAV_RTA` (:463), with url `${PMM_NEW_NAV_PATH}/logs`. Where the item is placed it gets the `<PreviewChip level="tech" />` badge (the pattern at `navigation.utils.tsx:370`) and is shown to Admins only.
 
@@ -407,10 +407,10 @@ A dashboard runs inside the Grafana iframe, so a plain link to `/pmm-ui/logs` wo
   - `ui/apps/pmm/src/components/redirect/LogsRedirect.tsx` and its test, following `InventoryRedirect.tsx`
   - `dashboards/misc/test_logs_links.py` (`unittest`)
 - Modify:
-  - `ui/apps/pmm/src/router.tsx`: a fallback route `graph/logs` with `<LogsRedirect />`, next to `graph/inventory/*` (:284)
-  - `ui/apps/pmm/src/contexts/grafana/grafana.utils.ts`: `'/graph/logs'` in `MIGRATED_GRAFANA_PATHS` (:13-19), so the iframe stays hidden
+  - `ui/apps/pmm/src/router.tsx`: a fallback route `graph/logs` with `<LogsRedirect />`, next to `graph/inventory/*` (:299)
+  - `ui/apps/pmm/src/contexts/grafana/grafana.utils.ts`: `'/graph/logs'` in `MIGRATED_GRAFANA_PATHS` (:13-20), so the iframe stays hidden
   - `ui/apps/pmm/src/pages/inventory/Inventory.utils.ts`: `getServiceLogsUrl`, built on `getLogsUrl` (Task 3)
-  - `ui/apps/pmm/src/pages/inventory/services/Services.tsx`: a "Logs" item in `renderRowActionMenuItems` (:137-189), next to the dashboard and QAN items; `Services.messages.ts` and `Services.test.tsx`
+  - `ui/apps/pmm/src/pages/inventory/services/Services.tsx`: a "Logs" item in `renderRowActionMenuItems` (:138-190), next to the dashboard and QAN items; `Services.messages.ts` and `Services.test.tsx`
   - the service summary dashboards `dashboards/dashboards/MySQL/MySQL_Instance_Summary.json`, `PostgreSQL/PostgreSQL_Instance_Summary.json` and `MongoDB/MongoDB_Instance_Summary.json`, and `OS/Node_Summary.json`: a link "Logs" to `/graph/logs?service_id=${service_id}&from=${__from:date:iso}&to=${__to:date:iso}`, or `node_id=${node_id}` from Node Summary. All four have those variables.
 
 **Interfaces:**
