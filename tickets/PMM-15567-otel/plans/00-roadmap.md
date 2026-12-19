@@ -137,6 +137,7 @@ A refused discovery is an empty `LogDiscoveryResponse` with a gRPC status, never
 | `AddLogParserPreset` / `ChangeLogParserPreset` / `RemoveLogParserPreset` | `POST …`, `PUT …/{preset_id}`, `DELETE …/{preset_id}` | 02 |
 | `ListLogSources` / `AddLogSource` / `RemoveLogSources` | `GET /v1/otel/log-sources`, `POST /v1/otel/log-sources`, `POST /v1/otel/log-sources:remove` | 02 |
 | `DiscoverLogSources` | `POST /v1/otel/log-sources:discover` | 04 |
+| `CollectDefaultLogs` | `POST /v1/otel/log-sources:collectDefault` | 04 |
 | `SuggestLogParserPreset` | `POST /v1/otel/log-sources/{log_source_id}:suggestPreset` | 04 |
 | `ChangeTracesReceiver` | `POST /v1/otel/traces-receiver` | 05 |
 

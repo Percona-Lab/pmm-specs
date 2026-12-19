@@ -19,7 +19,7 @@
 **Depends on:**
 - plan 01 (settings, status, purge);
 - plan 02 (preset and source API, statuses, self-metrics);
-- Task 4b only: plan 04, Task 3 (`collection_requests` in `ListLogSourcesResponse`).
+- Tasks 4b and 4c only: plan 04, Task 3 (`collection_requests` in `ListLogSourcesResponse`, `CollectDefaultLogs` and `DiscoverLogSources`).
 
 **Code base:** re-checked against percona/pmm `main` at `5be40ed6d3`. Line numbers in references this check did not touch may still be off.
 
@@ -197,6 +197,30 @@ Only this task needs plan 04, Task 3 (`collection_requests`).
 - [ ] **Step 3: Implement** the rows.
 - [ ] **Step 4: Run them again.** Same command, then `cd ui && make format-check lint check-types test`. Expected: PASS. Then on a Feature Build: add a MySQL service while its database is stopped, and see the request in the table with its reason; start the database, and within one retry interval the row becomes a source.
 - [ ] **Step 5: Commit.** `git add ui/apps/pmm/src/pages/settings/components/otel/sources ui/apps/pmm/src/hooks/api`, then `git commit -s -m "PMM-15574 Show pending log discovery in the UI"`.
+
+### Task 4c: Offer log collection to existing services (D2)
+
+Needs plan 04, Task 3 (`CollectDefaultLogs`, `DiscoverLogSources`).
+
+**Files:**
+- Create: `ui/apps/pmm/src/pages/settings/components/otel/CollectDefaultLogsDialog.tsx` and its test
+- Modify:
+  - `ui/apps/pmm/src/api/otel.ts`, `ui/apps/pmm/src/hooks/api/useOtel.ts` and `useOtel.test.tsx`: `collectDefaultLogs({ dryRun, decline })` and `useCollectDefaultLogs`, and `discoverLogSources({ serviceId, kinds })` and `useDiscoverLogSources`
+  - `ui/apps/pmm/src/pages/settings/components/otel/OtelSettingsForm.tsx` (Task 2) and its test
+  - `ui/apps/pmm/src/pages/inventory/Services.tsx` (`renderRowActionMenuItems`) and its test
+
+**Interfaces:**
+- **The offer.** After an Apply that turns `collectorEnabled` on succeeds, the form calls `collectDefaultLogs({ dryRun: true })`. When `answered` is false and `serviceIds` isn't empty, `CollectDefaultLogsDialog` asks "Collect the error logs of N existing database services?", lists their names (from the inventory hook), and says that slow and general logs stay off and that `pmm-admin update … --collect-logs=none` stops a service later. "Collect" calls `collectDefaultLogs({})`, "Not now" calls `collectDefaultLogs({ decline: true })`; either way the dialog doesn't come back. Closing it without a choice asks again on the next Apply that turns OTEL on.
+- **The per-service action.** For a MySQL, PostgreSQL or MongoDB service, the Inventory row menu has "Collect logs", which calls `discoverLogSources({ serviceId, kinds })` with D2's default kinds (MySQL `error`, the others `log`) and shows the returned request's state and reason in a toast. It is hidden while OTEL is off.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `offers default logs once`: turning OTEL on with a dry run that returns two services and `answered: false` shows the dialog with both names; "Collect" sends `{}`; with `answered: true` no dialog opens.
+  - `declines the offer`: "Not now" sends `{ decline: true }` and closes the dialog.
+  - `collects one service's logs` (`Services.test.tsx`): the action on a MySQL row sends `kinds: ['error']`, on a PostgreSQL row `['log']`; it isn't offered on a ProxySQL row, nor while OTEL is off.
+- [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/settings/components/otel src/pages/inventory src/hooks/api/useOtel.test.tsx`. Expected: FAIL.
+- [ ] **Step 3: Implement** the dialog, the hooks and the row action.
+- [ ] **Step 4: Run them again.** Same command, then `cd ui && make format-check lint check-types test`. Expected: PASS. Then plan 04, Task 4's upgrade check on a Feature Build.
+- [ ] **Step 5: Commit.** `git add ui/apps/pmm/src`, then `git commit -s -m "PMM-15574 Offer log collection to existing services"`.
 
 ### Task 7: Collector health dashboard and alert templates
 
