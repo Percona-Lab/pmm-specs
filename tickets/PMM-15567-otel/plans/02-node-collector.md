@@ -346,7 +346,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `func EnsureOtelCollector(q *reform.Querier, pmmAgentID string) (*Agent, error)`, the only code that creates a collector row.
     - It locks the pmm-agent's row with `FindAgentByIDForUpdate` (`managed/models/agent_helpers.go:425-443`), then looks for that pmm-agent's `otel-collector` and returns it, or creates it with `CreateAgent`. A second transaction waits on the lock and then finds the first one's row, so both succeed. The partial unique index (Task 1) stays as the backstop.
     - The row has `pmm_agent_id`, `node_id` set to the pmm-agent's `runs_on_node_id`, and no `service_id` or `runs_on_node_id`: the check `node_id_or_service_id_for_non_pmm_agent` (`managed/models/database.go:314-315`) needs exactly one of node and service, and `MergeLabels` needs the node for the scrape labels (Task 9).
-    - `ExporterOptions.PushMetrics` is true when the pmm-agent has a `vmagent` row, as every client node has, so the node's own vmagent scrapes the collector on loopback (Task 9). It is false on a PMM Server node with the internal VictoriaMetrics, which has no vmagent (`managed/services/agents/registry.go:532-535`).
+    - `ExporterOptions.PushMetrics` is false on every PMM Server node (`isServerNode`, below), and true on every other node, whose own vmagent scrapes the collector on loopback (Task 9). A server node's scrape config is `buildVMConfig`, which takes only agents without `push_metrics` (`managed/services/victoriametrics/victoriametrics.go:436`), as the node's own `node_exporter` is. So the rule can't follow whether the pmm-agent has a `vmagent` row: with an external VictoriaMetrics, as in pmm-ha (`PMM_VM_URL`), every server pod's pmm-agent has one (`managed/services/agents/registry.go:532-535`), and a collector with `push_metrics` there would be scraped by nothing.
   - `func UpsertLogSource(q *reform.Querier, p UpsertLogSourceParams) (*LogSource, bool, error)` (the bool means "created"), with `UpsertLogSourceParams{ PMMAgentID string; Kind string; Path string; Units []string; PresetName string; ServiceID string; AppName string; Discovery string; TimeZone *string; CustomLabels *map[string]string }`. A nil `CustomLabels` keeps the stored labels, and a nil `TimeZone` the stored zone.
     - It calls `EnsureOtelCollector`.
     - It rejects a `ServiceID` whose `node_id` differs from the pmm-agent's `runs_on_node_id` with `InvalidArgument` "service %s runs on node %s, not on this node".
@@ -368,7 +368,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 - [ ] **Step 1: Write the failing tests.**
   - `log_source_helpers_test.go` (`testdb.Open`, because the tests cover foreign keys, unique and check constraints):
     - `TestUpsertLogSourceOwners`: a file source, a journald source, an app source and a service-bound source on one node give one collector agent, with 4 rows and the right owner columns. The collector row has the pmm-agent's node as `node_id`, a nil `service_id` and a nil `runs_on_node_id`.
-    - `TestEnsureOtelCollectorPushMetrics`: true for a pmm-agent with a `vmagent` row, false for one without.
+    - `TestEnsureOtelCollectorPushMetrics`: true for a client node's pmm-agent; false for a PMM Server node's, with and without a `vmagent` row (an HA pod has one).
     - `TestUpsertLogSourceLastPresetWins`: the second call changes the preset; with nil `CustomLabels` the stored labels stay, and with an empty map they are cleared.
     - `TestUpsertLogSourceKeepsDiscovery`: a row with `discovery: "postgresql"`, a service and `time_zone: "Europe/Prague"` is upserted again with another preset and an empty `Discovery`, `ServiceID` and `TimeZone`. The preset changes; `discovery`, `service_id` and `time_zone` don't. The same call with an `AppName` returns `AlreadyExists`.
     - `TestUpsertLogSourceRejectsForeignService`, asserting that the error contains both node ids.
@@ -789,7 +789,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `hclog`: `2026-10-11T10:00:00.000Z [INFO]  nomad: message`;
     - `ansible`: `recombine` on `PLAY [`, `TASK [` and `PLAY RECAP`; severity from `fatal:` / `failed:` (error), `changed:` / `ok:` (info).
   - `func (r *Registry) ensureServerOtelCollector(q *reform.Querier, pmmAgentID string, v *version.Parsed) error`. It seeds each default once, and leaves it alone for as long as its component runs, so an admin's changes stay:
-    - It calls `EnsureOtelCollector`, and keeps the row's `push_metrics` in line with whether the pmm-agent has a `vmagent` row (Task 3b).
+    - It calls `EnsureOtelCollector`, and keeps the row's `push_metrics` in line with Task 3b's rule.
     - `server_log_source_seeds.files` records the defaults this collector was given.
     - A default whose `When` holds and whose file is not recorded is created, unless a source with that path already exists, and its file is recorded. This also gives an upgraded install a default that a new release adds.
     - A recorded default whose `When` holds is neither created nor changed. An admin who changed its preset keeps the change, and an admin who removed the source doesn't get it back.
@@ -833,13 +833,13 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 **Interfaces:**
 - Consumes `OtelCollector.listen_port`, which pmm-agent reserves from its port range in Task 7, and the collector row's `push_metrics` and `node_id` (Task 3b).
 - **Who scrapes the collector.** Its telemetry endpoint listens on loopback only, so the scraper must be on the same host:
-  - **`push_metrics` true** (every client node): the row lands in that node's own vmagent config (`FindAgentsForScrapeConfig`, `managed/models/agent_helpers.go:656-684`), where the host is `127.0.0.1` (`prometheus.go:131-132`).
-  - **`push_metrics` false** (a PMM Server node with the internal VictoriaMetrics): PMM Server scrapes the pmm-agent's node address (:133-138), which is `127.0.0.1` for its own node. In HA the existing rule skips agents on other server pods (:152-159).
+  - **`push_metrics` true** (every node that isn't a PMM Server node): the row lands in that node's own vmagent config (`FindAgentsForScrapeConfig`, `managed/models/agent_helpers.go:656-684`), where the host is `127.0.0.1` (`prometheus.go:131-132`).
+  - **`push_metrics` false** (every PMM Server node, also in HA with an external VictoriaMetrics): PMM Server scrapes the pmm-agent's node address (:133-138), which is `127.0.0.1` for its own node. In HA the existing rule skips agents on other server pods (:152-159).
   - The target's host always comes from `s.host`; nothing hard-codes `127.0.0.1`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestScrapeConfigOtelCollector`: a collector row with `push_metrics` and port 42001 appears in the vmagent config built for its pmm-agent, with target `127.0.0.1:42001`, path `/metrics` and the three labels, and not in PMM Server's own config.
-  - `TestScrapeConfigOtelCollectorOnServerNode`: a collector row without `push_metrics`, on the PMM Server node, appears in PMM Server's own config with target `127.0.0.1:<port>`.
+  - `TestScrapeConfigOtelCollectorOnServerNode`: a collector row without `push_metrics`, on the PMM Server node, appears in PMM Server's own config with target `127.0.0.1:<port>`; the same with an HA pod's pmm-agent that has a `vmagent` row.
   - `TestScrapeConfigOtelCollectorWithoutProcess`: a row with port 0 gives no scrape config, and a row with port 42001 gives none while OTEL is off. A row with port 42001 gives the same scrape config with status `RUNNING`, `STARTING` and `WAITING`, so a status change never changes vmagent's config.
   - `TestInternalScrapeOtelServer` asserts `127.0.0.1:4319` when OTEL is enabled and no such job when it is disabled.
 - [ ] **Step 2: Run them.** `cd managed && go test ./services/victoriametrics/ -run Otel`. Expected: FAIL.
