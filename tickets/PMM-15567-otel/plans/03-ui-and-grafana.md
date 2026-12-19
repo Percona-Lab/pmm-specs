@@ -157,7 +157,7 @@ The UI adds and removes sources, and changes a source's preset through `AddLogSo
   - time zone: optional, for file sources, an IANA name from `Intl.supportedValuesOf('timeZone')`; empty reads a time with no zone in the collector's zone (D62).
 
   Submit calls `addLogSource({ nodeId, … })`.
-- **Change preset** opens the same dialog with node, kind, path and owner shown read-only and the preset and time zone editable. Submit calls `addLogSource` with the row's `pmmAgentId`, `kind`, `path`, owner, the new `presetName` and `timeZone`.
+- **Change preset** opens the same dialog with node, kind, path and owner shown read-only and the preset and time zone editable. Submit calls `addLogSource` with the row's `pmmAgentId`, `kind`, `path`, owner, the new `presetName` and `timeZone`, which is sent even when empty, so clearing the field clears the zone.
 
 - [ ] **Step 1: Write the failing tests.**
   - `renders source state reason`: a row with state `LOG_SOURCE_STATE_NOT_ALLOWED` and the reason "path /opt/x is not under an allowed path" shows both.
