@@ -291,7 +291,7 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - logs and traces are readable by Admins only until plan 06's setting is turned on.
 - **Limits:**
   - nginx body limit 10 MB;
-  - the server exporter batches up to 10,000 records or 5 s, after the disk queue, and it retries a batch for an hour; pmm-managed stops it after 30 minutes of an unreachable ClickHouse, so an outage doesn't drop batches, but a ClickHouse that accepts the probe and keeps failing inserts, or one that flaps, can make a batch reach the hour and be dropped and counted (D48, D59); the queue is sized in bytes at a tenth of `max_disk_gb`;
+  - the server exporter batches up to 10,000 records or 5 s, after the disk queue, and it retries a batch for an hour; pmm-managed stops it after 30 minutes of an unreachable ClickHouse, so an outage doesn't drop batches, but a ClickHouse that accepts the probe and keeps failing inserts, or one that flaps, can make a batch reach the hour and be dropped and counted (D48, D59); the queue is 1 GiB on PMM Server's `/srv`, independent of `max_disk_gb` (D66);
   - client sending queue on disk, 1024 MiB by default;
   - retention 7 d; watermark 80 %.
 - **Supply chain:** the collector is built with OCB from pinned versions, with only these components:
