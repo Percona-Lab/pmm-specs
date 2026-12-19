@@ -217,7 +217,7 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 | `OtelMaxDiskGBDefault` | `10` (provisional until PMM-15592) |
 | `OtelDiskWatermarkPercentDefault` | `80` |
 
-- **Env:** `PMM_ENABLE_OTEL`. Helm: `otel.enabled`, with no default; the chart renders the variable only when it is set.
+- **Env:** `PMM_ENABLE_OTEL`, and `PMM_OTEL_LOGS_RETENTION_DAYS`, `PMM_OTEL_MAX_DISK_GB` and `PMM_OTEL_DISK_WATERMARK_PERCENT`; each one set locks its setting in the UI and API, as `PMM_ENABLE_OTEL` does (D67). Helm: `otel.enabled`, with no default, and `otel.logsRetentionDays`, `otel.maxDiskGB` and `otel.diskWatermarkPercent`; the chart renders a variable only when its value is set.
 
 **ClickHouse**
 - Database `otel`. The name comes from `PMM_CLICKHOUSE_OTEL_DATABASE` (flag `--clickhouse-otel-name` in qan-api2 and pmm-managed, D46) and must match `^[A-Za-z_][A-Za-z0-9_]*$`. The built-in users' grants name `otel`; another name is for an external ClickHouse, and `pmm-managed-init` checks the name at container start and refuses any other name with the built-in ClickHouse (D48). Tables `otel.logs` (plan 01), and `otel.traces`, `otel.traces_trace_id_ts`, `otel.traces_service_name` (plan 05). The trace tables are partitioned by day with no TTL; `otel.traces` has `PmmNodeId` only, with sort key `(PmmNodeId, ServiceName, SpanName, toDateTime(Timestamp))`.

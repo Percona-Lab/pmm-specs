@@ -89,7 +89,7 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
   - peak-ui `SwitchInput` with `name="collectorEnabled"`, the label "Collect logs with OpenTelemetry", and a caption that says it starts a collector on PMM Server and on every node that has log sources;
   - it is a form field like the others: it is saved with the form's Apply button (`SettingsSubmitButton`), as `AdvancedSettingsForm.tsx` saves its switches (`onSubmit` at :88-123);
   - on success the form resets to the saved values and `['otel:status']` is invalidated, so the status card shows the collector starting;
-  - on an error the form adds no toast: the axios interceptor already shows the response body's `message` (`api/api.interceptors.ts:49-68`). The form resets to the stored settings (`reset(toFormValues(settings))`), which puts the switch back;
+  - on an error the form adds no toast: the axios interceptor already shows the response body's `message` (`api/api.interceptors.ts:49-68`). That is also how a setting locked by its environment variable reads (`PMM_ENABLE_OTEL` and the three `PMM_OTEL_*` of D67), for example in pmm-ha, where the chart sets them. The form resets to the stored settings (`reset(toFormValues(settings))`), which puts the switch back;
   - the other fields stay editable while the switch is off.
 - The zod schema: `collectorEnabled` is a boolean, `logsRetentionDays` and `tracesRetentionDays` are integers 1–365, `maxDiskGb` is an integer ≥ 1, and `diskWatermarkPercent` an integer 50–95.
 
