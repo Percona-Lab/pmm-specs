@@ -134,8 +134,8 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
 **Interfaces:**
 - Produces the users `otel_writer` and `otel_reader`, both with `password_sha256_hex` of their own name and networks `::1`, `127.0.0.1`, as for the existing `grafana` user (`default-users.xml:121-135`).
-  - `otel_writer`: profile `otel_writer`, `GRANT INSERT ON otel.*`. The profile also sets `max_partitions_per_insert_block` to 400: retention can be 365 days, and one batch of a backfilled file may hold more than the default 100 days [I: the setting's name and default; `TestContractBackfillAcrossManyDays` in Task 8 checks the effect].
-  - `otel_reader`: profile `otel_reader` (`readonly=1`, `max_execution_time` changeable in readonly, the same as the `datasource` profile at `default-users.xml:27-34`), `GRANT SELECT ON otel.*`.
+  - `otel_writer`: profile `otel_writer`, `GRANT INSERT ON otel.logs`: a grant on `otel.*` would also let it write `otel_schema_migrations` (D64). Plan 05 adds its trace tables' grants. The profile also sets `max_partitions_per_insert_block` to 400: retention can be 365 days, and one batch of a backfilled file may hold more than the default 100 days [I: the setting's name and default; `TestContractBackfillAcrossManyDays` in Task 8 checks the effect].
+  - `otel_reader`: profile `otel_reader` (`readonly=1`, `max_execution_time` changeable in readonly, the same as the `datasource` profile at `default-users.xml:27-34`), `GRANT SELECT ON otel.logs` (D64).
   - Both profiles: `max_memory_usage` 1073741824 and `max_execution_time` 60. These values are provisional until PMM-15592.
   - The built-in drop-in grants on the database `otel`; another name is for an external ClickHouse (Task 12).
 - Produces `func checkOtelDatabase(name string, builtIn bool) error` in `pmm-managed-init`, called with `PMM_CLICKHOUSE_OTEL_DATABASE` and `!disableInternalClickhouse` (:64), so a bad name stops the container at start (D48). An empty name passes. A name that does not match `^[A-Za-z_][A-Za-z0-9_]*$` gets `PMM_CLICKHOUSE_OTEL_DATABASE: invalid database name '<name>'`. A name other than `otel` with the built-in ClickHouse, whose users have no grant on it, gets `PMM_CLICKHOUSE_OTEL_DATABASE: the built-in ClickHouse supports only the database 'otel'`.
@@ -148,11 +148,11 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
   Both use `refusePadding`, as `ClickHousePassword` does. The user names are not secrets: `PMM_CLICKHOUSE_OTEL_WRITER_USER` and `PMM_CLICKHOUSE_OTEL_READER_USER`, default `otel_writer` and `otel_reader`, are ordinary flags of pmm-managed (Task 6b; plan 08 for the reader).
 
-- [ ] **Step 1: Write the failing tests.** `qan-api2/otel_users_test.go` is an integration test on the test container. A host connection to `127.0.0.1:19000` reaches ClickHouse from the Docker bridge address, so the loopback-only users are exercised from inside the container with `docker exec`, as `setupDB` already does (`qan-api2/db_test.go:37-42`). `TestOtelUsers` takes `testNode(t, "otel")` (`qan-api2/pmmdb_test.go:83-105`), which drops that database before and after, creates it with a table `otel.users_probe (x UInt8) ENGINE = Memory`, and asserts:
-  - `SHOW GRANTS FOR otel_writer` is exactly `GRANT INSERT ON otel.* TO otel_writer`, and for `otel_reader` exactly `GRANT SELECT ON otel.* TO otel_reader`;
+- [ ] **Step 1: Write the failing tests.** `qan-api2/otel_users_test.go` is an integration test on the test container. A host connection to `127.0.0.1:19000` reaches ClickHouse from the Docker bridge address, so the loopback-only users are exercised from inside the container with `docker exec`, as `setupDB` already does (`qan-api2/db_test.go:37-42`). `TestOtelUsers` takes `testNode(t, "otel")` (`qan-api2/pmmdb_test.go:83-105`), which drops that database before and after, creates it with a table `otel.logs (x UInt8) ENGINE = Memory` and `otel.otel_schema_migrations (x UInt8) ENGINE = Memory`, and asserts:
+  - `SHOW GRANTS FOR otel_writer` is exactly `GRANT INSERT ON otel.logs TO otel_writer`, and for `otel_reader` exactly `GRANT SELECT ON otel.logs TO otel_reader`;
   - `SELECT arrayStringConcat(arraySort(host_ip), ',') FROM system.users WHERE name = ?` is `127.0.0.1,::1` for both;
-  - as `otel_writer`, `INSERT INTO otel.users_probe VALUES (1)` works, and `SELECT count()` from that table and from `pmm_test.metrics` fails with `ACCESS_DENIED` in the output;
-  - as `otel_reader`, `SELECT count() FROM otel.users_probe` prints 1, and an INSERT into it fails with `ACCESS_DENIED`;
+  - as `otel_writer`, `INSERT INTO otel.logs VALUES (1)` works; an INSERT into `otel.otel_schema_migrations`, and `SELECT count()` from `otel.logs` and from `pmm_test.metrics`, fail with `ACCESS_DENIED` in the output;
+  - as `otel_reader`, `SELECT count() FROM otel.logs` prints 1; an INSERT into it, and a SELECT from `otel.otel_schema_migrations`, fail with `ACCESS_DENIED`;
   - `SELECT value FROM system.settings_profile_elements WHERE profile_name = 'otel_writer' AND setting_name = 'max_partitions_per_insert_block'` is `400`.
 
   `clickhouseClientAs(t, user, query)` is a new helper in the same file: it runs `docker exec pmm-clickhouse-test clickhouse client --user <user> --password <user> --query <query>` and returns the combined output and the command's error. The column names of `system.users` and `system.settings_profile_elements` are [I]; the first run of Step 4 shows them.
@@ -603,7 +603,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
 **Interfaces:**
 - Produces:
-  - `rpc GetStatus(GetStatusRequest) returns (GetStatusResponse)` at `GET /v1/otel/status`. The response: `bool collector_enabled = 1; bool collector_running = 2; bool ingest_paused = 3; string ingest_paused_reason = 4; uint64 disk_bytes = 5; float disk_used_percent = 6; string last_error = 7; repeated TopSender top_senders = 8;`, with `message TopSender { string node_id = 1; string node_name = 2; uint64 records = 3; }`.
+  - `rpc GetStatus(GetStatusRequest) returns (GetStatusResponse)` at `GET /v1/otel/status`. The response: `bool collector_enabled = 1; bool collector_running = 2; bool ingest_paused = 3; string ingest_paused_reason = 4; uint64 disk_bytes = 5; float disk_used_percent = 6; string last_error = 7; repeated TopSender top_senders = 8; bool datasource_reads_logs = 9;`, with `message TopSender { string node_id = 1; string node_name = 2; uint64 records = 3; }`.
   - `rpc Purge(PurgeRequest) returns (PurgeResponse)` at `POST /v1/otel:purge`. It truncates exactly the tables in `dataTables`, each with `TRUNCATE TABLE <db>.<table> SETTINGS max_table_size_to_drop = 0` (D42): the server default of 50 GB (`build/ansible/roles/clickhouse/files/default-config.xml:1298-1306`) would refuse a larger table [I: the setting is accepted per query on 26.3; `TestContractCleaner` in Task 10 checks it].
   - `var dataTables = []string{"logs"}` in `managed/services/otel/tables.go`. Plan 05 appends its trace tables in a task of its own (D45). Purge and the cleaner use only this list, so `otel_schema_migrations` is never touched.
   - `type ClickHouse interface` in `deps.go`, with the `QueryRowContext`, `ExecContext` and `QueryContext` methods of `*sql.DB`. The existing ClickHouse client (`main.go:1130`) satisfies it. Its DSN names the QAN database, so every statement here names the otel database explicitly, from `--clickhouse-otel-name` (Task 6b).
@@ -616,6 +616,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     3. "ClickHouse refused <n> inserts in the last 10 minutes: <exception>" (D48), from `SELECT count(), argMax(exception, event_time) FROM system.query_log WHERE event_time > now() - INTERVAL 10 MINUTE AND user = ? AND query_kind = 'Insert' AND exception != ''` for the writer, on a cluster through `clusterAllReplicas` as in Task 10. A failure of this query is ignored: an external ClickHouse may keep no query log [I: Task 1, Step 1, point 7];
     4. "ClickHouse reports no disk for `<db>.logs`", when the disk query's total is 0 (D49);
     5. `Service.LastError()` (Task 6b).
+  - `datasource_reads_logs` (D64): as the Grafana ClickHouse datasource's user (`PMM_CLICKHOUSE_DATASOURCE_USER` and `secrets.ClickHouseDatasourcePassword`, which pmm-managed already holds), `SELECT 1 FROM <db>.logs WHERE 0`. Success means every org member who can query that datasource can read the logs, around `/v1/logs` and ADR-23; it is true then, and false on `ACCESS_DENIED` or any other error. Cached for one minute, as below.
   - `top_senders` (D63): the 5 nodes with the most records over the last hour, `SELECT PmmNodeId, count() FROM <db>.logs WHERE TimestampTime > now() - INTERVAL 1 HOUR GROUP BY PmmNodeId ORDER BY count() DESC LIMIT 5`, with names from `models.FindNodesByIDs`. It is cached for one minute, because the UI polls every 10 s, and a failure leaves the list empty.
   - Every ClickHouse call uses a context with a 10 s timeout.
 
@@ -625,6 +626,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `TestGetStatusReportsRefusedInserts`: the query-log query returns 3 and "Too many partitions"; `LastError` is "ClickHouse refused 3 inserts in the last 10 minutes: Too many partitions". When that query fails, `LastError` is empty.
   - `TestGetStatusWithoutDiskNumbers`: the disk query returns 0 and 0; `DiskUsedPercent` is 0 and `LastError` is "ClickHouse reports no disk for otel.logs".
   - `TestGetStatusReportsMissingSchema`: the schema check returns 0; `LastError` names the database and qan-api2.log, and the probe is not called.
+  - `TestGetStatusDatasourceReadsLogs`: the datasource probe succeeds → true; it fails with `ACCESS_DENIED` → false; a connection error → false.
   - `TestGetStatusTopSenders`: the top-senders query returns two nodes; the response lists them in that order with their names. A second call within a minute runs no such query; one after it does. When the query fails, the list is empty and `LastError` is unchanged.
   - `TestGetStatusUsesTheConfiguredDatabase`: a service built with the database `logs2` binds `logs2` in every query.
   - `TestPurgeTruncatesOnlyDataTables`: expect exactly one statement, `TRUNCATE TABLE otel.logs SETTINGS max_table_size_to_drop = 0`, and nothing else.
@@ -864,10 +866,10 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - **Shards:** the render fails when `otel.enabled` is `true` and `clickhouse.cluster.shards` is above 1, as it does for backups (:13-16): `logs` is not a distributed table, so each shard would hold a part of the logs.
 
 - [ ] **Step 1: Write the failing tests** (`charts/pmm-ha/tests/otel_test.yaml`, helm-unittest, in the style of `tests/clickhouse-user_test.yaml` and `tests/offline-render_test.yaml`):
-  - default values: no `PMM_ENABLE_OTEL` in the StatefulSet; the drop-in has both users with `password_sha256_hex` and the grants on `` `otel`.* ``; the secret `<fullname>-clickhouse-otel` has four keys; the StatefulSet reads the two user names from it, mounts its two password keys at `/etc/pmm-otel` and sets the two `_FILE` variables to those files; here and in every case below, none of its containers has a `PMM_CLICKHOUSE_OTEL_*_PASSWORD` variable;
+  - default values: no `PMM_ENABLE_OTEL` in the StatefulSet; the drop-in has both users with `password_sha256_hex` and the grants on `` `otel`.`logs` ``; the secret `<fullname>-clickhouse-otel` has four keys; the StatefulSet reads the two user names from it, mounts its two password keys at `/etc/pmm-otel` and sets the two `_FILE` variables to those files; here and in every case below, none of its containers has a `PMM_CLICKHOUSE_OTEL_*_PASSWORD` variable;
   - an existing `<fullname>-clickhouse-otel` secret (through `kubernetesProvider`): the drop-in's hash is the SHA-256 of the stored password;
   - `otel.enabled: false` renders `PMM_ENABLE_OTEL` as `"false"`, and `true` as `"true"`;
-  - `pmmEnv.PMM_CLICKHOUSE_OTEL_DATABASE: logs2` puts `` `logs2`.* `` in both grants; `a;b` fails the render;
+  - `pmmEnv.PMM_CLICKHOUSE_OTEL_DATABASE: logs2` puts `` `logs2`.`logs` `` in both grants; `a;b` fails the render;
   - `offlineRender.enabled` without `otel.enabled`: no OTEL drop-in, no `PMM_CLICKHOUSE_OTEL_*` entry anywhere, no chart-managed OTEL secret;
   - `offlineRender.enabled` with `otel.enabled: true`: no chart-managed secret; the drop-in uses `from_env` for both users; the ClickHouse container has both variables from `secret.name`; the StatefulSet takes the user names from values and mounts the two password keys of `secret.name`;
   - `offlineRender.enabled` with `clickhouse.otel.writer.password` set fails the render;
@@ -894,7 +896,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 - Modify:
   - `documentation/docs/admin/security/credentials_as_files.md` (the table at :20-28): the two credentials of Task 2.
   - `documentation/docs/install-pmm/install-pmm-server/deployment-options/docker/env_var.md`: `PMM_ENABLE_OTEL`, `PMM_CLICKHOUSE_OTEL_DATABASE`, and the user and password variables.
-  - `documentation/docs/reference/third-party/clickhouse.md` (:100-116): the XML example of the `grafana` user gets `<grants><query>GRANT SELECT ON pmm.*</query></grants>`, as the built-in user has (`build/ansible/roles/clickhouse/files/default-users.xml`); without a grant list a ClickHouse user has every privilege, and the Grafana datasource would let every org member read `otel.*`. The page says to grant that user nothing on the OTEL database (D57, ADR-23).
+  - `documentation/docs/reference/third-party/clickhouse.md` (:100-116): the XML example of the `grafana` user gets `<grants><query>GRANT SELECT ON pmm.*</query></grants>`, as the built-in user has (`build/ansible/roles/clickhouse/files/default-users.xml`); without a grant list a ClickHouse user has every privilege, and the Grafana datasource would let every org member read `otel.*`. The page says to grant that user nothing on the OTEL database (D57, ADR-23). For two PMM Servers that share one ClickHouse (D46), each sets its own database and its own `PMM_CLICKHOUSE_OTEL_*_USER` names: with the default names, one server's reader would also read the other's logs (D64).
   - `documentation/api/`: the status and purge endpoints, and the `otel` block of the settings (PR template checkbox).
   - `documentation/docs/release-notes/next.md`: one entry per ticket under `## 📈 Improvements`.
 

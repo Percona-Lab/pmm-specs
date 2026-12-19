@@ -327,7 +327,7 @@ So it would have to:
 1. **Ingest:** `"/otlp": admin` in the auth rules. Nobody else can write.
 2. **Read** (ADR-23):
    - Logs are read only through `LogsService`, under the rule `"/v1/logs": admin`.
-   - `LogsService` reads as the `otel_reader` ClickHouse user, which has `SELECT` on `otel.*` only.
+   - `LogsService` reads as the `otel_reader` ClickHouse user, which has `SELECT` on `otel.logs` only (D64).
    - There is no Grafana OTEL datasource and no Logs dashboard.
    - Traces (Phase 2) are read only through `TracesService`, under `"/v1/traces": admin` (D45).
 3. **Content:** a redaction `transform` on the server masks bearer and `glsa_` tokens, `Authorization` headers and `password=` values before they are stored.
@@ -442,6 +442,7 @@ Plan 06 holds the task list. It is a design-level plan, to be re-planned once Ph
 | D61 | What a node's log content can do | The guard also checks each record against its source's own file and rotations, not only the allow-list. pmm-agent caps every `recombine` at 1 MiB and 1,000 lines, and `PatternHash` masks only the first 1,024 characters. It moves filelog's `log.file.*` attributes out of the presets' reach and back, so a parser writing to bare `attributes` can't change them. `container`, `file_output` and `stdout` stay off the operator lists. The node collector runs with `GOMEMLIMIT=160MiB` and `oom_score_adj` 500. `start_at: end` covers only a collector's first poll without checkpoints; later files are read from their start. | Plans 01, 02 |
 | D62 | Time zone of a source | Any source can carry an IANA `time_zone`, set through `AddLogSource` and the UI, and pmm-managed adds it as `location` to the source's `timestamp` operators, as it does for a discovered PostgreSQL log. A line with no zone is otherwise read in the collector's zone, which is UTC in the pmm-client container; the docs say to mount `/etc/localtime` or set the zone. | Plans 02, 03, 04 |
 | D63 | One noisy sender | `/otlp/` limits each sender address to 1 request a second with a burst of 10, and answers 429 beyond, so a node flooding its log backs up into its own queue instead of filling the cap for every node. `GetStatus` lists the 5 nodes with the most records in the last hour. Failed logins and connection lines, which unprivileged actors can cause, are the expected source. | Plans 01, 03 |
+| D64 | ClickHouse grants for OTEL | `otel_writer` and `otel_reader` are granted per table, `otel.logs` (plan 05 adds the trace tables), so the writer can't write `otel_schema_migrations`. Two PMM Servers sharing a ClickHouse use their own user names as well as their own databases. `GetStatus` probes, as the Grafana datasource's user, whether that user can read `<db>.logs`, and the UI warns while it can. | Plans 01, 03, ADR-23 |
 
 **Interview of 2026-10-10:**
 - Every recommendation above was accepted: D1–D14, and D15–D17 as written.
@@ -503,6 +504,7 @@ Plan 06 holds the task list. It is a design-level plan, to be re-planned once Ph
 - D61 was added: limits on what a node's log content can do, and the corrected `start_at` behaviour.
 - D62 was added: a time zone on any log source.
 - D63 was added: a per-sender limit on `/otlp/` and the top senders in the status.
+- D64 was added: per-table grants, distinct user names on a shared ClickHouse, and a warning while the Grafana datasource can read the logs.
 
 ---
 

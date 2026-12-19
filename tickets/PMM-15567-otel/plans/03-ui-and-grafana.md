@@ -94,7 +94,7 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
 - The zod schema: `collectorEnabled` is a boolean, `logsRetentionDays` and `tracesRetentionDays` are integers 1–365, `maxDiskGb` is an integer ≥ 1, and `diskWatermarkPercent` an integer 50–95.
 
   Submit sends only the changed fields under `otel`, so the partial update keeps everything else. `toFormValues` and `toPayload` live in `OtelSettingsForm.utils.ts`.
-- The status card reads `useOtelStatus` with a 10 s `refetchInterval` and shows whether OTEL is on (`collectorEnabled`) and whether the server collector runs (`collectorRunning`), `diskBytes` formatted from `Number(diskBytes)`, `diskUsedPercent`, a warning `Alert` with `ingestPausedReason` when paused, an error `Alert` with `lastError` when it is set, and the top senders of the last hour (`topSenders`: node name and record count), so an Admin sees which node fills the cap (D63).
+- The status card reads `useOtelStatus` with a 10 s `refetchInterval` and shows whether OTEL is on (`collectorEnabled`) and whether the server collector runs (`collectorRunning`), `diskBytes` formatted from `Number(diskBytes)`, `diskUsedPercent`, a warning `Alert` with `ingestPausedReason` when paused, an error `Alert` with `lastError` when it is set, and the top senders of the last hour (`topSenders`: node name and record count), so an Admin sees which node fills the cap (D63). When `datasourceReadsLogs` is true, a warning `Alert` says that the Grafana ClickHouse datasource can read the logs and links to the grant list in the external ClickHouse docs (D64).
 
   Purge asks for confirmation (copy `ServiceNowDisconnect.tsx:71-97`) before calling `usePurgeOtel`.
 
