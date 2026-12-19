@@ -50,7 +50,8 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - the allow-list: its default covers the database packages' log locations only, and how to add a directory for OS and application logs in `pmm-agent.yaml` (D38);
 - a line older than the retention is dropped and counted; one dated more than a day ahead is stored under the time the server received it, with the original in `pmm.original_timestamp`; a line without a timestamp gets the time the node read it (D42, D49, D55);
 - the cap never drops the last three days and never pauses ingest; it raises an alert, and only a disk above the watermark pauses ingest (D55);
-- delivery is at least once: nothing is lost across restarts and while ClickHouse is unreachable for less than the queues hold; a batch ClickHouse rejects is dropped and counted; a retry can store a line twice (D31, D48);
+- how long a node's queue lasts while it can't send: 1 GiB is about 2.5 days at 20 lines a second and about an hour at 1,000, and compaction at start needs as much free space again on the data volume (D60);
+- delivery is at least once: nothing is lost across restarts and while ClickHouse is unreachable for less than the queues hold; a power loss of a node can lose its queue's last writes, and a torn queue file is renamed aside and its records lost (D60); a batch ClickHouse rejects is dropped and counted; a retry can store a line twice (D31, D48);
 - Purge deletes stored logs, not what is still queued;
 - the `docker run` mounts for journald and database logs, and the `pmm-client-data` volume that keeps the collector's checkpoints and queue across container upgrades;
 - a correction of the 3.8.0/3.8.1 statement that PMM accepts no inbound OTel traffic;
