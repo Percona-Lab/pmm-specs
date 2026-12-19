@@ -337,7 +337,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `units` and `custom_labels` are stored like `agents.custom_labels`.
     - `state` holds the proto enum name (`LOG_SOURCE_STATE_COLLECTING`, …), and `state_reason` the agent's text.
     - `discovery` is `""`, `mysql_error`, `mysql_slow`, `mysql_general`, `postgresql`, `mongodb` or `valkey`.
-    - `time_zone VARCHAR NOT NULL` holds an IANA zone name: a discovered PostgreSQL log's, or the one an Admin set on any source (D62); empty otherwise. `AddLogSource` writes it; plan 04, Task 5 reads it, and so needs no `ALTER`.
+    - `time_zone VARCHAR NOT NULL` holds an IANA zone name: a discovered PostgreSQL log's, or the one an Admin set on any source (D62); empty otherwise. `time_zone_set_by_admin BOOLEAN NOT NULL` is true while an Admin's zone is in it, so rediscovery doesn't overwrite it (plan 04, Task 3). `AddLogSource` writes it; plan 04, Task 5 reads it, and so needs no `ALTER`.
   - `api/otel/v1/otel.proto`: the log source RPCs and messages from the roadmap's Public API section.
 
 **Interfaces:**
@@ -353,7 +353,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - It rejects an unknown preset with `NotFound` naming it.
     - It rejects `ServiceID` and `AppName` together with `InvalidArgument`, and a `TimeZone` that `time.LoadLocation` refuses with `InvalidArgument` naming it.
     - Adding the same `(collector, kind, path, units)` again updates the row, so the last preset wins.
-    - On an existing row that has a `discovery`, a call with an empty `Discovery` changes only the preset and, when given, the custom labels and the time zone; `discovery` and `service_id` stay, and so does `time_zone` when the request leaves it unset; an empty one clears it, so an Admin's preset change doesn't turn a discovered source into a hand-added one. With a different owner such a call returns `AlreadyExists`.
+    - On an existing row that has a `discovery`, a call with an empty `Discovery` changes only the preset and, when given, the custom labels and the time zone; `discovery` and `service_id` stay, and so does `time_zone` when the request leaves it unset; a zone sets it with `time_zone_set_by_admin` true, and an empty one clears it with the flag false, which lets discovery set it again, so an Admin's preset change doesn't turn a discovered source into a hand-added one. With a different owner such a call returns `AlreadyExists`.
   - `func RemoveLogSources(q *reform.Querier, f LogSourceFilters) (int, error)` and `func FindLogSources(q *reform.Querier, f LogSourceFilters) ([]*LogSource, error)`, with `LogSourceFilters{ID, NodeID, PMMAgentID, ServiceID, Path string}`. Plan 04, Task 3 makes the `RemoveLogSources` handler also delete a removed discovered source's collection request.
   - Removing a service deletes its sources through the foreign key.
   - `FindLogParserPresets` gains `UsageCount`, a `COUNT` over `log_sources`; removing a preset in use returns `FailedPrecondition` with the count.

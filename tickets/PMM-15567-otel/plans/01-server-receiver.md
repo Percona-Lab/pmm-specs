@@ -329,7 +329,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     - `set(time, Now()) where attributes["pmm.original_timestamp"] != nil`.
 
     A record with no timestamp gets the time the node read it, and no attribute. After that, a record more than one day ahead is stored at the time the server received it, and keeps its own time in the attribute, in Unix nanoseconds.
-  - `filter/retention` (D55), `logs.log_record`: `time < Now() - Duration("<H>h")`. A record older than the logs retention is dropped and counted by the processor's own metric, so every partition stays inside the retention window and an old line is never filed as new.
+  - `filter/retention` (D55), `log_conditions`: `log.time < Now() - Duration("<H>h")`; `logs.log_record` is deprecated at v0.167.0. A record older than the logs retention is dropped and counted by the processor's own metric, so every partition stays inside the retention window and an old line is never filed as new.
   - `transform/redact`, `log_statements`, context `log`:
     - `replace_pattern(body, "(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+", "$$1[REDACTED]")`
     - `replace_pattern(body, "glsa_[A-Za-z0-9_]+", "[REDACTED]")`
@@ -465,7 +465,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     3. Call `Supervisord.UpdateOtelCollector(run)`. This starts or stops the program when the state changed, and the config is already in place when it starts.
     4. If `run`, the config changed and the ini did not: `RestartSupervisedService(ctx, "otel-collector")`.
     5. If `run` and nothing changed: ask `ProgramState(ctx, "otel-collector")`, and restart the program when the answer is a non-nil `false` (STOPPED or FATAL). A nil answer is left alone.
-    6. If `run`, the collector was already running before this call and wasn't started or restarted by it, the probe succeeds, and an earlier call saw it fail with a transient error and didn't restart since: `RestartSupervisedService(ctx, "otel-collector")` once. The exporter reads the table's columns with `DESC TABLE` only at start, and if ClickHouse was down then it never writes `EventName` until it restarts (D56; v0.167.0).
+    6. If `run`, the collector was already running before this call and wasn't started or restarted by it, the probe succeeds, and either an earlier call saw it fail with a transient error and didn't restart since, or this is the first call since pmm-managed started (supervisord starts the collector at boot, possibly before ClickHouse answers; if this first probe fails, the transient-failure branch restarts it later): `RestartSupervisedService(ctx, "otel-collector")` once. The exporter reads the table's columns with `DESC TABLE` only at start, and if ClickHouse was down then it never writes `EventName` until it restarts (D56; v0.167.0).
   - `func (s *Service) LastError() string`: the error of the last `UpdateConfiguration`, or "". `GetStatus` shows it (Task 9).
   - `func (s *Service) Run(ctx context.Context)`: call `reconcile` at start and then every 30 s until `ctx` is done.
   - `func (s *Service) reconcile(ctx context.Context) error` (unexported, so tests drive it without a clock): read the settings, call `UpdateConfiguration`, and, when the effective state `run` differs from the one the previous call saw, call `StateUpdater.RequestStateUpdate(ctx, models.PMMServerAgentID)`. The first call after start only records the state. The id is read at call time: HA setup reassigns that variable (`managed/models/agent_model.go:115-118`).
@@ -476,14 +476,15 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 - [ ] **Step 1: Write the failing tests.** Settings are built explicitly, because `Settings.fillDefaults` is unexported: `enabledSettings()` returns `CollectorEnabled: new(true)`, `LogsRetentionDays: 7`, `TracesRetentionDays: 7`, `MaxDiskGB: 10` and `DiskWatermarkPercent: 80`. `newTestService(t)` builds a `Service` with `newMockSupervisordService(t)`, `newMockSchemaChecker(t)` and `newMockWriterProbe(t)` (each test with enabled settings expects `Check(ctx)` and then `Probe(ctx)` once per pass, returning nil unless it says otherwise), a `Now` that returns a fixed time a test can advance, a `ConfigPath` in `t.TempDir()`, and `testParams` (Task 5) with a `QueueDir` in a second temp directory.
   - `TestUpdateConfigurationFirstEnable`: `UpdateOtelCollector(true)` returns `true`, once. After `UpdateConfiguration`, the config file has mode 0600 and equals `ServerCollectorConfig` of those params with `QueueBytes: 1 << 30` and `LogsRetentionDays: 7`, and `QueueDir` exists.
   - `TestUpdateConfigurationRestartsOnConfigChange`: the file holds `stale`; `UpdateOtelCollector(true)` returns `false`; `RestartSupervisedService(ctx, "otel-collector")` is called once.
-  - `TestUpdateConfigurationUnchangedLeavesRunningProgram`: the file already holds the rendered config; `UpdateOtelCollector` returns `false`; `ProgramState(ctx, "otel-collector")` returns `new(true)`. No restart: the mock has no such expectation, so a call fails the test.
+  - `TestUpdateConfigurationUnchangedLeavesRunningProgram`: the file already holds the rendered config; `UpdateOtelCollector` returns `false`; `ProgramState(ctx, "otel-collector")` returns `new(true)`. The first call restarts it once (step 6, first call since start); a second call doesn't: the mock expects exactly one `RestartSupervisedService`.
   - `TestUpdateConfigurationStartsStoppedProgram`: the same, with `ProgramState` returning `new(false)`; `RestartSupervisedService` is called once.
   - `TestUpdateConfigurationDisabled`: with `CollectorEnabled: new(false)`, and again with enabled settings and `IngestPaused: true`: `UpdateOtelCollector(false)` once, no config file is written, nothing else is called; `Probe` is not called.
   - `TestUpdateConfigurationWaitsForWriter`: enabled settings, and `Probe` returns a ClickHouse exception with code 60 once. `UpdateOtelCollector(false)` is called once, no config file is written, and `UpdateConfiguration` returns an error whose text contains "code: 60". With `Probe` returning nil on the next call, the collector is configured and started.
   - `TestUpdateConfigurationRunsOnTransientProbeError`: with `Probe` returning a connection error (`syscall.ECONNREFUSED`) on the first pass, and `context.DeadlineExceeded` on another, each pass calls `UpdateOtelCollector(true)` and writes the config, so the collector starts and doesn't stop; `LastError` names the error.
   - `TestUpdateConfigurationHysteresis`: with the collector running, `Probe` returns code 60 twice and then nil: no stop. Code 60 three times in a row: `UpdateOtelCollector(false)` on the third call. Then nil once: still stopped; nil again: `UpdateOtelCollector(true)`.
-  - `TestUpdateConfigurationStopsAfterLongOutage`: `Probe` returns `syscall.ECONNREFUSED` on every call, and `Now` advances 10 minutes per call: the collector keeps running through the 30-minute mark and stops on the first call past it.
+  - `TestUpdateConfigurationStopsAfterLongOutage`: `Probe` returns `syscall.ECONNREFUSED` on every call, and `Now` advances 10 minutes per call: the collector keeps running on the calls at 0, 10 and 20 minutes and stops on the call at 30, when the errors have lasted 30 minutes.
   - `TestUpdateConfigurationWaitsForSchema`: `Schema.Check` returns the version error, for a version behind and for a dirty one: a stopped collector isn't started, `Probe` isn't called, and `LastError` is the version message.
+  - `TestUpdateConfigurationRestartsOnceAfterStart`: a new `Service` whose first call's `Probe` returns code 60 makes no restart then, and none on the later successful calls of a running collector; with `Probe` nil on the first call instead, `RestartSupervisedService` is called once, and not on the second call.
   - `TestUpdateConfigurationRestartsAfterOutage`: the config is unchanged and `ProgramState` returns `new(true)`; `Probe` returns `syscall.ECONNREFUSED`, then nil twice. `RestartSupervisedService` is called once, on the first success, and not on the second. After `TestUpdateConfigurationStopsAfterLongOutage`'s stop, the 2-success start calls `UpdateOtelCollector(true)` and no `RestartSupervisedService`.
   - `TestUpdateConfigurationRecordsError`: `UpdateOtelCollector` returns an error; `UpdateConfiguration` returns it wrapped, and `LastError()` is its text; after a successful call `LastError()` is "".
   - `TestReconcileRequestsStateUpdateOnChange`, with `go-sqlmock` for the settings row (`SELECT settings FROM settings`) and, for each pass, the supervisord expectations its state needs: the first `reconcile` reads `{"otel":{"collector_enabled":false}}` and makes no state request; the second reads `{"otel":{"collector_enabled":true}}` and calls `RequestStateUpdate(ctx, models.PMMServerAgentID)` once; a third with the same row makes none; a fourth with `"ingest_paused":true` added calls it once more.
@@ -554,9 +555,9 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `postLogs(t, endpoint, records…) int`: POST OTLP JSON and return the status code. `storedBodies(t, like string) []string`: the distinct `Body` values that match, read as the admin user.
 
 - [ ] **Step 1: Write the tests.** All of them call `t.Parallel()`; each has its own collector, ports, queue directory and database.
-  - `TestContractRedactionAndSchema`: POST one record with the body `contract-<uuid> Authorization: Bearer secret-token-123 password=hunter2 glsa_abc_123 ^anchor$` and resource attributes `pmm.node_id=n1`, `pmm.service_id=s1`. Poll up to 30 s for the row. Assert:
+  - `TestContractRedactionAndSchema`: POST one record with the body `contract-<uuid> Authorization: Bearer secret-token-123 password=hunter2 glsa_abc_123 ^anchor$` and resource attributes `pmm.node_id=n1`, `pmm.service_id=s1`, and the event name `contract.event`. Poll up to 30 s for the row. Assert:
     - the stored body is exactly `contract-<uuid> Authorization: [REDACTED] password=[REDACTED] [REDACTED] ^anchor$`, so `$$1` reached the regexp as `$1`;
-    - `PmmNodeId` is `n1`; `PatternHash` is not zero; `EventId` is not 0 and `EventName` is stored (the exporter inserts named columns, so the `DEFAULT` applies, and it found `EventName` in `DESC TABLE`);
+    - `PmmNodeId` is `n1`; `PatternHash` is not zero; `EventId` is not 0 and `EventName` is `contract.event` (the exporter inserts named columns, so the `DEFAULT` applies, and it found `EventName` in `DESC TABLE`);
     - a TCP connection to `127.0.0.1:4317` is refused;
     - the row arrived at all, which proves the collector logged in with the password above, taken verbatim (Review Focus 2).
 
@@ -617,7 +618,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     4. "ClickHouse reports no disk for `<db>.logs`", when the disk query's total is 0 (D49);
     5. `Service.LastError()` (Task 6b).
   - `datasource_reads_logs` (D64): as the Grafana ClickHouse datasource's user (`PMM_CLICKHOUSE_DATASOURCE_USER` and `secrets.ClickHouseDatasourcePassword`, which pmm-managed already holds), `SELECT 1 FROM <db>.logs WHERE 0`. Success means every org member who can query that datasource can read the logs, around `/v1/logs` and ADR-23; it is true then, and false on `ACCESS_DENIED` or any other error. Cached for one minute, as below.
-  - `top_senders` (D63): the 5 nodes with the most records over the last hour, `SELECT PmmNodeId, count() FROM <db>.logs WHERE TimestampTime > now() - INTERVAL 1 HOUR GROUP BY PmmNodeId ORDER BY count() DESC LIMIT 5`, with names from `models.FindNodesByIDs`. It is cached for one minute, because the UI polls every 10 s, and a failure leaves the list empty.
+  - `top_senders` (D63): the 5 nodes with the most records over the last hour, `SELECT PmmNodeId, count() FROM <db>.logs WHERE TimestampTime > now() - INTERVAL 1 HOUR GROUP BY PmmNodeId ORDER BY count() DESC LIMIT 5`, with names from `models.FindNodesByIDs`. It is cached for one minute, because the UI polls every 10 s, and a failure leaves the list empty. It counts by each record's own time, so a node sending an old backlog doesn't appear; the collector dashboard's queue panel shows that (plan 03, Task 7).
   - Every ClickHouse call uses a context with a 10 s timeout.
 
 - [ ] **Step 1: Write the failing tests** (`grpc_test.go`, with `go-sqlmock` standing in for ClickHouse and for PostgreSQL, and mockery mocks for the probe and supervisord):
@@ -734,6 +735,10 @@ These inputs and conditions are implied by the spec but no task naturally tests 
                   in.Partitions = []Partition{logs("old", 4, 6*gb), logs("tomorrow", -1, 6*gb), logs("later", -2, 1)}
               }),
               drop: []string{"later", "old"},
+          },
+          "the cap may drop the third day back, not the second": {
+              in:   with(func(in *CleanupInput) { in.Partitions = []Partition{logs("d3", 3, 6*gb), logs("d2", 2, 6*gb), logs("today", 0, 1*gb)} }),
+              drop: []string{"d3"},
           },
           "the cap keeps the last three days, alerts and does not pause": {
               in: with(func(in *CleanupInput) {
