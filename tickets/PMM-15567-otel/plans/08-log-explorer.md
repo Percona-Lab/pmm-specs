@@ -22,7 +22,8 @@
 - plan 01, Tasks 2–4: the logs table with `PatternHash` and `RecordNumber` (D43), the reader user and its password in the secrets catalog, settings;
 - plan 01, Task 8: the contract workflow and `oteltest.NewContractDB`;
 - plan 02: data flowing, `pmm.log_source_id` on every record from a log source (D43, ADR-27), and `models.FindLogSources`;
-- plan 03, Task 1: `useLogSources`, for the empty state.
+- plan 03, Task 1: `useLogSources`, for the empty state;
+- plan 04, Task 3, for Task 3: the empty state reads `collectionRequests` from `ListLogSourcesResponse`.
 
 It can run in parallel with plan 03 once plan 03, Task 1 has merged.
 

@@ -38,10 +38,10 @@ The epic adds `--collect-logs` to `pmm-admin add mysql|postgresql|mongodb` and l
 - One path is derived, not read: Debian and Ubuntu run PostgreSQL with `logging_collector=off`, and pmm-agent derives `/var/log/postgresql/postgresql-<version>-<cluster>.log` from `cluster_name` (D30).
 - pmm-agent discovers them, because it connects to the database and can see the files.
 - A discovered path is checked against the node's allow-list like any other; its default covers the packages' log locations (D47, ADR-26). A database that logs elsewhere gets no source until the node's admin allows the directory, and the request's reason says which.
-- Discovery runs again on every pmm-agent reconnect, and on a schedule for services whose log isn't collected yet (plan 04, Task 3).
+- Discovery runs again on every pmm-agent reconnect, with a capped backoff while a request has failed, and every hour for every requested kind, collected or not (plan 04, Task 3).
 
 **When nothing can be collected:**
-- The service is still added, and pmm-admin prints why: remote host, missing file, unreadable file, logs going only to syslog, Valkey writing no log, or Valkey's `CONFIG` not permitted.
+- The service is still added. The API and the UI show why: remote host, missing file, unreadable file, logs going only to syslog, Valkey writing no log, or Valkey's `CONFIG` not permitted. pmm-admin prints it only when `--collect-logs` was typed; on the default it prints nothing about logs (plan 04, Task 4).
 - A new pmm-admin doesn't send the field to a PMM Server older than this feature.
 
 ## Consequences

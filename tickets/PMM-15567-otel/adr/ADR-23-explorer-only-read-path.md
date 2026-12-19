@@ -1,7 +1,7 @@
 # ADR-23: Logs are read through the PMM explorer only
 
 - Status: Proposed. Supersedes ADR-07 once accepted. Revised on 2026-12-18: the Grafana datasource premise and redaction by key name (D57).
-- Date: 2026-11-05
+- Date: 2026-11-05, revised 2026-11-06, 2026-11-09, 2026-12-13, 2026-12-14 and 2026-12-18
 - Tickets: PMM-15567, PMM-15576, PMM-15722
 
 ## Context

@@ -1,7 +1,7 @@
 # ADR-04: Schema owner and table layout
 
 - Status: Proposed. The schema owner was decided on 2026-09-24. The sort key and the `service.name` value for database sources were chosen on 2026-10-10, and wait for architect confirmation. Revised on 2026-12-13: the reading-order column, the database name and the create-database step (D43, D46). Revised on 2026-12-18 (D56): PMM's own column set, `EventId` as `UInt64`, a source column, a text index in place of the time index, and `index_granularity = 2048`.
-- Date: 2026-10-10
+- Date: 2026-10-10, revised 2026-11-10, 2026-12-13, 2026-12-14 and 2026-12-18
 - Tickets: PMM-15567, PMM-15590, PMM-15571
 
 ## Context

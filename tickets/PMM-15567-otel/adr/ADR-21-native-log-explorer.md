@@ -1,7 +1,7 @@
 # ADR-21: Native log explorer in the PMM UI
 
 - Status: Proposed
-- Date: 2026-10-11, revised 2026-12-13 (D43)
+- Date: 2026-10-11, revised 2026-12-13 (D43) and 2026-12-14
 - Tickets: PMM-15567, PMM-15576, PMM-15722
 
 ## Context

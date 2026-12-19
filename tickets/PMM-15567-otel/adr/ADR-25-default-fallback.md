@@ -1,7 +1,7 @@
 # ADR-25: Default state in the first OTEL release
 
 - Status: Proposed. Amends ADR-12 for the release that first ships OTEL, which is 3.13.0 (D36): upgraded installs stay off, and new installs are on only if the capacity test passes. ADR-12's default for upgrades does not come back by itself in a later release; that needs a new decision.
-- Date: 2026-11-05, revised 2026-11-09 and 2026-12-13
+- Date: 2026-11-05, revised 2026-11-09, 2026-12-13 and 2026-12-16
 - Tickets: PMM-15567, PMM-15592
 
 ## Context

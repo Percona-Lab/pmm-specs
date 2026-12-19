@@ -46,9 +46,9 @@ ADR-01 to ADR-14 record the OpenTelemetry decisions of the 24 Sep 2026 architect
 | [20](ADR-20-collector-config-rendered-by-agent.md) | Node collector config rendered by pmm-agent | Proposed |
 | [21](ADR-21-native-log-explorer.md) | Native log explorer in the PMM UI | Proposed |
 | [22](ADR-22-unknown-log-formats.md) | Logs in unknown formats | Proposed |
-| [23](ADR-23-explorer-only-read-path.md) | Logs are read through the PMM explorer only | Proposed |
+| [23](ADR-23-explorer-only-read-path.md) | Logs are read through the PMM explorer only | Proposed; supersedes ADR-07 once accepted |
 | [24](ADR-24-otel-api-domain.md) | One API domain for OpenTelemetry management | Proposed |
-| [25](ADR-25-default-fallback.md) | Default state in the first OTEL release | Proposed |
+| [25](ADR-25-default-fallback.md) | Default state in the first OTEL release | Proposed; amends ADR-12 |
 | [26](ADR-26-collector-user.md) | The collector's user | Proposed; supersedes ADR-08 once accepted |
 | [27](ADR-27-log-source-id.md) | A log-source id on every record | Proposed; extends ADR-02 |
 | [28](ADR-28-amendments-to-accepted-records.md) | Amendments to accepted records | Proposed; amends ADR-03, 06, 09, 11 and 12 |

@@ -19,7 +19,7 @@
 - PMM-15572, PMM-15574 (backend), PMM-15575, PMM-15577 (client), PMM-15593 (scrape);
 - the [roadmap](00-roadmap.md) for the shared names.
 
-**Depends on:** plan 01, Tasks 1–4 (binary, users, schema, settings) and Task 9 (the `api/otel/v1` domain exists). From Task 1 this plan uses the OCB manifest, built with the `file` confmap provider only (D39), and the `.github/workflows/otelcol.yml` workflow that builds the binary.
+**Depends on:** plan 01, Tasks 1–4 (binary, users, schema, settings) and Task 9 (the `api/otel/v1` domain exists). Tasks 8, 9 and 10b verify against `/otlp/`, so they also need plan 01, Tasks 5–7: the server collector, its supervisord program and the nginx location. From Task 1 this plan uses the OCB manifest, built with the `file` confmap provider only (D39), and the `.github/workflows/otelcol.yml` workflow that builds the binary.
 
 ## Global Constraints
 

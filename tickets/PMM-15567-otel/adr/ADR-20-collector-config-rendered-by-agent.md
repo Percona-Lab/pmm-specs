@@ -1,7 +1,7 @@
 # ADR-20: Node collector config rendered by pmm-agent
 
 - Status: Proposed. This changes the wording of PMM-15572 ("pmm-managed generates the collector config and pushes it").
-- Date: 2026-10-10, revised 2026-12-13 (D39, D40)
+- Date: 2026-10-10, revised 2026-12-13 (D39, D40), 2026-12-14 and 2026-12-18
 - Tickets: PMM-15567, PMM-15572, PMM-15574
 
 ## Context
