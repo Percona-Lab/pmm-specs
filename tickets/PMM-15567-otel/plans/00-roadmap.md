@@ -50,6 +50,7 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - the allow-list: its default covers the database packages' log locations only, and how to add a directory for OS and application logs in `pmm-agent.yaml` (D38);
 - a line older than the retention is dropped and counted; one dated more than a day ahead is stored under the time the server received it, with the original in `pmm.original_timestamp`; a line without a timestamp gets the time the node read it (D42, D49, D55);
 - the cap never drops the last three days and never pauses ingest; it raises an alert, and only a disk above the watermark pauses ingest (D55);
+- that a time with no zone in the line is read in the collector's zone, UTC in the pmm-client container unless `/etc/localtime` is mounted, and how to set a source's `time_zone` (D62);
 - how long a node's queue lasts while it can't send: 1 GiB is about 2.5 days at 20 lines a second and about an hour at 1,000, and compaction at start needs as much free space again on the data volume (D60);
 - delivery is at least once: nothing is lost across restarts and while ClickHouse is unreachable for less than the queues hold; a power loss of a node can lose its queue's last writes, and a torn queue file is renamed aside and its records lost (D60); a batch ClickHouse rejects is dropped and counted; a retry can store a line twice (D31, D48);
 - Purge deletes stored logs, not what is still queued;
@@ -150,11 +151,11 @@ enum LogSourceKind { LOG_SOURCE_KIND_UNSPECIFIED = 0; LOG_SOURCE_KIND_FILE = 1; 
 // LogSourceState: the same names and numbers as agent.v1.LogSourceState.
 message LogSource { string log_source_id = 1; string pmm_agent_id = 2; string node_id = 3; LogSourceKind kind = 4; string path = 5;
                     repeated string units = 6; string preset_name = 7; string service_id = 8; string app_name = 9;
-                    map<string, string> custom_labels = 10; bool discovered = 11; LogSourceState state = 12; string state_reason = 13; }
+                    map<string, string> custom_labels = 10; bool discovered = 11; LogSourceState state = 12; string state_reason = 13; string time_zone = 14; }
 message ListLogSourcesRequest { string node_id = 1; string service_id = 2; string pmm_agent_id = 3; }
 message ListLogSourcesResponse { repeated LogSource log_sources = 1; repeated LogCollectionRequest collection_requests = 2; }
 message AddLogSourceRequest { string pmm_agent_id = 1; string node_id = 2; LogSourceKind kind = 3; string path = 4; repeated string units = 5;
-                              string preset_name = 6; string service_id = 7; string app_name = 8; optional common.StringMap custom_labels = 9; }
+                              string preset_name = 6; string service_id = 7; string app_name = 8; optional common.StringMap custom_labels = 9; string time_zone = 10; }
 message AddLogSourceResponse { LogSource log_source = 1; bool created = 2; }
 message RemoveLogSourcesRequest { repeated string log_source_ids = 1; }
 message RemoveLogSourcesResponse {}
@@ -166,7 +167,7 @@ On the wire enums are names (`LOG_SOURCE_KIND_FILE`, `LOG_SOURCE_STATE_COLLECTIN
 
 **Default preset:** an `AddLogSource` with an empty `preset_name` gets `journald` for a journald source and `raw` for a file; pmm-managed fills it in before `UpsertLogSource`, which still refuses an empty or unknown name. The `journald` preset is hidden, so this is the only way the UI adds a journald source.
 
-**Time zones:** pmm-managed adds `location` to a source's `timestamp` operators only when the source has a `time_zone` (a discovered PostgreSQL log). Without one the operators are sent unchanged, and the time is read in the collector's own zone.
+**Time zones:** pmm-managed adds `location` to a source's `timestamp` operators only when the source has a `time_zone`: a discovered PostgreSQL log's `log_timezone`, or the IANA zone an Admin set on any source (D62). Without one the operators are sent unchanged, and the time is read in the collector's own zone, which in the pmm-client container is UTC unless the host's `/etc/localtime` is mounted.
 
 **Logs read API** (`api/logs/v1/logs.proto`, package `logs.v1`, service `LogsService`, in pmm-managed, reading as `otel_reader`). The auth rule is `"/v1/logs": admin` in plan 08.
 

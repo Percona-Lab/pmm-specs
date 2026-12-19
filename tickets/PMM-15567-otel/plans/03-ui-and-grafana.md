@@ -153,10 +153,11 @@ The UI adds and removes sources, and changes a source's preset through `AddLogSo
   - for a file: the path, with help text "Must be under an allowed path in pmm-agent.yaml on that node. By default those are the database packages' log directories; add other directories there first" (D38);
   - for journald: the units, as a comma list;
   - preset: only selectable presets, and only for files;
-  - owner: node, service or app. The service list is filtered to the chosen node, and the app name is free text.
+  - owner: node, service or app. The service list is filtered to the chosen node, and the app name is free text;
+  - time zone: optional, for file sources, an IANA name from `Intl.supportedValuesOf('timeZone')`; empty reads a time with no zone in the collector's zone (D62).
 
   Submit calls `addLogSource({ nodeId, … })`.
-- **Change preset** opens the same dialog with node, kind, path and owner shown read-only and only the preset editable. Submit calls `addLogSource` with the row's `pmmAgentId`, `kind`, `path`, owner and the new `presetName`.
+- **Change preset** opens the same dialog with node, kind, path and owner shown read-only and the preset and time zone editable. Submit calls `addLogSource` with the row's `pmmAgentId`, `kind`, `path`, owner, the new `presetName` and `timeZone`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `renders source state reason`: a row with state `LOG_SOURCE_STATE_NOT_ALLOWED` and the reason "path /opt/x is not under an allowed path" shows both.

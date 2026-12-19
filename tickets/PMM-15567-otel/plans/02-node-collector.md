@@ -337,7 +337,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `units` and `custom_labels` are stored like `agents.custom_labels`.
     - `state` holds the proto enum name (`LOG_SOURCE_STATE_COLLECTING`, …), and `state_reason` the agent's text.
     - `discovery` is `""`, `mysql_error`, `mysql_slow`, `mysql_general`, `postgresql`, `mongodb` or `valkey`.
-    - `time_zone VARCHAR NOT NULL` holds an IANA zone name, and is empty unless the source is a discovered PostgreSQL log. Nothing in this plan reads it; plan 04, Task 5 does, and so needs no `ALTER`.
+    - `time_zone VARCHAR NOT NULL` holds an IANA zone name: a discovered PostgreSQL log's, or the one an Admin set on any source (D62); empty otherwise. `AddLogSource` writes it; plan 04, Task 5 reads it, and so needs no `ALTER`.
   - `api/otel/v1/otel.proto`: the log source RPCs and messages from the roadmap's Public API section.
 
 **Interfaces:**
@@ -351,7 +351,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - It calls `EnsureOtelCollector`.
     - It rejects a `ServiceID` whose `node_id` differs from the pmm-agent's `runs_on_node_id` with `InvalidArgument` "service %s runs on node %s, not on this node".
     - It rejects an unknown preset with `NotFound` naming it.
-    - It rejects `ServiceID` and `AppName` together with `InvalidArgument`.
+    - It rejects `ServiceID` and `AppName` together with `InvalidArgument`, and a `TimeZone` that `time.LoadLocation` refuses with `InvalidArgument` naming it.
     - Adding the same `(collector, kind, path, units)` again updates the row, so the last preset wins.
     - On an existing row that has a `discovery`, a call with an empty `Discovery` changes only the preset and, when given, the custom labels; `discovery`, `service_id` and `time_zone` stay, so an Admin's preset change doesn't turn a discovered source into a hand-added one. With a different owner such a call returns `AlreadyExists`.
   - `func RemoveLogSources(q *reform.Querier, f LogSourceFilters) (int, error)` and `func FindLogSources(q *reform.Querier, f LogSourceFilters) ([]*LogSource, error)`, with `LogSourceFilters{ID, NodeID, PMMAgentID, ServiceID, Path string}`. Plan 04, Task 3 makes the `RemoveLogSources` handler also delete a removed discovered source's collection request.
@@ -377,6 +377,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `TestAddLogSourceConcurrentCreatesOneCollector`: two goroutines with `sync.WaitGroup.Go`, each in its own transaction, add different paths for one pmm-agent that has no collector. Both return nil, there is one collector row, and both sources carry its id. The test fails if either transaction returns an error.
     - `TestRemovePresetInUseFails` (in `log_parser_preset_helpers_test.go`).
   - `log_sources_grpc_test.go`:
+    - `TestAddLogSourceTimeZone`: `time_zone: "Europe/Prague"` is stored and listed; `Mars/Base` is `InvalidArgument` naming it; an empty one stores an empty zone.
     - `TestAddLogSourceDefaultPreset`: an empty `preset_name` stores `journald` for a journald source and `raw` for a file; `no_such_preset` is `InvalidArgument` naming it.
     - `TestAddLogSourceRejectsOldAgent`: a pmm-agent at 3.12.0, the newest version that must be refused, gets `FailedPrecondition` with `AgentNotSupportedError`'s exact message, and no row is written. One at 3.13.0 is accepted.
     - `TestAddLogSourceNodeWithTwoAgents`: `node_id` of a node with two pmm-agents gets the `FailedPrecondition` above, with the count.
