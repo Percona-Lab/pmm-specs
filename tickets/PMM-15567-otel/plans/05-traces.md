@@ -18,6 +18,22 @@
 
 **Depends on:** plans 01–03; plan 04, Task 1 (the shape of `remove traces`, D9); plan 08, Tasks 1–4 (the query code and the page that this plan follows).
 
+## Findings to resolve in the re-plan
+
+The review of 2026-12-18 found these against this plan. They are not applied above, because the re-plan rewrites the tasks; each one must be settled before Task 1 starts.
+
+1. **Senders off the host network can't reach the receiver.** It binds loopback only, so apps on a Docker bridge, in another pod (a pmm-client sidecar shares the database pod's network, not the app's) or on another host can't send. Contrib's `bearertokenauth` authenticates OTLP receivers today: build it in with receiver TLS, and allow a non-loopback bind with a per-collector token.
+2. **No pipeline for application OTLP logs**, although ADR-03 and ADR-27 assume one. File logs rarely carry a `TraceId`, so a span's link to logs will usually be empty. Add a logs pipeline to the same receiver, with the same identity overwrite.
+3. **Port clash on the PMM Server node.** The default HTTP port 4318 is the server receiver's `127.0.0.1:4318`. Refuse `add traces` there, or use other defaults.
+4. **Rename `otel.otel_traces` to `otel.traces`,** to match `otel.logs`; nothing depends on the old name. With `create_schema: false` the exporter writes only to `traces_table_name`, so render `traces_table_name: traces`. The helpers become `traces_trace_id_ts` with `traces_trace_id_ts_mv`, and `traces_service_name` with `traces_service_name_mv`. Give the cleaner an explicit table-to-signal map in `managed/services/otel/tables.go` instead of the `otel_traces` prefix, and revise ADR-05 (Proposed) in place.
+5. **Upstream's trace DDL changed** on 2026-12-03 (contrib #50878): its trace-id helper is now an `AggregatingMergeTree` partitioned by week and ordered by `TraceId`. A daily helper is PMM's own choice; name its engine.
+6. **The sampler's default mode drops spans.** In `hash_seed` mode, a span whose `tracestate` already carries an OTel `rv` or `th` value is dropped (`fail_closed: true`), and a sender's `sampling.priority` forces keep or drop. Set `mode: proportional` and document the override.
+7. **Traces share one cap with logs.** 1,000 spans a second from one node is 86M spans a day, the whole log load of ADR-12, so a trace burst would drop days of logs. Give each signal its own byte budget, and let a pause stop only the traces pipeline.
+8. **Span timestamps.** Spans keep the sender's times: one far out of range fails its batch with too many partitions, taking other nodes' spans with it, and times after 2262 overflow `DateTime64(9)`. Drop and count spans outside [now − traces retention, now + 1 day] (as D55 does for logs), with a contract test that mixes one into a valid batch.
+9. **`traces_service_name` isn't replicated in HA.** A plain `ReplacingMergeTree` lives on one replica, so the cleaner's drops and Purge reach only that one. Add a `ReplicatedReplacingMergeTree` value to qan-api2's engine template, and check every table's engine in `TestContractDataTablesCoverDatabase`.
+10. **Trace queries need bounds.** The service map's parent-child self-join holds every span of the range in memory and fails under 1 GiB beyond short windows. Cap its range or build edges with `GROUP BY TraceId`, and keep upstream's trailing `Timestamp` in the key.
+11. **Limits from the logs work:** a byte limit on the node's trace receiver (D63), and per-table grants for the trace tables (D64).
+
 ## Global Constraints
 
 The roadmap's constraints apply. In addition:

@@ -17,6 +17,13 @@
 
 **Depends on:** plans 05 and 08, and node tokens without the Admin role (no ticket yet). Plan 07 is independent of this plan.
 
+## Findings to resolve in the re-plan
+
+From the review of 2026-12-18, for Task 2's identity check. Not applied below, because the re-plan rewrites the task:
+
+1. OTTL reads request metadata through `otelcol.client.metadata` (contrib v0.147 and later), but that path returns a list, and `nil == nil` is true: a record with no `X-PMM-Node-Id` header and no `pmm.node_id` would be marked verified. Compare `["x-pmm-node-id"][0]`, require it `!= nil`, and add a test with the header missing.
+2. `include_metadata` also exposes the node's `Authorization` header to the pipeline. nginx clears `Authorization` and `Cookie` before proxying to the collector.
+
 ## Global Constraints
 
 - **Selector semantics** match VictoriaMetrics:
