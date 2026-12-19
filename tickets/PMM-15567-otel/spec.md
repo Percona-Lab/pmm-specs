@@ -441,6 +441,7 @@ Plan 06 holds the task list. It is a design-level plan, to be re-planned once Ph
 | D60 | The disk queues themselves | The server's queue writes with `fsync`, so an acknowledged record survives a power loss; a node's doesn't, because it writes once per emitted batch, and a power loss can lose its last writes. Both set `recreate`, so a torn queue file is renamed aside instead of failing every start, and the server sets `compaction.directory`, without which `otelcol validate` refuses `compaction.on_start`. A node's data directory is no longer keyed by the collector's id, which changes when the node is registered again: the queue and the checkpoints are kept. The docs state how long a node's queue lasts. Amends D31. | Plans 01, 02 |
 | D61 | What a node's log content can do | The guard also checks each record against its source's own file and rotations, not only the allow-list. pmm-agent caps every `recombine` at 1 MiB and 1,000 lines, and `PatternHash` masks only the first 1,024 characters. It moves filelog's `log.file.*` attributes out of the presets' reach and back, so a parser writing to bare `attributes` can't change them. `container`, `file_output` and `stdout` stay off the operator lists. The node collector runs with `GOMEMLIMIT=160MiB` and `oom_score_adj` 500. `start_at: end` covers only a collector's first poll without checkpoints; later files are read from their start. | Plans 01, 02 |
 | D62 | Time zone of a source | Any source can carry an IANA `time_zone`, set through `AddLogSource` and the UI, and pmm-managed adds it as `location` to the source's `timestamp` operators, as it does for a discovered PostgreSQL log. A line with no zone is otherwise read in the collector's zone, which is UTC in the pmm-client container; the docs say to mount `/etc/localtime` or set the zone. | Plans 02, 03, 04 |
+| D63 | One noisy sender | `/otlp/` limits each sender address to 1 request a second with a burst of 10, and answers 429 beyond, so a node flooding its log backs up into its own queue instead of filling the cap for every node. `GetStatus` lists the 5 nodes with the most records in the last hour. Failed logins and connection lines, which unprivileged actors can cause, are the expected source. | Plans 01, 03 |
 
 **Interview of 2026-10-10:**
 - Every recommendation above was accepted: D1–D14, and D15–D17 as written.
@@ -501,6 +502,7 @@ Plan 06 holds the task list. It is a design-level plan, to be re-planned once Ph
 - D60 was added: `fsync`, `recreate` and compaction for the queues, and a node's data directory that survives registering the node again.
 - D61 was added: limits on what a node's log content can do, and the corrected `start_at` behaviour.
 - D62 was added: a time zone on any log source.
+- D63 was added: a per-sender limit on `/otlp/` and the top senders in the status.
 
 ---
 
