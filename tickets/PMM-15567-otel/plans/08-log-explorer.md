@@ -116,14 +116,14 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
     - With no `cursor`: the newest `limit` rows of the range. With the `older_cursor` of a response: the next older rows.
     - `older_cursor` is the position of the oldest row returned. It is empty when a page came back shorter than `limit`: nothing older is left.
     - `full_records` returns whole bodies and both attribute maps. Only export uses it (Task 5).
-  - `rpc Context(ContextRequest{string event_id = 1; google.protobuf.Timestamp timestamp = 2; uint32 before = 3; uint32 after = 4;}) returns (ContextResponse{repeated LogRecord before = 1; LogRecord record = 2; repeated LogRecord after = 3;})` at `POST /v1/logs:context`.
-    - `timestamp` is required: the lookup reads one second of one partition (`TimestampTime`, `Timestamp` and `EventId` all equal). `event_id` is `EventId` in decimal: a JavaScript number can't hold a `UInt64`. An unknown line is `NotFound`.
+  - `rpc Context(ContextRequest{string event_id = 1; google.protobuf.Timestamp timestamp = 2; uint32 before = 3; uint32 after = 4; string node_id = 5; string service_id = 6; string app = 7;}) returns (ContextResponse{repeated LogRecord before = 1; LogRecord record = 2; repeated LogRecord after = 3;})` at `POST /v1/logs:context`.
+    - `timestamp` is required, and the UI sends the row's `node_id`, `service_id` and `app` too: the lookup pins `PmmNodeId`, `PmmServiceId` and `ServiceName` to them as well as `TimestampTime`, `Timestamp` and `EventId`, so it reads one range of the sort key, about one granule, not a whole second of every node (D65). `event_id` is `EventId` in decimal: a JavaScript number can't hold a `UInt64`. An unknown line is `NotFound`.
     - `record` is the clicked line, whole. `before` and `after` are list-shaped, oldest first; each defaults to 50 and is capped at 200.
     - The surrounding lines come from the same log source: the same `pmm.log_source_id` or, for a record without one, the same node, service and app. The query also pins `PmmNodeId`, `PmmServiceId` and `ServiceName` to the line's values, so it reads one range of the sort key, and looks at most 24 hours to each side.
 - **Go:**
   - `type SearchParams struct { Database string; Filters *logsv1.Filters; Limit uint32; Cursor Cursor; Lower time.Time; Full bool }` and `func BuildSearchQuery(p SearchParams) (string, []any, error)` in `query.go`.
     - It reads `<Database>.logs`, as every builder does; no SQL writes `otel` (D46). `main.go` passes the database name and the RPC deadline to the service.
-    - It filters on `TimestampTime`, `PmmNodeId IN {node_ids:Array(String)}`, `PmmServiceId IN {…}`, `ServiceName IN {…}` and `PmmLogSourceId IN {…}` (D56).
+    - It filters on `TimestampTime`, `PmmNodeId IN {node_ids:Array(String)}`, `ServiceName IN {…}` and `PmmLogSourceId IN {…}` (D56). A service filter becomes `(PmmNodeId, PmmServiceId) IN {services:Array(Tuple(String, String))}`, each service paired with its node from inventory (`models.FindServicesByIDs`), the shape ADR-18 uses: on its own `PmmServiceId IN` can't use the sort key, whose first column is the node (D65).
     - Severity is a set of `SeverityNumber` ranges taken from the class table. Text is a case-insensitive literal substring match on `Body`, for non-ASCII text too: `lowerUTF8(Body) LIKE {text:String}`, where the parameter is `%` + the lowercased text with `\`, `%` and `_` escaped + `%`, so the `ngrambf_v1` index on `lowerUTF8(Body)` skips granules (D56). Text shorter than the index's 4-character n-grams still matches, without the index's help.
     - It orders by `Timestamp, RecordNumber, EventId`, descending, and ends with `LIMIT {limit:UInt32} SETTINGS max_execution_time = 30`.
     - A list query selects `substringUTF8(toValidUTF8(Body), 1, 2048)`, with `lengthUTF8(Body) > 2048` as `body_truncated`, and no map column. `SeverityText`, a full query's `Body` and both maps' keys and values go through `toValidUTF8` too: one invalid byte in a proto3 `string` fails the whole response [I: protobuf-go, and the function names; `TestContractSearchLongAndBrokenBodies` decides].
@@ -140,6 +140,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   // Unit tests, no ClickHouse.
   func TestBuildSearchQueryUsesParameters(t *testing.T) { /* Database "logs2", Text "x' OR 1=1 --": the SQL has "FROM logs2.logs", "{text:String}" and "SETTINGS max_execution_time = 30", and neither "?" nor "OR 1=1"; the arguments hold clickhouse.Named("text", "x' OR 1=1 --") */ }
   func TestBuildSearchQueryBoundsByCursor(t *testing.T) { /* TimestampTime <= the cursor's second and tuple <, descending */ }
+  func TestBuildSearchQueryPairsServicesWithNodes(t *testing.T) { /* a service filter of s1 (on n1) and s2 (on n2) gives (PmmNodeId, PmmServiceId) IN {services} with [(n1,s1),(n2,s2)] and no bare PmmServiceId condition */ }
   func TestCursorRoundTrip(t *testing.T) { /* Ns above 2^53, and RecordNumber and EventID = MaxUint64, survive Encode/Decode */ }
   func TestSearchRejectsBadCursor(t *testing.T) { /* "abc" → InvalidArgument */ }
   func TestSearchRejectsMissingOrLongRange(t *testing.T) { /* no start → InvalidArgument; 32 days → InvalidArgument; no end → no upper TimestampTime bound */ }
@@ -151,6 +152,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   func TestSearchResolvesNames(t *testing.T) { /* node_id, service_id, log_source_id → names, service_type and source label from the inventory mocks */ }
   func TestContextRequiresTimestamp(t *testing.T) { /* … */ }
   func TestContextUnknownEventIsNotFound(t *testing.T) { /* … */ }
+  func TestContextPinsTheLinesKey(t *testing.T) { /* the lookup's SQL binds the request's node_id, service_id and app to PmmNodeId, PmmServiceId and ServiceName */ }
 
   // contract_test.go: a real ClickHouse, through oteltest.NewContractDB; these run in otelcol.yml.
   func TestContractSearchPages(t *testing.T) { /* 500 rows over 3 timestamps, half of them journald rows (RecordNumber 0), which only EventId orders; limit 37: walk older to the end, with OPTIMIZE TABLE <db>.logs FINAL between pages; each row exactly once. A row stamped an hour ahead comes back without end, not with end = now */ }
@@ -182,7 +184,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
 - **Histogram:**
   - `rpc Histogram(HistogramRequest{Filters filters = 1;}) returns (HistogramResponse{uint32 interval_seconds = 1; repeated HistogramBucket buckets = 2;})` at `POST /v1/logs:histogram`.
   - `message HistogramBucket { google.protobuf.Timestamp start = 1; map<string,uint64> counts = 2; }`. `counts` is keyed by the class's enum name. Buckets without rows are left out; the chart draws them as zero.
-  - `func HistogramInterval(rangeDur time.Duration) time.Duration` returns the smallest of 1s, 5s, 10s, 30s, 1m, 5m, 10m, 30m, 1h, 3h, 6h, 12h and 24h that the range holds at most 119 times. Buckets start at multiples of the interval in UTC (`toStartOfInterval` [I: `TestContractHistogram` checks it]), so an unaligned range has one more, and its first and last bucket count only rows inside the range.
+  - `func HistogramInterval(rangeDur time.Duration) time.Duration` returns the smallest of 1s, 5s, 10s, 30s, 1m, 5m, 10m, 30m, 1h, 3h, 6h, 12h and 24h that the range holds at most 119 times. Buckets start at multiples of the interval in UTC: `toStartOfInterval(TimestampTime, INTERVAL <n> SECOND, 'UTC')`, because without the third argument hour and day intervals align in the server's time zone (D65) [I: `TestContractHistogram` checks it], so an unaligned range has one more, and its first and last bucket count only rows inside the range.
 - **Facets:**
   - `rpc Facets(FacetsRequest{Filters filters = 1;}) returns (FacetsResponse{repeated FacetValue nodes = 1; repeated FacetValue services = 2; repeated FacetValue apps = 3; repeated FacetValue sources = 4; repeated FacetValue severities = 5;})` at `POST /v1/logs:facets`.
   - `message FacetValue { string value = 1; string label = 2; uint64 count = 3; }`.
@@ -262,7 +264,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
     - `getNextPageParam` returns the last page's `olderCursor`, or `undefined` when it is empty or five pages are loaded: the page holds at most 1,000 rows;
     - `refetchOnWindowFocus: false`, so rows don't move under the reader.
   - `useLogsHistogram(filters)` with key `['logs:histogram', filters]`, and `useLogsFacets(filters)` with key `['logs:facets', filters]`.
-  - `useLogsContext(ref)` with key `['logs:context', ref]`, enabled only while the details pane is open. `ref` is `{ eventId, timestamp }`, both strings as received.
+  - `useLogsContext(ref)` with key `['logs:context', ref]`, enabled only while the details pane is open. `ref` is `{ eventId, timestamp, nodeId, serviceId, app }`, all strings as received from the row (D65).
   - A relative range stays relative in the key and is resolved to `start` and `end` inside the query function.
 - **URL state.** The page calls `useTableUrlState({ paramPrefix: 'logs', sync: { sort: false, pagination: false } })` once. Every filter is a column filter of the lines table, and the text is its global filter:
 
