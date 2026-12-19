@@ -52,7 +52,7 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - the cap never drops the last three days and never pauses ingest; it raises an alert, and only a disk above the watermark pauses ingest (D55);
 - that a time with no zone in the line is read in the collector's zone, UTC in the pmm-client container unless `/etc/localtime` is mounted, and how to set a source's `time_zone` (D62);
 - how long a node's queue lasts while it can't send: 1 GiB is about 2.5 days at 20 lines a second and about an hour at 1,000, and compaction at start needs as much free space again on the data volume (D60);
-- delivery is at least once: nothing is lost across restarts and while ClickHouse is unreachable for less than the queues hold; a power loss of a node can lose its queue's last writes, and a torn queue file is renamed aside and its records lost (D60); a killed node collector can lose the multi-line entry a preset was still joining (D41); a batch ClickHouse rejects is dropped and counted; a retry can store a line twice (D31, D48);
+- delivery is at least once: nothing is lost across restarts and while ClickHouse is unreachable for less than the queues hold; a power loss of a node can lose its queue's last writes, and a torn queue file is renamed aside and its records lost (D60); a killed node collector can lose the multi-line entry a preset was still joining (D41); a batch ClickHouse rejects is dropped and counted, and so is one that ClickHouse keeps failing for an hour while it still accepts connections (D59); a retry can store a line twice (D31, D48);
 - Purge deletes stored logs, not what is still queued;
 - the `docker run` mounts for journald and database logs, and the `pmm-client-data` volume that keeps the collector's checkpoints and queue across container upgrades;
 - a correction of the 3.8.0/3.8.1 statement that PMM accepts no inbound OTel traffic;
@@ -186,7 +186,7 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 - **Order:** `(Timestamp, RecordNumber, EventId)` (D43).
 - **Bodies:** list responses carry the first 2,048 characters of a body (`body_truncated`) and no attribute maps; `Context`'s record and a search with `full_records` return whole records.
 - **`Filters`:** `start = 1; end = 2; node_ids = 3; service_ids = 4; apps = 5; log_source_ids = 6; severities = 7; text = 8`. Plan 08, Task 7 adds `uint64 pattern_hash = 9` and `repeated uint64 exclude_pattern_hashes = 10`. Plan 05 adds `string trace_id` at the next free number after those.
-- **Sources:** a source is identified by `pmm.log_source_id` (ADR-27). `Context` takes the record's `event_id` and `timestamp`.
+- **Sources:** a source is identified by `pmm.log_source_id` (ADR-27). `Context` takes the record's `event_id`, `timestamp`, `node_id`, `service_id` and `app` (D65).
 - **`Facets`:** `nodes`, `services` and `sources` list every log source's owner from inventory, plus any id that has rows in the range; `apps` is the top 50 from the data.
 
 **Traces read API** (`api/traces/v1/traces.proto`, package `traces.v1`, service `TracesService`, in pmm-managed, reading as `otel_reader`; D45). The auth rule is `"/v1/traces": admin` in plan 05.
@@ -290,7 +290,7 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - logs and traces are readable by Admins only until plan 06's setting is turned on.
 - **Limits:**
   - nginx body limit 10 MB;
-  - the server exporter batches up to 10,000 records or 5 s, after the disk queue, and its retries never give up while ClickHouse is unreachable; a batch ClickHouse rejects is dropped and counted, at once or after one hour (D41, D48); the queue is sized in bytes at a tenth of `max_disk_gb`;
+  - the server exporter batches up to 10,000 records or 5 s, after the disk queue, and it retries a batch for an hour; pmm-managed stops it after 30 minutes of an unreachable ClickHouse, so an outage doesn't drop batches, but a ClickHouse that accepts the probe and keeps failing inserts, or one that flaps, can make a batch reach the hour and be dropped and counted (D48, D59); the queue is sized in bytes at a tenth of `max_disk_gb`;
   - client sending queue on disk, 1024 MiB by default;
   - retention 7 d; watermark 80 %.
 - **Supply chain:** the collector is built with OCB from pinned versions, with only these components:

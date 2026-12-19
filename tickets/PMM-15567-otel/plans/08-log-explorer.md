@@ -234,6 +234,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
   - `EXPLAIN indexes = 1` of the first page and of the rare-word search: whether partitions, the sort key's time column and the `ngrambf_v1` index prune them, measured after `OPTIMIZE TABLE … FINAL`, since unmerged parts read fewer rows and flatter the result;
   - whether ClickHouse reads `Body` only for the rows it returns [I: lazy materialization], with the list query's cut body;
   - what the source count costs: it reads `PmmLogSourceId` for every row in range;
+  - how many granules the `ngrambf_v1` index skips when the table holds multi-line records of up to 1 MiB (D61): one such record can fill a granule's 64 KiB filter, so the index can't skip that granule;
   - whether a query whose HTTP request was aborted leaves `system.processes`.
 
 - [ ] **Step 1: Load the table** on a development VM running a Feature Build of Tasks 1 and 2. First raise `otel.logs_retention_days` and `otel.max_disk_gb` so that the cleaner (plan 01, Task 10) drops nothing, and after the load check that `count()` is 100 million. Then run `TestExplorerQueryCost`.

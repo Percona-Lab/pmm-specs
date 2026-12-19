@@ -1,7 +1,7 @@
 # ADR-19: Database logs collected by default
 
 - Status: Proposed. This changes PMM-15584, PMM-15585 and PMM-15586, which make collection opt-in, and adds Valkey, which PMM-15587 left out.
-- Date: 2026-10-11, revised 2026-12-13 (D33) and 2026-12-14 (D47)
+- Date: 2026-10-11, revised 2026-12-13 (D33), 2026-12-14 (D47) and 2026-12-18 (D2's upgrade default)
 - Tickets: PMM-15567, PMM-15573, PMM-15584, PMM-15585, PMM-15586, PMM-15724 (Valkey)
 
 ## Context
@@ -38,6 +38,7 @@ The epic adds `--collect-logs` to `pmm-admin add mysql|postgresql|mongodb` and l
 - One path is derived, not read: Debian and Ubuntu run PostgreSQL with `logging_collector=off`, and pmm-agent derives `/var/log/postgresql/postgresql-<version>-<cluster>.log` from `cluster_name` (D30).
 - pmm-agent discovers them, because it connects to the database and can see the files.
 - A discovered path is checked against the node's allow-list like any other; its default covers the packages' log locations (D47, ADR-26). A database that logs elsewhere gets no source until the node's admin allows the directory, and the request's reason says which.
+- Services that exist when the first OTEL release is installed get the same default from a migration, so an upgrade collects their logs once an Admin turns OTEL on (D2, plan 04, Task 3).
 - Discovery runs again on every pmm-agent reconnect, with a capped backoff while a request has failed, and every hour for every requested kind, collected or not (plan 04, Task 3).
 
 **When nothing can be collected:**

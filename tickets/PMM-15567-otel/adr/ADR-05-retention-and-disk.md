@@ -42,7 +42,7 @@ QAN tables are never touched.
 
 - One mechanism covers all three limits, and a retention change takes effect on the next pass, with no part rewrites.
 - Retention granularity is one day.
-- A flood never pauses ingest on its own and never erases the last three days: the cap raises an alert, and only a disk above the watermark pauses ingest. Clients keep the data in their queues meanwhile, up to 1 GiB each by default.
+- A flood never pauses ingest on its own and never makes the cap erase the last three days: the cap raises an alert, and only a disk above the watermark pauses ingest. The watermark still drops any day before today when the disk is full. Clients keep the data in their queues meanwhile, up to 1 GiB each by default.
 - A node's backlog older than the retention when it arrives is dropped and counted, like stored data of that age.
 - A disk filled by metrics or QAN pauses log ingest and keeps the stored logs. Ingest resumes when the disk has room again.
 - Every partition lies inside the retention window, so one insert can't span more partitions than ClickHouse allows, and no partition stays dated more than one day ahead. A line dated in the future is filed under the time the server received it; one older than the retention is dropped.

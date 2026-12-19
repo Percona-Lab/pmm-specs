@@ -458,14 +458,14 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     1. `run` is `settings.IsOtelCollectorEnabled() && !settings.Otel.IngestPaused`, and, when that holds, ClickHouse is ready for the collector: `Schema.Check(ctx)`, then `Writer.Probe(ctx)` (D48, D59).
        - A **permanent** error is the schema check's, or a ClickHouse error with code 60 (unknown table), 81 (unknown database), 497 (access denied) or 516 (authentication failed). A stopped collector stays stopped. A running one stops after 3 calls in a row have had one, so a replica that lags once doesn't toggle it. While it is stopped `/otlp/` answers 502 and the node collectors keep their records in their disk queues, instead of the server accepting records ClickHouse would reject.
        - Any **other** error, a connection error or a timeout included, keeps a running collector running, so it buffers in its disk queue while ClickHouse is unreachable or slow (Task 1, Step 1, point 6), until such errors have lasted 30 minutes in a row by `Now`. Then it stops too: a batch retried for an hour is dropped (Task 5), and a stopped collector keeps its queue on disk and retries it afresh when it starts.
-       - A collector stopped for an error starts again after 2 successful calls in a row; turning OTEL on starts it on the first.
+       - A collector that was running and was stopped for an error starts again after 2 successful calls in a row. One that hasn't run since OTEL was turned on, or since pmm-managed started, starts on the first.
 
        The error is the call's error, so `LastError` and `GetStatus` show it, and the loop tries again within 30 s.
     2. If `run`: create `QueueDir` with `os.MkdirAll`, render the config, and write it with `dir.WriteFileAtomic` (`managed/utils/dir/dir.go:51`), mode 0600, only when the content differs from the file. If not `run`, the config file is left as it is.
     3. Call `Supervisord.UpdateOtelCollector(run)`. This starts or stops the program when the state changed, and the config is already in place when it starts.
     4. If `run`, the config changed and the ini did not: `RestartSupervisedService(ctx, "otel-collector")`.
     5. If `run` and nothing changed: ask `ProgramState(ctx, "otel-collector")`, and restart the program when the answer is a non-nil `false` (STOPPED or FATAL). A nil answer is left alone.
-    6. If `run`, the probe succeeds, and an earlier call saw it fail with a transient error and didn't restart since: `RestartSupervisedService(ctx, "otel-collector")` once. The exporter reads the table's columns with `DESC TABLE` only at start, and if ClickHouse was down then it never writes `EventName` until it restarts (D56; v0.167.0).
+    6. If `run`, the collector was already running before this call and wasn't started or restarted by it, the probe succeeds, and an earlier call saw it fail with a transient error and didn't restart since: `RestartSupervisedService(ctx, "otel-collector")` once. The exporter reads the table's columns with `DESC TABLE` only at start, and if ClickHouse was down then it never writes `EventName` until it restarts (D56; v0.167.0).
   - `func (s *Service) LastError() string`: the error of the last `UpdateConfiguration`, or "". `GetStatus` shows it (Task 9).
   - `func (s *Service) Run(ctx context.Context)`: call `reconcile` at start and then every 30 s until `ctx` is done.
   - `func (s *Service) reconcile(ctx context.Context) error` (unexported, so tests drive it without a clock): read the settings, call `UpdateConfiguration`, and, when the effective state `run` differs from the one the previous call saw, call `StateUpdater.RequestStateUpdate(ctx, models.PMMServerAgentID)`. The first call after start only records the state. The id is read at call time: HA setup reassigns that variable (`managed/models/agent_model.go:115-118`).
@@ -473,7 +473,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     In HA, each pod's pmm-agent talks only to its own pod's pmm-managed (F14), so this is how the other replicas' server collectors start or stop (plan 02, Task 8), also after a pause or resume the leader's cleaner wrote.
   - `Server.UpdateConfigurations` calls `otel.UpdateConfiguration` and logs its error; it does not return it. Startup retries `UpdateSettingsFromEnv` until it succeeds (`server.go:140-180`), and an OTEL problem must not hold PMM Server's start. The loop tries again within 30 s.
 
-- [ ] **Step 1: Write the failing tests.** Settings are built explicitly, because `Settings.fillDefaults` is unexported: `enabledSettings()` returns `CollectorEnabled: new(true)`, `LogsRetentionDays: 7`, `TracesRetentionDays: 7`, `MaxDiskGB: 10` and `DiskWatermarkPercent: 80`. `newTestService(t)` builds a `Service` with `newMockSupervisordService(t)`, `newMockWriterProbe(t)` (each test with enabled settings expects `Probe(ctx)` once per pass, returning nil unless it says otherwise), a `ConfigPath` in `t.TempDir()`, and `testParams` (Task 5) with a `QueueDir` in a second temp directory.
+- [ ] **Step 1: Write the failing tests.** Settings are built explicitly, because `Settings.fillDefaults` is unexported: `enabledSettings()` returns `CollectorEnabled: new(true)`, `LogsRetentionDays: 7`, `TracesRetentionDays: 7`, `MaxDiskGB: 10` and `DiskWatermarkPercent: 80`. `newTestService(t)` builds a `Service` with `newMockSupervisordService(t)`, `newMockSchemaChecker(t)` and `newMockWriterProbe(t)` (each test with enabled settings expects `Check(ctx)` and then `Probe(ctx)` once per pass, returning nil unless it says otherwise), a `Now` that returns a fixed time a test can advance, a `ConfigPath` in `t.TempDir()`, and `testParams` (Task 5) with a `QueueDir` in a second temp directory.
   - `TestUpdateConfigurationFirstEnable`: `UpdateOtelCollector(true)` returns `true`, once. After `UpdateConfiguration`, the config file has mode 0600 and equals `ServerCollectorConfig` of those params with `QueueBytes: 1 << 30` and `LogsRetentionDays: 7`, and `QueueDir` exists.
   - `TestUpdateConfigurationRestartsOnConfigChange`: the file holds `stale`; `UpdateOtelCollector(true)` returns `false`; `RestartSupervisedService(ctx, "otel-collector")` is called once.
   - `TestUpdateConfigurationUnchangedLeavesRunningProgram`: the file already holds the rendered config; `UpdateOtelCollector` returns `false`; `ProgramState(ctx, "otel-collector")` returns `new(true)`. No restart: the mock has no such expectation, so a call fails the test.
@@ -484,7 +484,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `TestUpdateConfigurationHysteresis`: with the collector running, `Probe` returns code 60 twice and then nil: no stop. Code 60 three times in a row: `UpdateOtelCollector(false)` on the third call. Then nil once: still stopped; nil again: `UpdateOtelCollector(true)`.
   - `TestUpdateConfigurationStopsAfterLongOutage`: `Probe` returns `syscall.ECONNREFUSED` on every call, and `Now` advances 10 minutes per call: the collector keeps running through the 30-minute mark and stops on the first call past it.
   - `TestUpdateConfigurationWaitsForSchema`: `Schema.Check` returns the version error, for a version behind and for a dirty one: a stopped collector isn't started, `Probe` isn't called, and `LastError` is the version message.
-  - `TestUpdateConfigurationRestartsAfterOutage`: the config is unchanged and `ProgramState` returns `new(true)`; `Probe` returns `syscall.ECONNREFUSED`, then nil twice. `RestartSupervisedService` is called once, on the first success, and not on the second.
+  - `TestUpdateConfigurationRestartsAfterOutage`: the config is unchanged and `ProgramState` returns `new(true)`; `Probe` returns `syscall.ECONNREFUSED`, then nil twice. `RestartSupervisedService` is called once, on the first success, and not on the second. After `TestUpdateConfigurationStopsAfterLongOutage`'s stop, the 2-success start calls `UpdateOtelCollector(true)` and no `RestartSupervisedService`.
   - `TestUpdateConfigurationRecordsError`: `UpdateOtelCollector` returns an error; `UpdateConfiguration` returns it wrapped, and `LastError()` is its text; after a successful call `LastError()` is "".
   - `TestReconcileRequestsStateUpdateOnChange`, with `go-sqlmock` for the settings row (`SELECT settings FROM settings`) and, for each pass, the supervisord expectations its state needs: the first `reconcile` reads `{"otel":{"collector_enabled":false}}` and makes no state request; the second reads `{"otel":{"collector_enabled":true}}` and calls `RequestStateUpdate(ctx, models.PMMServerAgentID)` once; a third with the same row makes none; a fourth with `"ingest_paused":true` added calls it once more.
 
@@ -788,6 +788,14 @@ These inputs and conditions are implied by the spec but no task naturally tests 
                   in.Partitions = []Partition{logs("d1", 1, 1*gb)}
               }),
           },
+          "paused for the watermark drops down to 90 % of it and resumes": {
+              in: with(func(in *CleanupInput) {
+                  in.Paused, in.DiskFree, in.MaxDiskGB = true, 20*gb, 100
+                  in.Partitions = []Partition{logs("d3", 3, 10*gb), logs("d2", 2, 10*gb), logs("today", 0, 1*gb)}
+              }),
+              drop:   []string{"d3"},
+              resume: true,
+          },
           "paused and well under limits resumes": {
               in: with(func(in *CleanupInput) {
                   in.Paused, in.DiskFree = true, 90*gb
@@ -817,7 +825,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
       }
   }
   ```
-  In "keeps the last three days" `d2` and `d1` are inside the three days, so 13 GB stay over the cap of 10. In "no margin" dropping `d1` would leave 80 %, not under 72 %. In "not counted twice" 2 GB are on their way out, so the disk counts as 70 % used.
+  In "keeps the last three days" `d2` and `d1` are inside the three days, so 13 GB stay over the cap of 10. In "no margin" dropping `d1` would leave 80 %, not under 72 %. In "paused for the watermark" the threshold is 72 %: 80 % used, dropping both older days would reach 60 %, well under it, so it drops `d3` and stops at 70 %, which also resumes; without the 90 % rule nothing is dropped and it stays paused. In "not counted twice" 2 GB are on their way out, so the disk counts as 70 % used.
 
   In `cleaner_test.go`, with `go-sqlmock` for both databases:
   - `TestCleanerDropsWithSizeLimitOff`: one partition past retention; the only write statement is exactly `ALTER TABLE otel.logs DROP PARTITION ID '20261001' SETTINGS max_partition_size_to_drop = 0`.
