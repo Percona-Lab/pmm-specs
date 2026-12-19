@@ -80,7 +80,7 @@ pmm-agent (root in packages, uid 1002 in Docker)         nginx :443
      extension: file_storage (paths.otelcol_data_dir)           │
                                                                 ▼
                                                          ClickHouse  otel.logs (Phase 1)
-PMM Server node (its own pmm-agent):                                 otel.otel_traces (+2 helpers, Phase 2)
+PMM Server node (its own pmm-agent):                                 otel.traces (+2 helpers, Phase 2)     
  └─ otel-collector with the server log sources           ▲
     → http://127.0.0.1:4318 directly (no nginx hop)      │ pmm-managed (leader only): retention, size cap,
                                                          │ watermark: ALTER TABLE otel.* DROP PARTITION

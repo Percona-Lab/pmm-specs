@@ -605,7 +605,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 - Produces:
   - `rpc GetStatus(GetStatusRequest) returns (GetStatusResponse)` at `GET /v1/otel/status`. The response: `bool collector_enabled = 1; bool collector_running = 2; bool ingest_paused = 3; string ingest_paused_reason = 4; uint64 disk_bytes = 5; float disk_used_percent = 6; string last_error = 7; repeated TopSender top_senders = 8; bool datasource_reads_logs = 9;`, with `message TopSender { string node_id = 1; string node_name = 2; uint64 records = 3; }`.
   - `rpc Purge(PurgeRequest) returns (PurgeResponse)` at `POST /v1/otel:purge`. It truncates exactly the tables in `dataTables`, each with `TRUNCATE TABLE <db>.<table> SETTINGS max_table_size_to_drop = 0` (D42): the server default of 50 GB (`build/ansible/roles/clickhouse/files/default-config.xml:1298-1306`) would refuse a larger table [I: the setting is accepted per query on 26.3; `TestContractCleaner` in Task 10 checks it].
-  - `var dataTables = []string{"logs"}` in `managed/services/otel/tables.go`. Plan 05 appends its trace tables in a task of its own (D45). Purge and the cleaner use only this list, so `otel_schema_migrations` is never touched.
+  - `var dataTables = map[string]Signal{"logs": SignalLogs}` in `managed/services/otel/tables.go`, with `type Signal int` and the constants `SignalLogs` and `SignalTraces`. Plan 05 adds its trace tables, `traces` and its two helpers, with `SignalTraces`, in a task of its own (D45). The cleaner sets each partition's `Signal` from this map, so no rule depends on a table's name. Purge and the cleaner use only this list, so `otel_schema_migrations` is never touched.
   - `type ClickHouse interface` in `deps.go`, with the `QueryRowContext`, `ExecContext` and `QueryContext` methods of `*sql.DB`. The existing ClickHouse client (`main.go:1130`) satisfies it. Its DSN names the QAN database, so every statement here names the otel database explicitly, from `--clickhouse-otel-name` (Task 6b).
   - `type writerProbe interface { Probe(ctx context.Context) error }` in `deps.go` (Task 6b, which also uses it to decide whether the collector runs): as the writer, runs `INSERT INTO <db>.logs (Body) SELECT '' WHERE 0`, with a 5 s timeout. It stores nothing and needs the INSERT grant, which a login does not prove (D48) [I: Task 1, Step 1, point 7].
   - `collector_running` is true only when `ProgramStatus(ctx, "otel-collector")` is `RUNNING` (Task 6; added to `supervisordService`), not while it keeps failing to start (D48).
@@ -665,7 +665,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     - the startup fill and `seedOtelDefault` (Task 4) in `migrateDB`, and the telemetry UUID write, use `GetSettingsForUpdate`;
     - `SetPMMServerID` takes a `*reform.DB` and runs its read and write in one transaction.
 - Produces, in `managed/services/otel`:
-  - `type Partition struct { Table string; ID string; Day time.Time; Bytes uint64 }`
+  - `type Partition struct { Table string; Signal Signal; ID string; Day time.Time; Bytes uint64 }`
   - `type CleanupInput struct { Partitions []Partition; PendingBytes, DiskTotal, DiskFree uint64; LogsRetentionDays, TracesRetentionDays, MaxDiskGB, WatermarkPercent uint32; Paused bool; Today time.Time }`
   - `type CleanupPlan struct { Drop []Partition; Pause bool; Resume bool; OverCap bool; Reason string }`
   - `func PlanCleanup(in CleanupInput) CleanupPlan`, a pure function.
@@ -679,7 +679,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - It writes the pause flag with `models.SetOtelIngestPaused`, in a transaction. Task 6b's reconcile loop then stops or starts the collector on every replica.
   - It exports `pmm_managed_otel_over_cap` (gauge, from `OverCap`, set to 0 when `Run` returns, so a replica that lost the lead doesn't keep the alert firing), `pmm_managed_otel_dropped_partitions_total{reason}` (counter, reasons `retention`, `cap`, `watermark`) and `pmm_managed_otel_cleaner_unreachable_replicas` (gauge: replicas in `system.clusters` minus hosts that answered).
 - The algorithm, which the tests determine. `used` is `DiskTotal − DiskFree − PendingBytes`; a partition is **droppable** when its `Day` is before `Today`. Today's and tomorrow's partitions are never dropped. The cap is `MaxDiskGB·2³⁰` and the watermark `WatermarkPercent`; while `Paused`, step 3 uses 90 % of the watermark, the resume threshold (D49). With a `DiskTotal` of 0 (no table, no disk, or no replica answered) the plan is empty, with `Reason = "ClickHouse reports no disk for the logs table"`: the cleaner logs it and changes nothing.
-  1. **Retention.** Drop each partition whose `Day` is more than the retention before `Today`, or more than one day after it (D49). `logs` uses the logs retention; tables starting with `otel_traces` use the traces retention.
+  1. **Retention.** Drop each partition whose `Day` is more than the retention before `Today`, or more than one day after it (D49). A partition's `Signal` picks the retention: `SignalLogs` the logs retention, `SignalTraces` the traces retention.
   2. **Cap** (D55). While the remaining otel bytes exceed the cap, drop the oldest droppable partition across all tables whose `Day` is more than two days before `Today`. Ties go to the larger partition first. If the bytes still exceed the cap, `OverCap = true`: an alert, not a pause.
   3. **Watermark** (D42, D49). If `used / DiskTotal` is above the watermark after steps 1 and 2, and dropping every droppable partition would bring it under 90 % of `WatermarkPercent`, drop the oldest until it is no longer above. Otherwise drop nothing for the watermark: that would destroy logs without ending the pause.
   4. **Pause.** If not `Paused` and the disk is still above the watermark: `Pause = true`, with `Reason = "logs over max_disk_gb fill the disk"` when `OverCap`, else `Reason = "the disk is full of other data"`. The cap alone never pauses (D55).
@@ -698,7 +698,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
       today := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
       day := func(d int) time.Time { return today.AddDate(0, 0, -d) }
       gb := uint64(1 << 30)
-      logs := func(id string, d int, bytes uint64) Partition { return Partition{Table: "logs", ID: id, Day: day(d), Bytes: bytes} }
+      logs := func(id string, d int, bytes uint64) Partition { return Partition{Table: "logs", Signal: SignalLogs, ID: id, Day: day(d), Bytes: bytes} }
       base := CleanupInput{DiskTotal: 100 * gb, DiskFree: 80 * gb, LogsRetentionDays: 7, TracesRetentionDays: 7,
           MaxDiskGB: 10, WatermarkPercent: 80, Today: today}
       with := func(f func(*CleanupInput)) CleanupInput { in := base; f(&in); return in }
@@ -721,7 +721,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
           "traces use their own retention": {
               in: with(func(in *CleanupInput) {
                   in.TracesRetentionDays = 3
-                  in.Partitions = []Partition{logs("l", 5, 1), {Table: "otel_traces", ID: "t", Day: day(5), Bytes: 1}}
+                  in.Partitions = []Partition{logs("l", 5, 1), {Table: "traces", Signal: SignalTraces, ID: "t", Day: day(5), Bytes: 1}}
               }),
               drop: []string{"t"},
           },

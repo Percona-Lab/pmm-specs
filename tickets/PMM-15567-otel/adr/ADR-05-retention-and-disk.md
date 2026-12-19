@@ -22,7 +22,7 @@
 ## Decision
 
 Option 2. A leader-only job in pmm-managed runs every 2 minutes (revised on 2026-11-09 from 10, because a burst can fill much of a disk in 10 minutes; the queries are cheap). On a ClickHouse cluster it reads disk and part sizes from every replica and acts on the fullest:
-1. It drops each `otel` partition older than its signal's retention, or dated more than one day ahead: `logs_retention_days` for `logs`, and `traces_retention_days` for tables whose names start with `otel_traces`.
+1. It drops each `otel` partition older than its signal's retention, or dated more than one day ahead: `logs_retention_days` for `logs`, and `traces_retention_days` for the trace tables (`traces` and its helpers, Phase 2). Each table's signal comes from an explicit list in pmm-managed, not from its name.
 2. While `otel` uses more than `max_disk_gb`, it drops the oldest remaining partition. It never drops a partition of the last three days, today included. If those alone exceed the cap, it raises an alert and ingest goes on (D55).
 3. While the ClickHouse volume is used above `disk_watermark_percent` (default 80), it drops the oldest remaining partition, but only if dropping every partition except today's would bring the volume under 90 % of the watermark. If it would not, the disk is full of other data: it drops nothing.
 4. If the watermark is still broken, it pauses ingest: it stops `otel-collector` on every replica and raises an alert whose reason says that the disk is full of other data, or that logs over `max_disk_gb` fill it. Node collectors buffer in their disk queues. The cap alone never pauses.
