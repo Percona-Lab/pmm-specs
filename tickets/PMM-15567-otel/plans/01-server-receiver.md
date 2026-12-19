@@ -210,7 +210,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     - The file names no database: the table is created in the DSN's database.
   - `package logpatterns` (`utils/logpatterns`):
     - `var rules [][2]string`: the 12 rules of `managed/otel/patterns.go` on the prototype branch `tibi-holmes` at `f5a9e9a19`, in that order;
-    - `func Expr(column string) string`: nested `replaceRegexpAll(…)` over the rules, wrapped in `substringUTF8(…, 1, 200)`, with string literals quoted as the prototype's `sqlString` does (`:` written as `\x3A`, because clickhouse-go reads `{…:…}` as a named parameter);
+    - `func Expr(column string) string`: nested `replaceRegexpAll(…)` over the rules, applied to `substringUTF8(<column>, 1, 1024)` and wrapped in `substringUTF8(…, 1, 200)`, so a record of up to 1 MiB costs no more than a short one (D61), with string literals quoted as the prototype's `sqlString` does (`:` written as `\x3A`, because clickhouse-go reads `{…:…}` as a named parameter);
     - `func HashExpr(column string) string`: `cityHash64(` + `Expr(column)` + `)`.
 
 - [ ] **Step 1: Write the failing tests.** `qan-api2/migrations/otel_test.go` (package `migrations`) has a helper: `otelTestDB(t, name) (string, *sqlx.DB)` drops and creates the database `name` through `clickhouse://default:clickhouse@127.0.0.1:19000/default`, returns the new database's DSN and a connection to it, and drops the database in `t.Cleanup`.
@@ -225,7 +225,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `TestPatternExprMasksVariableParts`, on the test ClickHouse: `SELECT ` + `logpatterns.Expr("'2026-10-11T10:00:00Z took 15ms id=3f2a9c1e7b user=''bob'''")` returns `? took ? id=? user='?'`.
   - `TestRunOtelKeepsItsOwnMigrationsTable`: `Run` (QAN) on one database and `RunOtel` on another; `schema_migrations` exists only in the first and `otel_schema_migrations` only in the second.
 
-  In `logpatterns_test.go`, pure Go because `make test-common` runs `utils/` without ClickHouse: `TestExprWrapsEveryRule` (`Expr("Body")` starts with `substringUTF8(` and contains one `replaceRegexpAll(` per rule) and `TestExprQuotesColons` (no literal `:` inside a quoted rule).
+  In `logpatterns_test.go`, pure Go because `make test-common` runs `utils/` without ClickHouse: `TestExprWrapsEveryRule` (`Expr("Body")` starts with `substringUTF8(`, contains one `replaceRegexpAll(` per rule, and applies the innermost to `substringUTF8(Body, 1, 1024)`) and `TestExprQuotesColons` (no literal `:` inside a quoted rule).
 
   In `qan-api2/oteldb_test.go` (package `main`):
   - `TestSetupOtelDBCreatesAndMigrates`: with `testNode(t, "otel_setup_test")` for cleanup, `setupOtelDB(ctx, dsn, replicatedDB{name: "otel_setup_test", rowsTable: "logs"}, false, "", nil)` twice; `otel_setup_test.logs` exists and both calls return nil.
