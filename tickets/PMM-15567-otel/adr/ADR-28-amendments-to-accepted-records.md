@@ -1,6 +1,6 @@
 # ADR-28: Amendments to accepted records
 
-- Status: Proposed. Amends ADR-03, ADR-06, ADR-09, ADR-11 and ADR-12 in the five points below; the rest of each record stays in force.
+- Status: Proposed. Amends ADR-03, ADR-06, ADR-09, ADR-11 and ADR-12 in the five points below; the rest of each record stays in force. Revised on 2026-12-18: the `filter` and `redaction` processors join the build (D55, D57).
 - Date: 2026-12-14
 - Tickets: PMM-15567, PMM-15590
 
@@ -20,7 +20,7 @@ Option 3.
 
 1. **ADR-03, "the node's only OTEL collector".** A collector belongs to a pmm-agent, not to a node: pmm-agent runs it, and PMM allows more than one pmm-agent on a node. There is one collector per pmm-agent. A node normally has one pmm-agent, so it normally has one collector; with more, a log source names the pmm-agent.
 2. **ADR-06, "binds `127.0.0.1` by default" and "unless an admin sets one".** The node's trace receiver binds loopback only, with no option to change it, until the receiver can authenticate senders. An open port would relay any peer's spans to PMM Server under the node's identity.
-3. **ADR-09, the component list.** The `batch` processor is left out of the build unless plan 01's spike shows the exporter can't batch after its disk queue (D41). The only config provider is `file` (D39). The build may hold fewer components than ADR-09 lists, never others.
+3. **ADR-09, the component list.** The `batch` processor is left out of the build unless plan 01's spike shows the exporter can't batch after its disk queue (D41). The only config provider is `file` (D39). The build may hold fewer components than ADR-09 lists, and no others except the `filter` processor, which drops records older than the retention (D55), and the `redaction` processor, which masks secrets by key name (D57).
 4. **ADR-11, "built-ins can be cloned".** A built-in preset that uses `filter` or `router` can't be cloned: both take expressions, which custom presets may not use. The API marks such a preset with `cloneable = false`.
 5. **ADR-12, "downgrade leaves the `otel` database and the new tables unused".** It doesn't: every install has the collector's agent row (ADR-25), which an older pmm-managed can't send state for or list. A downgrade means restoring a backup made before the upgrade, as for any PMM release.
 

@@ -27,7 +27,7 @@ Option 2.
 - Reading logs is Admin-only until ADR-18 is implemented and an Admin turns on the setting it adds. The rule is `"/v1/logs": admin`.
 - The ClickHouse user `otel_reader` has `SELECT` on `otel.logs` only (D64). `LogsService` in pmm-managed reads as that user.
 - This holds only while no other path reads `otel.*`. The Grafana ClickHouse datasource's user must have no grant on it: the built-in user is granted `SELECT ON pmm.*` only, and the docs require the same grant list on an external ClickHouse, because a user without one has every privilege (D57). `GetStatus` warns while that user can read the logs (D64).
-- The server collector redacts bearer and `glsa_` tokens, `Authorization` headers and `password=` values before storage, and also key/value secrets, credentials in URLs and MySQL `IDENTIFIED BY` clauses (plan 01, Task 5), and the value of every attribute whose key names a secret, at any depth (D57). Redaction is best-effort: a test corpus records what it doesn't mask (plan 01, Task 8).
+- The server collector redacts bearer and `glsa_` tokens, `Authorization` headers and `password=` values before storage, and also key/value secrets, credentials in URLs and MySQL `IDENTIFIED BY` clauses (plan 01, Task 5), and the value of every attribute whose key names a secret, nested ones included: they are flattened into dotted keys first, which is how they are stored (D57). Redaction is best-effort: a test corpus records what it doesn't mask (plan 01, Task 8).
 
 **Removed:**
 - the `pmm-otel` Grafana datasource;

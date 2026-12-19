@@ -108,7 +108,7 @@ The roadmap's constraints apply. In addition:
   - `managed/services/otel/contract_test.go`
 - **Produces:**
   - a `traces` pipeline: `[otlp] → [memory_limiter, transform/redact] → [clickhouse]`, with `traces_table_name: otel_traces`, queued and batched the way plan 01's logs pipeline is (D41, D48);
-  - redaction that also runs on `span.attributes`, where `db.statement` can carry `password=`, on `resource.attributes` (`process.command_line`) and on span events' attributes (`trace_statements` and `spanevent` statements, with the same patterns as logs), and `redaction/keys` in the traces pipeline (D57).
+  - redaction that also runs on `span.attributes`, where `db.statement` can carry `password=`, on `resource.attributes` (`process.command_line`) and on span events' attributes (`trace_statements` and `spanevent` statements, with the same patterns as logs), and `transform/flatten` and `redaction/keys` in the traces pipeline (D57).
 - **Tests:**
   - an updated golden file;
   - `TestContractTraces` (`oteltest.NewContractDB`): one OTLP JSON span with `db.statement` containing `password=hunter2` lands in `otel_traces` with the password masked.
