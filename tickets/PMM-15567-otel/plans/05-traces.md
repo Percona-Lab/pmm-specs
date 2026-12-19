@@ -32,7 +32,7 @@ The review of 2026-12-18 found these against this plan. They are not applied abo
 8. **Span timestamps.** Spans keep the sender's times: one far out of range fails its batch with too many partitions, taking other nodes' spans with it, and times after 2262 overflow `DateTime64(9)`. Drop and count spans outside [now − traces retention, now + 1 day] (as D55 does for logs), with a contract test that mixes one into a valid batch.
 9. **`traces_service_name` isn't replicated in HA.** A plain `ReplacingMergeTree` lives on one replica, so the cleaner's drops and Purge reach only that one. Add a `ReplicatedReplacingMergeTree` value to qan-api2's engine template, and check every table's engine in `TestContractDataTablesCoverDatabase`.
 10. **Trace queries need bounds.** The service map's parent-child self-join holds every span of the range in memory and fails under 1 GiB beyond short windows. Cap its range or build edges with `GROUP BY TraceId`, and keep upstream's trailing `Timestamp` in the key.
-11. **Limits from the logs work:** a byte limit on the node's trace receiver (D63), and per-table grants for the trace tables (D64).
+11. **Limits from the logs work:** a byte limit on the node's trace receiver, and per-table grants for the trace tables (D64).
 
 ## Global Constraints
 
