@@ -393,12 +393,13 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     startsecs = 1
     stopsignal = INT
     stopwaitsecs = 30
+    environment = GOMEMLIMIT="320MiB"
     stdout_logfile = /srv/logs/otel-collector.log
     stdout_logfile_maxbytes = 10MB
     stdout_logfile_backups = 3
     redirect_stderr = true
     ```
-    The collector logs to stderr, so `redirect_stderr` is what fills the log file. `startretries = 1000` is qan-api2's value, for the same reason: ClickHouse may not be ready at boot.
+    `GOMEMLIMIT` sits above `memory_limiter`'s 256 MiB: the receiver decodes a request before `memory_limiter` sees it, so the Go runtime has to collect before the heap reaches what would get ClickHouse OOM-killed beside it (D58). The collector logs to stderr, so `redirect_stderr` is what fills the log file. `startretries = 1000` is qan-api2's value, for the same reason: ClickHouse may not be ready at boot.
   - `func (s *Service) UpdateOtelCollector(run bool) (bool, error)`: under `supervisordConfigsM`, render only this template, with `autostart = run`, and return `saveConfigAndReload("otel-collector", …)` (:601) when it differs from the file. When it doesn't, it returns `false` without calling that function, which logs every unchanged call at Info (:613-615) and would on each pass of Task 6b's loop.
   - **The file is never removed; `autostart` carries the state.** A change of `autostart` changes the file, so `reload` (:432-447) runs `supervisorctl reread` and `update otel-collector`. supervisord then stops the group, loads the new definition, and starts it only if `autostart` is true [I: supervisor 4.2.4; Step 1 tests it]. That is the start path and the stop path (F17).
   - `func (s *Service) ProgramStatus(ctx context.Context, program string) string`: the second word of `supervisorctl status <program>`: `RUNNING`, `BACKOFF` and so on, or "" without output. `GetStatus` needs it (Task 9, D48): `ProgramState` (:185) is true for `STARTING` and `BACKOFF` too (:199-201).
@@ -496,6 +497,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `build/ansible/roles/nginx/files/conf.d/pmm.conf`:
     - an upstream `otel-collector { server 127.0.0.1:4318; keepalive 32; }` next to the others (:1-48);
     - `location /otlp/ { proxy_pass http://otel-collector/; proxy_http_version 1.1; proxy_set_header Connection ""; client_body_buffer_size 10m; }`, modelled on `location = /victoriametrics/api/v1/write` (:261-267). Unlike that one it is a prefix location. It inherits the server-level `auth_request` (:109) and `client_max_body_size 10m` (:71).
+    - `limit_conn_zone $server_name zone=otlp_conn:1m;` at the top of the file, and in the location `limit_conn otlp_conn 64; limit_conn_status 503;` (D58). Nodes send requests of at most 2 MiB (plan 02), so at most 128 MiB of decoded requests are in the collector at once, under its 256 MiB `memory_limiter`; a node refused here retries from its queue.
     - In that location, the answers a node must retry. otlphttp retries only 429, 502, 503 and 504 and drops the batch on any other status, but `auth_request` answers 401 when pmm-managed can't reach Grafana (`httpStatusForAuthError`, :422) and 500 when pmm-managed itself is down. So the location adds `auth_request_set $otlp_auth_definitive $upstream_http_x_pmm_auth_definitive;`, `error_page 401 = @otlp_unauthorized;`, `error_page 500 = @otlp_unavailable;` and `error_page 403 = @access_denied;`: a location's own `error_page` replaces every server-level one (:94, :137-138). `@otlp_unauthorized` returns 401 when `$otlp_auth_definitive` is set and 503 otherwise; `@otlp_unavailable` returns 503. `auth_request_set` sets its variables before the status is acted on, so they survive the redirect to the named location [I: Task 7's api-test confirms the 401 branch; the 503 branches are checked in the D32 run].
   - `managed/services/grafana/auth_server.go`:
     - `"/otlp": admin` in `rules` (:55-155). The key has no trailing slash: `resolveRule` (:645) walks prefixes with `nextPrefix`, and `/otlp` would never reach `"/otlp/"`.
