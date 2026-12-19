@@ -377,7 +377,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `TestAddLogSourceConcurrentCreatesOneCollector`: two goroutines with `sync.WaitGroup.Go`, each in its own transaction, add different paths for one pmm-agent that has no collector. Both return nil, there is one collector row, and both sources carry its id. The test fails if either transaction returns an error.
     - `TestRemovePresetInUseFails` (in `log_parser_preset_helpers_test.go`).
   - `log_sources_grpc_test.go`:
-    - `TestAddLogSourceTimeZone`: `time_zone: "Europe/Prague"` is stored and listed; `Mars/Base` is `InvalidArgument` naming it; on the same source, an unset one keeps the zone and an empty one clears it, discovered or not.
+    - `TestAddLogSourceTimeZone`: `time_zone: "Europe/Prague"` is stored and listed; `Mars/Base` is `InvalidArgument` naming it; on the same source, an unset one keeps the zone and an empty one clears it, discovered or not; `time_zone_set_by_admin` is true after a zone is set and false after it is cleared.
     - `TestAddLogSourceDefaultPreset`: an empty `preset_name` stores `journald` for a journald source and `raw` for a file; `no_such_preset` is `NotFound` naming it.
     - `TestAddLogSourceRejectsOldAgent`: a pmm-agent at 3.12.0, the newest version that must be refused, gets `FailedPrecondition` with `AgentNotSupportedError`'s exact message, and no row is written. One at 3.13.0 is accepted.
     - `TestAddLogSourceNodeWithTwoAgents`: `node_id` of a node with two pmm-agents gets the `FailedPrecondition` above, with the count.
