@@ -131,7 +131,7 @@ The roadmap's constraints apply. In addition:
 ### Task 4: Node traces receiver, sampling, and `pmm-admin add/remove traces`
 
 - **Files:**
-  - `api/agent/v1/otel.proto`: `OtelTracesReceiver { bool enabled = 1; uint32 grpc_port = 2; uint32 http_port = 3; uint32 sampling_percent = 4; uint32 max_spans_per_second = 5; }` as `OtelCollectorParams.traces_receiver = 5`. It has no address field.
+  - `api/agent/v1/otel.proto`: `OtelTracesReceiver { bool enabled = 1; uint32 grpc_port = 2; uint32 http_port = 3; uint32 sampling_percent = 4; uint32 max_spans_per_second = 5; }` as `OtelCollectorParams.traces_receiver = 4`. It has no address field.
   - `api/otel/v1/otel.proto`: `ChangeTracesReceiver`
   - `managed/models/agent_model.go` and the next migration: a nullable JSONB `otel_options` column on `agents`, `OtelCollectorOptions{TracesEnabled bool; GRPCPort, HTTPPort, SamplingPercent, MaxSpansPerSecond uint32}`
   - `managed/services/agents/otelcollector.go`

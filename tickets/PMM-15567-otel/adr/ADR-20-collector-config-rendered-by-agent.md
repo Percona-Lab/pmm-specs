@@ -1,7 +1,7 @@
 # ADR-20: Node collector config rendered by pmm-agent
 
 - Status: Proposed. This changes the wording of PMM-15572 ("pmm-managed generates the collector config and pushes it").
-- Date: 2026-10-10, revised 2026-12-13 (D39, D40), 2026-12-14 and 2026-12-18
+- Date: 2026-10-10, revised 2026-12-13 (D39, D40), 2026-12-14, 2026-12-18 and 2026-12-20 (D77)
 - Tickets: PMM-15567, PMM-15572, PMM-15574
 
 ## Context
@@ -22,7 +22,6 @@ Option 2.
 **pmm-managed sends** an `OtelCollectorParams` message in `SetStateRequest`:
 - the sources, with ids, paths or units, preset operator lists and identity attributes;
 - the node identity;
-- whether to send to the local receiver;
 - the queue size;
 - and later, the traces receiver.
 
@@ -33,9 +32,9 @@ Option 2.
 - validates a new config with its own collector before swapping it in, and keeps the running one when the new one is refused;
 - re-renders when a node-local input changes, such as a file that appears, and restarts the collector only when the rendered config changed (D40);
 - builds the collector YAML from typed structs, with no templates;
-- fills in the server endpoint and credentials from its own config;
+- fills in the server endpoint and credentials from its own config, and sends to PMM Server's local receiver only when its own flag says so, which only PMM Server's pmm-agent sets (D77);
 - escapes `$` in user strings as `$$`, so the collector's `${…}` expansion can't run;
-- writes the config with mode 0600.
+- writes the config with mode 0600 into its temp directory, which it wipes at every start, and keeps only the checkpoints and the queue in its data directory (D77).
 
 ## Consequences
 

@@ -4,7 +4,7 @@
 
 **Goal:** Collect database, OS, application and PMM Server logs, and later traces, through OpenTelemetry Collectors, and store them in ClickHouse next to QAN. The work follows epic [PMM-15567](https://perconadev.atlassian.net/browse/PMM-15567).
 
-**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D76: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`, D55–D68 from the review of 2026-12-18, against `main` at `c15d6f6c88`, and D69 to D76 from the product owner's decisions of 2026-12-20. If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20, ADR-23, ADR-24 (the D12 API path), ADR-25, ADR-26 or ADR-28, re-plan the tasks that decision lists under "Blocks". The spec's open questions (§8) list what they are asked to decide together.
+**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D77: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`, D55–D68 from the review of 2026-12-18, against `main` at `c15d6f6c88`, and D69 to D77 from the product owner's decisions of 2026-12-20. If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20, ADR-23, ADR-24 (the D12 API path), ADR-25, ADR-26 or ADR-28, re-plan the tasks that decision lists under "Blocks". The spec's open questions (§8) list what they are asked to decide together.
 
 ---
 
@@ -99,17 +99,17 @@ enum LogSourceState { LOG_SOURCE_STATE_UNSPECIFIED = 0; LOG_SOURCE_STATE_COLLECT
 message OtelLogSource { string id = 1; OtelLogSourceKind kind = 2; string path = 3; repeated string units = 4;
                         string operators_yaml = 5; map<string,string> resource_attributes = 6; bool discovered = 7; }
 message OtelCollectorParams { repeated OtelLogSource log_sources = 1; map<string,string> resource_attributes = 2;
-                              bool send_to_local_receiver = 3; uint32 sending_queue_mib = 4; }
+                              uint32 sending_queue_mib = 3; }
 message LogSourceStatus { string log_source_id = 1; LogSourceState state = 2; string reason = 3; }
 ```
 
-Only pmm-managed sets `LOG_SOURCE_STATE_AGENT_TOO_OLD`: a source whose preset needs a newer pmm-agent is never sent (plan 02, Task 4). pmm-agent sets `LOG_SOURCE_STATE_PRESET_REJECTED` when its own operator check refuses a source's operators (D39). `LOG_SOURCE_STATE_COLLECTING` is reported only while the collector process is running; until then an accepted source is `LOG_SOURCE_STATE_UNSPECIFIED` with a reason (D40). `OtelLogSource.discovered` is a label only: every source goes through the node's allow-lists, discovered or not (D47). pmm-agent sends the full list with every process status of the collector, when a render changes it, and once per connection, never for an unchanged `SetState`. With no accepted source the collector reports `AGENT_STATUS_DONE` and runs no process. `PRESET_REJECTED` also covers a source that the node's own `otelcol validate` refuses.
+The params don't say where the collector sends: pmm-agent sends to `https://<server>/otlp/`, or to `127.0.0.1:4318` without credentials when its own `--otel-local-receiver` flag is set, which only PMM Server's pmm-agent has (D77). Only pmm-managed sets `LOG_SOURCE_STATE_AGENT_TOO_OLD`: a source whose preset needs a newer pmm-agent is never sent (plan 02, Task 4). pmm-agent sets `LOG_SOURCE_STATE_PRESET_REJECTED` when its own operator check refuses a source's operators (D39). `LOG_SOURCE_STATE_COLLECTING` is reported only while the collector process is running; until then an accepted source is `LOG_SOURCE_STATE_UNSPECIFIED` with a reason (D40). `OtelLogSource.discovered` is a label only: every source goes through the node's allow-lists, discovered or not (D47). pmm-agent sends the full list with every process status of the collector, when a render changes it, and once per connection, never for an unchanged `SetState`. With no accepted source the collector reports `AGENT_STATUS_DONE` and runs no process. `PRESET_REJECTED` also covers a source that the node's own `otelcol validate` refuses.
 
 These messages are referenced from:
 - `SetStateRequest.AgentProcess.otel_collector = 9` (type `OtelCollectorParams`);
 - `StateChangedRequest.log_source_statuses = 7` (type `repeated LogSourceStatus`); 6 is `status_message`.
 
-Plan 05 adds `OtelTracesReceiver traces_receiver = 5` to `OtelCollectorParams`: `OtelTracesReceiver { bool enabled = 1; uint32 grpc_port = 2; uint32 http_port = 3; uint32 sampling_percent = 4; uint32 max_spans_per_second = 5; }`. It has no address field: the receiver binds loopback only.
+Plan 05 adds `OtelTracesReceiver traces_receiver = 4` to `OtelCollectorParams`: `OtelTracesReceiver { bool enabled = 1; uint32 grpc_port = 2; uint32 http_port = 3; uint32 sampling_percent = 4; uint32 max_spans_per_second = 5; }`. It has no address field: the receiver binds loopback only.
 
 Plan 04 adds `api/agent/v1/log_discovery.proto`, with `ServerMessage.log_discovery = 21` and `AgentMessage.log_discovery = 23` (the next free numbers at `95edead5cd`):
 
@@ -254,11 +254,12 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 
 **pmm-agent config** (`agent/config/config.go`)
 - `Paths.OtelCollector`: yaml `otelcol`, default `tools/otelcol`.
-- `Paths.OtelCollectorDataDir`: yaml `otelcol_data_dir`, default derived like `nomad_data_dir`.
+- `Paths.OtelCollectorDataDir`: yaml `otelcol_data_dir`, default derived like `nomad_data_dir`. It holds `storage` only, the checkpoints and the queue. The collector's `config.yaml`, which holds the Basic credential, is in its temp directory, `<paths.tempdir>/otel_collector/<agent id>`, which pmm-agent wipes at every start (D77).
+- `OtelLocalReceiver bool`: yaml `otel-local-receiver`, flag `--otel-local-receiver`. Only PMM Server's own pmm-agent sets it, on its supervisord command line; the collector then sends to `127.0.0.1:4318` without credentials (D77).
 - `LogSources.AllowedPaths []string`: yaml `log-sources.allowed-paths`. Default (D38): `/var/log/mysql`, `/var/log/mysqld.log`, `/var/log/mariadb`, `/var/log/postgresql`, `/var/log/mongodb`, `/var/log/mongo`, `/var/log/valkey`, `/var/log/redis`, `/var/lib/pgsql/*/data/log` (D47). In an entry `*` matches one path segment; there is no other wildcard. PMM Server's own pmm-agent sets `/srv/logs`. An entry admits the path itself, anything below it, and its rotated siblings.
 - `LogSources.AllowedJournaldUnits []string`: yaml `log-sources.allowed-journald-units`. Default (D47): `mysql.service`, `mysqld.service`, `mariadb.service`, `postgresql.service`, `postgresql@*.service`, `postgresql-*.service`, `mongod.service`, `valkey.service`, `valkey-server.service`, `redis.service`, `redis-server.service`. In a unit entry `*` stands for any run of characters. A discovered path or unit gets no bypass.
 - Each list's flag and environment variable take one comma-separated value that replaces the file's list.
-- Env vars `PMM_AGENT_PATHS_OTELCOL`, `PMM_AGENT_PATHS_OTELCOL_DATA_DIR`, `PMM_AGENT_LOG_SOURCES_ALLOWED_PATHS`, `PMM_AGENT_LOG_SOURCES_ALLOWED_JOURNALD_UNITS`.
+- Env vars `PMM_AGENT_PATHS_OTELCOL`, `PMM_AGENT_PATHS_OTELCOL_DATA_DIR`, `PMM_AGENT_LOG_SOURCES_ALLOWED_PATHS`, `PMM_AGENT_LOG_SOURCES_ALLOWED_JOURNALD_UNITS`, `PMM_AGENT_OTEL_LOCAL_RECEIVER`.
 
 ---
 
