@@ -6,14 +6,14 @@
 
 **Goal:** Once an Admin turns it on, users restricted by LBAC see the logs and traces of exactly the services and nodes their roles allow, with the same semantics as metrics. Until then nothing opens: logs and traces stay Admin-only (ADR-23).
 
-**Architecture** ([analysis §7](../spec.md#7-lbac), D44, D50):
+**Architecture** ([analysis §7](../spec.md#7-lbac), D44):
 - **Enforcement:** the PMM query APIs, `LogsService` (plan 08) and `TracesService` (plan 05). This plan adds the LBAC predicate to both and builds neither.
   - The services evaluate the selectors against inventory labels, with the evaluator Real-Time Analytics already has, moved to a shared package.
 - **Opt-in:** a setting of its own, off by default, opens the two APIs to non-Admins. Until then both stay as plans 05 and 08 ship them.
 - **Ingest:** the server marks every record as verified or not. A record is verified only when it names the node that PMM created its token's account for.
 - **Not a security boundary yet.** Every node token has the Admin role today (F9), so it can read every log and change the inventory that access is computed from. Ingest verification is a data-quality measure until node tokens lose that role; that change is a prerequisite of this plan, not a part of it.
 
-**Spec:** analysis §7.1–§7.4, F8, F9, F25 and F28, and decisions D44, D45 and D50; ADR-18; the existing LBAC model (`managed/models/role_*`, `managed/services/grafana/auth_server.go:185-209,444-531,542-589`) and its evaluator (`managed/services/realtimeanalytics/access.go:31-113`).
+**Spec:** analysis §7.1–§7.4, F8, F9, F25 and F28, and decisions D44 and D45; ADR-18; the existing LBAC model (`managed/models/role_*`, `managed/services/grafana/auth_server.go:185-209,444-531,542-589`) and its evaluator (`managed/services/realtimeanalytics/access.go:31-113`).
 
 **Depends on:** plans 05 and 08, and node tokens without the Admin role (no ticket yet). Plan 07 is independent of this plan.
 
@@ -106,7 +106,7 @@ From the review of 2026-12-18, for Task 2's identity check. Not applied below, b
   - `managed/services/grafana/client.go` (`getRoleForServiceToken`, `:373-394`): return the account's id as well. Grafana's answer already carries it.
   - `managed/services/grafana/auth_server.go`: for `/otlp/`, set the `X-PMM-Node-Id` response header to the id of the node that holds the token's account, and to nothing when no node holds it.
   - `pmm.conf` `/otlp/`: `auth_request_set $pmm_node_id $upstream_http_x_pmm_node_id; proxy_set_header X-PMM-Node-Id $pmm_node_id;`. Setting it from the variable drops a client-sent header of that name.
-  - `managed/services/otel/server_config.go`: OTLP HTTP `include_metadata: true`, plus a processor at the start of every pipeline, before anything that batches. It never changes `pmm.node_id` (D50):
+  - `managed/services/otel/server_config.go`: OTLP HTTP `include_metadata: true`, plus a processor at the start of every pipeline, before anything that batches. It never changes `pmm.node_id` (D44):
     - the header equals the record's `pmm.node_id`: upsert `pmm.identity_verified=true`;
     - otherwise: upsert `pmm.identity_verified=false`.
     The server writes the attribute in both cases, so a sender's own value never survives.

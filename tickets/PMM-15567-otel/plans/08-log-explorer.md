@@ -69,7 +69,7 @@ The roadmap's constraints apply, together with `ui/AGENTS.md` and peak-ui's `AGE
 
 A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`), in filters, URLs, histogram keys and facet values; UNKNOWN is `SEVERITY_UNSPECIFIED`.
 
-**Phase 1 access** (ADR-23): rule `"/v1/logs": admin`, and the page uses `<Page roles={[OrgRole.Admin]}>`. Plan 06 opens it to other roles once `otel.access_roles_enabled` is on (D50).
+**Phase 1 access** (ADR-23): rule `"/v1/logs": admin`, and the page uses `<Page roles={[OrgRole.Admin]}>`. Plan 06 opens it to other roles once `otel.access_roles_enabled` is on (D44).
 
 **UI rules:**
 - peak-ui components first, MUI for the rest. No ad-hoc CSS.
@@ -333,7 +333,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 - **Details pane:**
   - peak-ui `DetailsPane`, with `useDetailsPaneNavigation` over the loaded rows for next and previous, as `pages/alerting/status/AlertsPage.tsx:69-74` does;
   - it loads the record with `useLogsContext`: the whole body in a `CodeBlock` with `wrap` and `copyable`, and a table of `attributes` and `resource_attributes` with their keys as sent;
-  - "Original timestamp", for a record with the attribute `pmm.original_timestamp` (Unix nanoseconds in a string; D49);
+  - "Original timestamp", for a record with the attribute `pmm.original_timestamp` (Unix nanoseconds in a string; D55);
   - a "Surrounding lines" tab with `before` and `after` from the same call;
   - links:
     - "Open service dashboard": `getServiceDashboardUrl` with the record's `serviceType` and `serviceName`, plus `from` and `to` 5 minutes around the line;
@@ -368,7 +368,7 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 
 **Interfaces:**
 - **Live tail** (D53): `useLogsTail(filters, shown, { intervalMs, enabled })` keeps a buffer of its own. While it is on, the table shows the buffer, then the rows of `shown` (the rows of `useLogsSearch`) that are not in it, cut to 1,000 rows.
-  - A tick is its own request (query key `['logs:tail', filters]`), not a page of `useLogsSearch`, so it never cancels a "Load older" in flight: `searchLogs` with `start` 60 seconds before the `server_time` of the previous response (the first search's, before the first tick), no `end`, no cursor and `limit: 1000`. `SearchResponse` carries the server's time (`server_time`). Rows older than that were covered by the previous request, so each tick reads about one interval plus 60 seconds whatever the filter matches, and neither a line stamped in the future (a node clock ahead; plan 01 stores up to one day ahead, D42), a filter that matched nothing for days, nor the browser's clock can widen the window.
+  - A tick is its own request (query key `['logs:tail', filters]`), not a page of `useLogsSearch`, so it never cancels a "Load older" in flight: `searchLogs` with `start` 60 seconds before the `server_time` of the previous response (the first search's, before the first tick), no `end`, no cursor and `limit: 1000`. `SearchResponse` carries the server's time (`server_time`). Rows older than that were covered by the previous request, so each tick reads about one interval plus 60 seconds whatever the filter matches, and neither a line stamped in the future (a node clock ahead; plan 01 stores up to one day ahead, D55), a filter that matched nothing for days, nor the browser's clock can widen the window.
   - The new buffer is the response, then the old buffer's rows it lacks (by `eventId`), cut to 1,000. A response under 1,000 rows holds its whole window, so those rows are all older and the browser sorts nothing; a line from a slower source appears in its place.
   - A response of 1,000 rows without the row that was newest means lines were skipped: the tail says so, with a link that opens the skipped range in the table with the tail off.
   - It stops while `document.visibilityState === 'hidden'`, and while the details pane is open (as `RealtimeOverview.tsx:146-160` pauses its refresh).

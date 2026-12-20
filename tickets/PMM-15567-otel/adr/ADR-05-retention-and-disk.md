@@ -25,7 +25,7 @@ Option 2. A leader-only job in pmm-managed runs every 2 minutes (revised on 2026
 1. It drops each `otel` partition older than its signal's retention, or dated more than one day ahead: `logs_retention_days` for `logs`, and `traces_retention_days` for the trace tables (`traces` and its helpers, Phase 2). Each table's signal comes from an explicit list in pmm-managed, not from its name.
 2. While `otel` uses more than `max_disk_gb`, it drops the oldest remaining partition dated before today; today's is never dropped. If today's partition, with tomorrow's if a clock runs ahead, still exceeds the cap, it raises an alert and ingest goes on (D69).
 
-Details that keep the job correct (D42):
+Details that keep the job correct (D69):
 - Only active parts are counted, so a partition already dropped is not counted again [I].
 - Its drop and truncate statements lift ClickHouse's 50 GB drop limit for themselves [I].
 - An unreachable replica is skipped, and the pass runs on the others [I].

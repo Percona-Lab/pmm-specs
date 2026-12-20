@@ -12,7 +12,7 @@
 
 **Spec:**
 - PMM-15579, PMM-15580, PMM-15582;
-- [analysis](../spec.md) §1 (profiles and eBPF are out of scope), §3, and decisions D44–D46, D48, D49 and D51;
+- [analysis](../spec.md) §1 (profiles and eBPF are out of scope), §3, and decisions D31, D41, D44–D46, D51 and D69;
 - ADR-02, ADR-06 and ADR-23;
 - the [roadmap](00-roadmap.md).
 
@@ -32,7 +32,7 @@ The review of 2026-12-18 found these against this plan. They are not applied abo
 8. **Span timestamps.** Spans keep the sender's times: one far out of range fails its batch with too many partitions, taking other nodes' spans with it, and times after 2262 overflow `DateTime64(9)`. Drop and count spans outside [now − traces retention, now + 1 day] (as D55 does for logs), with a contract test that mixes one into a valid batch.
 9. **`traces_service_name` isn't replicated in HA.** A plain `ReplacingMergeTree` lives on one replica, so the cleaner's drops and Purge reach only that one. Add a `ReplicatedReplacingMergeTree` value to qan-api2's engine template, and check every table's engine in `TestContractDataTablesCoverDatabase`.
 10. **Trace queries need bounds.** The service map's parent-child self-join holds every span of the range in memory and fails under 1 GiB beyond short windows. Cap its range or build edges with `GROUP BY TraceId`, and keep upstream's trailing `Timestamp` in the key.
-11. **Limits from the logs work:** the node's trace receiver sets `max_request_body_size: 4194304` on HTTP and `max_recv_msg_size_mib: 4` on gRPC, as the server's receiver does (D75), and the trace tables get per-table grants (D64).
+11. **Limits from the logs work:** the node's trace receiver sets `max_request_body_size: 4194304` on HTTP and `max_recv_msg_size_mib: 4` on gRPC, as the server's receiver does (D58), and the trace tables get per-table grants (D64).
 
 ## Global Constraints
 
@@ -50,7 +50,7 @@ The roadmap's constraints apply. In addition:
 
 **Sampling:**
 - Sampling defaults to 10 %, set per node with `--sampling-percent`.
-- A per-node span-rate cap uses a `tail_sampling` rate-limiting policy, with a provisional 1000 spans/s until PMM-15592. It holds spans in memory, so D31 does not cover spans (D48).
+- A per-node span-rate cap uses a `tail_sampling` rate-limiting policy, with a provisional 1000 spans/s until PMM-15592. It holds spans in memory, so D31 does not cover spans.
 - **Traces that cross nodes.** Each node samples on its own.
   - The sampler decides by trace id [I], so nodes with the same percentage keep the same traces.
   - With different percentages, a trace is complete only when the node with the lowest percentage keeps it.
@@ -60,7 +60,7 @@ The roadmap's constraints apply. In addition:
 **Storage** (D45):
 - Every trace table is partitioned by day and has no TTL.
 - `traces_retention_days` and the size cap apply through plan 01's cleaner once Task 3 adds the trace tables to its list.
-- A span keeps its start time, because replacing it would break its trace. One with a wrong start time lands in that day's partition, which the cleaner drops once it is older than the traces retention or more than one day ahead (D49).
+- A span keeps its start time, because replacing it would break its trace. One with a wrong start time lands in that day's partition, which the cleaner drops once it is older than the traces retention or more than one day ahead (D69).
 - The database is the one `--clickhouse-otel-name` names (D46); no SQL writes `otel.` literally.
 
 **Reading** (D45):
@@ -107,7 +107,7 @@ The roadmap's constraints apply. In addition:
   - `managed/services/otel/server_config.go`, its golden file and its test
   - `managed/services/otel/contract_test.go`
 - **Produces:**
-  - a `traces` pipeline: `[otlp] → [memory_limiter, transform/redact] → [clickhouse]`, with `traces_table_name: traces`, queued and batched the way plan 01's logs pipeline is (D41, D48);
+  - a `traces` pipeline: `[otlp] → [memory_limiter, transform/redact] → [clickhouse]`, with `traces_table_name: traces`, queued and batched the way plan 01's logs pipeline is (D41);
   - redaction that also runs on `span.attributes`, where `db.statement` can carry `password=`, on `resource.attributes` (`process.command_line`) and on span events' attributes (`trace_statements` and `spanevent` statements, with the same patterns as logs), and `transform/stringify` and `redaction/keys` in the traces pipeline (D57).
 - **Tests:**
   - an updated golden file;

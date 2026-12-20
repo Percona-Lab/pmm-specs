@@ -30,7 +30,7 @@
 **Tech Stack:** Go (pmm-admin with Kong, pmm-agent, pmm-managed), protobuf, MySQL, PostgreSQL and MongoDB drivers already in `go.mod`, the stanza preset harness from plan 02, Task 2.
 
 **Spec:**
-- [analysis](../spec.md): §6.2, §6.3, F5, F6, decisions D2, D9, D29–D33, D36–D40, D47;
+- [analysis](../spec.md): §6.2, §6.3, F5, F6, decisions D2, D9, D29–D33, D36, D38–D40, D47;
 - ADR-19 (default collection), ADR-26 (the collector's user and the allow-list);
 - PMM-15573, PMM-15584, PMM-15585, PMM-15586, PMM-15587;
 - [PMM-15724](https://perconadev.atlassian.net/browse/PMM-15724) for Valkey (Task 6; PMM-15587 left Valkey out) and [PMM-15723](https://perconadev.atlassian.net/browse/PMM-15723) for the `auto` preset and suggestions (Task 7). Where a ticket's acceptance criteria differ from its task here, the ticket is current, except where D33 rules otherwise (Task 6 lists the one case);
@@ -296,7 +296,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
   2. The negative cases, with the same database in a Docker container: a published port; its socket directory bind-mounted to the host; its data directory and its log bind-mounted at the same paths. The first two must be `not_local`, the third collectable.
   3. PostgreSQL's two clock readings: restart it 20 times under load, record the largest difference, and set the tolerance.
   4. `/proc/<pid>/cgroup` gives the unit on both OS families.
-  5. The default allow-lists (D38, D47): where each package writes its log in its default configuration, the unit its server runs in, and whether a default entry covers each. Report any missing entry to the roadmap.
+  5. The default allow-lists (D38): where each package writes its log in its default configuration, the unit its server runs in, and whether a default entry covers each. Report any missing entry to the roadmap.
   6. PostgreSQL as a user with only `pg_monitor`, and with no role: which `pg_settings` rows it sees.
   7. With pmm-agent as a non-root user: which databases need a command to read the marker and the log, on each OS.
   8. The marker lines of **Global Constraints**: each statement writes one line with the number in it, on the D32 versions.
