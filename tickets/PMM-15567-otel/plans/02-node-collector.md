@@ -15,7 +15,7 @@
 **Tech Stack:** Go (pmm-managed, pmm-agent, pmm-admin), protobuf, reform/PostgreSQL, OpenTelemetry Collector (file_log, journald, otlp_http, file_storage), the stanza library (preset tests only, in a separate Go module).
 
 **Spec:**
-- [analysis](../spec.md): §3, §5 F1–F7, F9, F12, F14, §6.1, §6.2, §6.6, §6.7, decisions D10, D11, D13, D35, D36, D38–D41, D43, D47, D52, D54, D58, D73 and D77;
+- [analysis](../spec.md): §3, §5 F1–F7, F9, F12, F14, §6.1, §6.2, §6.6, §6.7, decisions D10, D11, D13, D35, D36, D38–D41, D43, D47, D52, D54, D58, D71, D72, D73 and D77;
 - PMM-15572, PMM-15574 (backend), PMM-15575, PMM-15577 (client), PMM-15593 (scrape);
 - the [roadmap](00-roadmap.md) for the shared names.
 
@@ -605,7 +605,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   func TestRenderHasNoOTLPReceiver(t *testing.T) { /* receivers has no key "otlp" */ }
 
   // The tests below run the real collector; each is skipped when PMM_OTEL_CONTRACT_BINARY is unset.
-  func TestContractRequestsStayUnder4MiB(t *testing.T) { /* render a config for one file source, point otlp_http at an httptest server that records each request's body size after decompression and answers 413 above 4,194,304 bytes; write 2,000 lines, each 64 KiB of base64 text from random bytes (no newline inside a line, hardly compressible); assert every decompressed request < 4,194,304 bytes, no 413, and all 2,000 lines received */ }
+  func TestContractRequestsStayUnder4MiB(t *testing.T) { /* render a config for one file source, point otlp_http at an httptest server that records each request's body size after decompression and answers 400 above 4,194,304 bytes, as the server's receiver does; write 2,000 lines, each 64 KiB of base64 text from random bytes (no newline inside a line, hardly compressible); assert every decompressed request < 4,194,304 bytes, no 400, and all 2,000 lines received */ }
   func TestContractProviderSyntaxIsText(t *testing.T) { /* a file named `$5.log` (braces would be a glob alternation); an app name and (through the unexported renderer) an `add` operator value, each `${file:/etc/hostname} ${/etc/hostname} ${env:PATH} $5`; assert the collector starts and the httptest server receives exactly those strings in log.file.path, service.name and the added attribute */ }
   func TestContractGuardBlocksSymlinkEscape(t *testing.T) { /* dir A is named `a.b+c (d)` and holds x.log; dir B holds secret.log; the source is A/x.log, and A and B are both allowed, so only the source roots can drop B's lines. The preset is json_parser to attributes and a recombine that joins every line not starting with `{"first"` to the entry before it. Start the collector; create A/x.log.1 -> B/secret.log; append a `{"first"` line to A/x.log and, at once, JSON lines to secret.log, some not starting with `{"first"`, that carry their own "log.file.path" and "log.file.path_resolved" keys pointing into A. Assert that no byte of a secret line reaches the server, alone or joined to a line of A/x.log, and that lines appended to A/x.log arrive parsed. If Step 0 found a metric that counts a dropped entry, assert that it rose by the number of secret lines. */ }
   func TestContractRotationWhileStopped(t *testing.T) { /* subtests rename-create and copy-truncate: write lines A, stop the collector, write lines B, rotate, write lines C, start it; assert A and B arrive once each for rename-create, C is skipped, nothing arrives twice; for copy-truncate assert no duplicates and record what is lost */ }
@@ -682,6 +682,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `TestOtelCollectorTicker`: with the interval set to 10 ms (a field for tests, like `agentsStopTimeout`) and one source `NOT_FOUND`, passes keep coming; once every source is accepted they stop.
     - `TestOtelCollectorRemovedFromState`: a `SetState` without the collector stops the process, removes its temp directory with `config.yaml`, keeps `storage`, and releases the port. After a supervisor restart on the same `paths.tempdir`, wiped as `cleanupTmp` does, one pass writes `config.yaml` again. A `SetState` that replaces a running collector with one under a new id keeps `storage`, and the new process reads the same queue.
     - `TestProcessParamsOtelCollector`: the case returns the path, args and env above, and an error naming the file when `config.yaml` is missing.
+    - `TestOtelRenderInputLocalReceiver`: `otelRenderInput()` sets `LocalReceiver` to true with `cfg.OtelLocalReceiver` true and to false with it false, so a node never sends to its own `127.0.0.1:4318` unless its own flag says so (D77).
 - [ ] **Step 2: Run them.** `cd agent && go test ./agents/otelcollector/ ./agents/supervisor/`. Expected: FAIL.
 - [ ] **Step 3: Implement** everything listed above, and the docs page.
 - [ ] **Step 4: Run them again.** Same command with `-race`, then `make prepare-pr`. Expected: PASS. Then on a CHAOS VM with a Feature Build (`pmm-qa:chaos-docker-provisioning`):

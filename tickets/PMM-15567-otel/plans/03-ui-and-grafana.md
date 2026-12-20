@@ -237,22 +237,22 @@ Needs plan 04, Task 3 (`CollectDefaultLogs`, `DiscoverLogSources`).
 - **Panels**, per `node_name`:
   - accepted log records: `rate(otelcol_receiver_accepted_log_records_total[$__rate_interval])`;
   - refused records: `otelcol_receiver_refused_log_records_total`;
-  - failed sends: `otelcol_exporter_send_failed_log_records_total`;
+  - failed sends: `otelcol_exporter_send_failed_log_records_total`, the batches a node dropped (see the dropping-records template below);
   - queue size against capacity: `otelcol_exporter_queue_size / otelcol_exporter_queue_capacity`;
   - memory limiter refusals: `otelcol_processor_refused_log_records_total`;
-  - the server collector's ClickHouse insert errors: the `job="otel-collector-server"` series of the same failed-send metric;
+  - the server collector's queue: the `job="otel-collector-server"` series of the queue size against its capacity, on a panel of its own, because a batch ClickHouse refuses shows only as this queue growing (D70);
   - `pmm_managed_otel_over_cap`, and `pmm_managed_otel_dropped_partitions_total` by `reason`.
 
   Check each metric name against the pinned collector's `/metrics` on a Feature Build before you commit. The server collector's job, `otel-collector-server`, carries `node_name`: PMM Server's node name, which in pmm-ha is the pod's (plan 02, Task 9). So the panels and the templates group it `by (node_name)` like every node's collector, with no `label_replace`, and each pmm-ha pod's server collector is a series of its own.
 - **Templates**, each named `pmm_<file name without .yml>`, with exactly the annotations `summary` and `description` (the loader's rule, `service.go:233-241`):
-  - dropping records: `sum by (node_name)(increase(otelcol_exporter_send_failed_log_records_total[10m])) > 0`, severity warning. Both collectors retry without a time limit (D41, D70), so a batch ClickHouse refuses stays queued; this fires for it only if the metric counts failed attempts, which plan 01, Task 1, Step 1, point 7 records [I]. The queue-full alert and `GetStatus`'s refused inserts cover it either way, and the description names both;
+  - dropping records: `sum by (node_name)(increase(otelcol_exporter_send_failed_log_records_total{job!="otel-collector-server"}[10m])) > 0`, severity warning. The metric counts only batches the exporter gave up on (plan 01, Task 1, Step 1, point 7). A node's `otlp_http` retries 429, 502, 503 and 504 without a time limit and drops a batch on any other answer, so this fires when the server refused a node's batch for good: a definitive 401 or 403 for its credential, or 400 or 413 for its size (plan 01, Task 7). The server collector never gives up a batch (D70), so its series is left out; a batch ClickHouse refuses shows in the queue-full alert and `GetStatus`'s refused inserts, and the description says so;
   - queue full: `max by (node_name)(otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.9 for 5m`, severity warning;
   - logs over the cap (D69): `max(pmm_managed_otel_over_cap) == 1 for 10m`, severity warning; its description says that today's logs alone exceed `max_disk_gb`, that ingest goes on and nothing stops it before the disk fills, and to raise `max_disk_gb` within the volume or find the noisy node in the status card's top senders;
   - logs dropped before their retention for the cap (D69): `sum(increase(pmm_managed_otel_dropped_partitions_total{reason="cap"}[1h])) > 0` (plan 01, Task 10), severity warning.
 
 - [ ] **Step 1: Write the failing test.** Extend the shipped-templates test so it asserts that the four new template names load and that each expression parses (`parser.ParseExpr`, from `github.com/prometheus/prometheus/promql/parser`). Run `cd managed && go test ./services/alerting/`. Expected: FAIL.
 - [ ] **Step 2: Implement** the templates and the dashboard. Run `cleanup-dash.py` on the dashboard.
-- [ ] **Step 3: Run the checks.** The same Go test, and `cleanup-dash.py --check-only`. Expected: PASS. Then, on a Feature Build, stop `otel-collector` on the server; within 1 minute the queue panel grows on the clients, and it drains after a restart (PMM-15593 AC).
+- [ ] **Step 3: Run the checks.** The same Go test, and `cleanup-dash.py --check-only`. Expected: PASS. Then, on a Feature Build, stop ClickHouse on the server (`supervisorctl stop clickhouse`) while clients send logs; within 1 minute the server queue's panel grows, and it drains after ClickHouse is started again (PMM-15593 AC). Don't stop `otel-collector` for this: pmm-managed restarts a stopped program within 30 s (plan 01, Task 6b).
 - [ ] **Step 4: Commit.** `git add dashboards managed/data/alerting-templates managed/services/alerting`, then `git commit -s -m "PMM-15593 Add collector health dashboard and alerts"`.
 
 ### Task 8: Documentation and release notes
