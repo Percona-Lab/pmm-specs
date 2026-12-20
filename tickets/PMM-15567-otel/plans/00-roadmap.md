@@ -47,7 +47,7 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - log collection across collector restarts is best-effort: what survives a rotation while the collector is down, and what doesn't (plan 02, Task 6);
 - where database log discovery works: native installs, and pmm-agent sharing the database's filesystem; what `not_local` means (plan 04, Task 2);
 - the collector runs under pmm-agent's user, root on packaged installs (ADR-26); with a non-root pmm-agent, the commands that add its user to `adm` and `systemd-journal`, and the one command per database that `pmm-admin` prints: plan 04, Task 2's spike fixes which databases need one (D30);
-- the allow-list: its default covers the database packages' log locations only, and how to add a directory for OS and application logs in `pmm-agent.yaml` (D38);
+- the allow-list: its default covers the database packages' log locations only, and how to add a directory for OS and application logs in `pmm-agent.yaml` (D38); a line from a file that resolves outside its source's directory or the allow-list, such as one behind a symlink created later, is dropped on the node and not stored (D71);
 - a line older than the retention is dropped and counted; one dated more than a day ahead is stored under the time the server received it, with the original in `pmm.original_timestamp`; a line without a timestamp gets the time the node read it (D42, D49, D55);
 - the cap drops the oldest days first, never today's; when today's logs alone exceed it, an alert fires and ingest goes on, so a flood can evict older days down to today (D69);
 - that a time with no zone in the line is read in the collector's zone, UTC in the pmm-client container unless `/etc/localtime` is mounted, and how to set a source's `time_zone` (D62);
@@ -285,7 +285,8 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - files that hold credentials are 0600;
   - no user string passes through `text/template`;
   - `$` in user strings is escaped as `$$`;
-  - pmm-agent re-checks every operator chain it receives and drops a source that fails (D39); it rejects preset YAML with anchors, aliases, merge keys or tags, and sets `recombine`'s `source_identifier` itself;
+  - pmm-agent re-checks every operator chain it receives and drops a source that fails (D39); it rejects preset YAML with anchors, aliases, merge keys or tags, and caps every `recombine` at 1 MiB and 1,000 lines;
+  - pmm-agent's own `filter` operator, first in every file source, drops every line from a file outside the source's directories or the allow-list (D71);
   - the collector's agent id and every `log_sources.id` are canonical UUIDs, and pmm-agent ignores any other;
   - logs and traces are readable by Admins only until plan 06's setting is turned on.
 - **Limits:**

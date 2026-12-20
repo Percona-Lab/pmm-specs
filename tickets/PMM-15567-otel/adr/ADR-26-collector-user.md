@@ -1,7 +1,7 @@
 # ADR-26: The collector's user
 
 - Status: Proposed. Supersedes ADR-08 once accepted: it changes ADR-08's choice of user and keeps its allow-list rules.
-- Date: 2026-11-17, revised 2026-12-13 (D38, D39) and 2026-12-14 (D47)
+- Date: 2026-11-17, revised 2026-12-13 (D38, D39), 2026-12-14 (D47) and 2026-12-20 (D71)
 - Tickets: PMM-15567, PMM-15572, PMM-15577, PMM-15591
 
 ## Context
@@ -27,8 +27,8 @@ Option 3 (D35).
 - Three rules change, because the reader is now root:
   - **The defaults** are the database packages' log locations (`/var/log/mysql`, `/var/log/mysqld.log`, `/var/log/mariadb`, `/var/log/postgresql`, `/var/log/mongodb`, `/var/log/mongo`, `/var/log/valkey`, `/var/log/redis`, and `/var/lib/pgsql/*/data/log`, where `*` is one path segment) and the database units for journald [I], not all of `/var/log`. ADR-08 chose `/var/log` for a reader that file permissions still limited; a root reader would hand `/var/log/secure` or the audit log to any PMM Admin, and every node's token is an Admin. The node's admin adds directories for OS and application logs (D38, D47).
   - **A discovered path bypasses nothing** (D47). ADR-08 accepted paths that pmm-agent discovered from the database outside the allow-list. That needs proof that the endpoint pmm-agent talks to is the instance that owns the file, and every value pmm-agent could compare comes from the endpoint itself. So a discovered path or unit is checked against the allow-lists like a hand-typed one. The marker-file check stays, to file a log under the right service; it is not a security boundary.
-  - **Operators** are checked on the node, not only on the server: allowed types only, none that writes files, and no write to resource attributes or to the attribute the read-time guard uses (D39).
-- Files the collector opens later, through a glob or a rotation pattern, are checked when read: a record from a file that resolves outside the source's directory and the allow-list keeps only a fixed "blocked" body. The guard reads a value pmm-agent sets itself, which no preset can name, and pmm-agent sets the grouping key of multi-line operators, so lines of two files are never merged (plan 02, Task 6). The guard is best-effort against a local user who can write in an allowed directory, and a hard link from an allowed directory passes unless the host sets `fs.protected_hardlinks=1`.
+  - **Operators** are checked on the node, not only on the server: allowed types only, none that writes files, no field rooted at `resource`, and no write to filelog's `log.file.*` attributes (D39).
+- Files the collector opens later, through a glob or a rotation pattern, are checked when read: pmm-agent's own `filter` operator, first in every file source, drops every line from a file that resolves outside the source's directory or the allow-list, and a line without a resolved path (D71; plan 02, Task 6). It runs before any preset operator, so no preset can change what it reads. The guard is best-effort against a local user who can write in an allowed directory, and a hard link from an allowed directory passes unless the host sets `fs.protected_hardlinks=1`.
 - The packages don't add the `pmm-agent` user to `systemd-journal` or `adm`: nothing runs as that user today. The docs give the commands for when pmm-agent runs as a non-root user.
 
 ## Consequences
