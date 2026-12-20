@@ -4,7 +4,7 @@
 
 **Goal:** Collect database, OS, application and PMM Server logs, and later traces, through OpenTelemetry Collectors, and store them in ClickHouse next to QAN. The work follows epic [PMM-15567](https://perconadev.atlassian.net/browse/PMM-15567).
 
-**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D74: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`, D55–D68 from the review of 2026-12-18, against `main` at `c15d6f6c88`, and D69 to D74 from the product owner's decisions of 2026-12-20. If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20, ADR-23, ADR-24 (the D12 API path), ADR-25, ADR-26 or ADR-28, re-plan the tasks that decision lists under "Blocks". The spec's open questions (§8) list what they are asked to decide together.
+**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D75: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`, D55–D68 from the review of 2026-12-18, against `main` at `c15d6f6c88`, and D69 to D75 from the product owner's decisions of 2026-12-20. If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20, ADR-23, ADR-24 (the D12 API path), ADR-25, ADR-26 or ADR-28, re-plan the tasks that decision lists under "Blocks". The spec's open questions (§8) list what they are asked to decide together.
 
 ---
 
@@ -231,10 +231,10 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 - Pipeline `otlp → memory_limiter → transform/timestamp → filter/retention → transform/stringify → transform/redact → redaction/keys → clickhouse`. `transform/stringify` turns nested maps and arrays into the JSON text the exporter stores for them anyway, and `redaction/keys` then masks the value of every attribute and resource attribute whose key is one of the secret names in `(?i:(^|[._-])(pass|passwd|password|passphrase|pwd|secrets?|tokens?|api[._-]?key|authorization|cookies?|credentials?)($|[._-]))|(^|[a-z0-9])(Pass|Passwd|Password|Passphrase|Pwd|Secrets?|Tokens?|Api[._-]?Key|Authorization|Cookies?|Credentials?)($|[A-Z0-9._-])|^(pass|passwd|password|passphrase|pwd|secrets?|tokens?|api[._-]?key|authorization|cookies?|credentials?)[A-Z0-9]` (D57). `retry_on_failure.max_elapsed_time: 0`: the exporter retries every error, a rejected batch included, without a time limit, and the disk queue's size is the only bound (D41, D70); batching in the exporter after the disk queue (D41). The collector runs whenever OTEL is enabled (D70). A full queue answers 429 or 503, and node collectors retry.
 - `pmm.original_timestamp`: set by the server collector on a record dated more than a day ahead, whose time it replaced (D42, D55), as Unix nanoseconds in a string. A record with no timestamp gets its observed time and no attribute (D49).
 - `supervisord.ProgramStatus(ctx, program) string` returns supervisord's state word. `GetStatus.collector_running` is true only for `RUNNING`, and `last_error` is the first of: a missing schema, the writer's failed insert probe, inserts ClickHouse refused in the last 10 minutes, the reconcile error (D48).
-- OTLP/HTTP receiver on `127.0.0.1:4318`; self-metrics on `127.0.0.1:4319`. No gRPC.
+- OTLP/HTTP receiver on `127.0.0.1:4318`, `max_request_body_size` 4 MiB (D75); self-metrics on `127.0.0.1:4319`. No gRPC.
 - Export queue on disk: `file_storage` in `/srv/otelcol/server-queue` (D31).
 - Binary `/usr/local/percona/pmm/tools/otelcol`, from the pmm-client tarball (the Nomad precedent).
-- nginx `location /otlp/ → http://127.0.0.1:4318/`.
+- nginx `location /otlp/ → http://127.0.0.1:4318/`, with `client_max_body_size 4m`.
 
 **Identity attributes** (analysis §3): `pmm.node_id`, `pmm.agent_id`, `pmm.service_id`, `pmm.service_name`, `service.name`, `log.file.path`, and `pmm.log_source_id` on every record from a log source (D43, ADR-27). Plan 06 adds `pmm.identity_verified`, which only the server sets, by comparing the sender's `pmm.node_id` with the `X-PMM-Node-Id` header (it never overwrites `pmm.node_id`), and the column `nodes.service_account_id`, written only when PMM creates a new account.
 
@@ -290,7 +290,7 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - the collector's agent id and every `log_sources.id` are canonical UUIDs, and pmm-agent ignores any other;
   - logs and traces are readable by Admins only until plan 06's setting is turned on.
 - **Limits:**
-  - nginx body limit 10 MB;
+  - nginx body limit 10 MB, and 4 MiB on `/otlp/`, where the server's receiver also refuses a body over 4 MiB after decompression (D75);
   - the server exporter batches up to 10,000 records or 5 s, after the disk queue, and it retries a batch without a time limit, so no batch is dropped for age (D41, D70); the queue is 1 GiB on PMM Server's `/srv`, independent of `max_disk_gb` (D66);
   - client sending queue on disk, 1024 MiB by default;
   - retention 7 d; `max_disk_gb` 10, provisional until PMM-15592.
