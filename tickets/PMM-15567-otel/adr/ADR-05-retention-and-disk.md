@@ -1,6 +1,6 @@
 # ADR-05: Retention and size cap
 
-- Status: Proposed. This was left open on 2026-09-24; the option below was chosen on 2026-10-10. Revised on 2026-12-13 for a shared disk and for record timestamps (D42), on 2026-12-14 (D49), on 2026-12-18 (D55): old records are dropped, not re-stamped, and on 2026-12-20 (D69): the disk watermark, the ingest pause and the three-day floor were removed for the 3.13.0 Technical Preview, leaving retention and a size cap that alerts.
+- Status: Proposed. This was left open on 2026-09-24; the option below was chosen on 2026-10-10. Revised on 2026-12-13 for a shared disk and for record timestamps (D42), on 2026-12-14 (D49), on 2026-12-18 (D55): old records are dropped, not re-stamped, and on 2026-12-20 (D69): the disk watermark, the ingest pause and the three-day floor were removed for the 3.14.0 Technical Preview, leaving retention and a size cap that alerts.
 - Date: 2026-10-10
 - Tickets: PMM-15567, PMM-15590, PMM-15571, PMM-15594
 

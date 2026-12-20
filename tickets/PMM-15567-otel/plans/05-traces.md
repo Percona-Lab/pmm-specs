@@ -106,6 +106,7 @@ The roadmap's constraints apply. In addition:
 - **Files:**
   - `managed/services/otel/server_config.go`, its golden file and its test
   - `managed/services/otel/contract_test.go`
+  - `managed/services/grafana/auth_server.go`: `{http.MethodPost, "/otlp/v1/traces"}` in `boundGrants`, so node tokens can send spans (D79), with its `TestIsGrantedByBinding` case
 - **Produces:**
   - a `traces` pipeline: `[otlp] → [memory_limiter, transform/redact] → [clickhouse]`, with `traces_table_name: traces`, queued and batched the way plan 01's logs pipeline is (D41);
   - redaction that also runs on `span.attributes`, where `db.statement` can carry `password=`, on `resource.attributes` (`process.command_line`) and on span events' attributes (`trace_statements` and `spanevent` statements, with the same patterns as logs), and `transform/stringify` and `redaction/keys` in the traces pipeline (D57).

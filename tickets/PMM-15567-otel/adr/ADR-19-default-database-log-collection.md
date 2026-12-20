@@ -50,6 +50,6 @@ The epic adds `--collect-logs` to `pmm-admin add mysql|postgresql|mongodb` and l
 - Most local database installs get error logs with no extra steps.
 - No default path is guessed, apart from the Debian PostgreSQL path, which is derived from the instance's own `cluster_name`. Guessing would attribute the wrong file whenever two instances share a host, or the layout is custom.
 - A database whose instance can't be confirmed gets no source, and pmm-admin says how to add the log by hand.
-- MariaDB gets no log collection in 3.13.0: it has no instance marker that pmm-agent can read [I; plan 04, Task 2's spike].
+- MariaDB gets no log collection in 3.14.0: it has no instance marker that pmm-agent can read [I; plan 04, Task 2's spike].
 - Remote and RDS services get no source.
 - The epic owner must agree, because this changes the tickets' acceptance criteria.

@@ -4,7 +4,7 @@
 
 **Goal:** Collect database, OS, application and PMM Server logs, and later traces, through OpenTelemetry Collectors, and store them in ClickHouse next to QAN. The work follows epic [PMM-15567](https://perconadev.atlassian.net/browse/PMM-15567).
 
-**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D78: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`, D55–D68 from the review of 2026-12-18, against `main` at `c15d6f6c88`, and D69 to D78 from the product owner's decisions of 2026-12-20. If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20, ADR-23, ADR-24 (the D12 API path), ADR-25, ADR-26 or ADR-28, re-plan the tasks that decision lists under "Blocks". The spec's open questions (§8) list what they are asked to decide together.
+**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D79: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`, D55–D68 from the review of 2026-12-18, against `main` at `c15d6f6c88`, and D69 to D79 from the product owner's decisions of 2026-12-20, which also move the release to 3.14.0 (D36). If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20, ADR-23, ADR-24 (the D12 API path), ADR-25, ADR-26 or ADR-28, re-plan the tasks that decision lists under "Blocks". The spec's open questions (§8) list what they are asked to decide together.
 
 ---
 
@@ -13,21 +13,21 @@
 | Plan | Scope | Tickets | Repos | Depends on |
 |---|---|---|---|---|
 | (Phase 0) | ADRs in [`adr/`](../adr/), threat model, capacity harness. These are not code plans; they run alongside plan 01. The ADRs are drafted there: ADR-01..14, plus ADR-17..28. Merge the ADRs and get the threat-model sign-off before plans 01 and 02 merge. | PMM-15590, 15591, 15592 | pmm | — |
-| [01](01-server-receiver.md) | OCB collector build; server receiver; `otel` schema; ClickHouse users; settings and `PMM_ENABLE_OTEL`; `/otlp/`; redaction; retention and size cap; status and purge; HA server bits | PMM-15571, 15577 (build, server image), 15594 (server side) | pmm, percona-helm-charts | D14, D56, D69, D70 |
+| [01](01-server-receiver.md) | OCB collector build; server receiver; `otel` schema; ClickHouse users; settings and `PMM_ENABLE_OTEL`; `/otlp/`; redaction; retention and size cap; status and purge; HA server bits | PMM-15571, 15577 (build, server image), 15594 (server side) | pmm, percona-helm-charts | D14, D56, D69, D70; PMM-15320 for Task 7 (D79) |
 | [02](02-node-collector.md) | `OTEL_COLLECTOR` agent type; `log_sources`; parser presets (backend, built-ins); config params and agent-side rendering; the collector under pmm-agent's user (ADR-26); status per source; PMM Server's own logs (all 14 files in `/srv/logs`); self-metrics scrape; telemetry | PMM-15572, 15574 (backend), 15575, 15577 (client packaging), 15593 (scrape) | pmm | 01 Tasks 1–4 and 9; Tasks 8, 9 and 10b also 01 Tasks 5–7 |
 | [03](03-ui-and-grafana.md) | Settings → OTEL tab (settings, presets, log sources); collector health dashboard and alerts. No Grafana OTEL datasource or Logs dashboard (ADR-23) | PMM-15574 (UI), 15593 (dashboard, alerts) | pmm | 01, 02; Task 4b also needs 04, Task 3 |
-| [04](04-database-logs.md) | Tasks 2–5 in 3.13.0 (D29, D36): log discovery on the agent and in pmm-managed, `--collect-logs` on `add mysql/postgresql/mongodb`, on by default, database presets. Phase 1b: Task 1 (`pmm-admin add/remove logs`), Task 6 (Valkey, including its `--collect-logs` and preset) and Task 7 (the `auto` preset and preset suggestions for unknown formats) | PMM-15573, 15584, 15585, 15586, 15587, 15723 (auto-detection), 15724 (Valkey) | pmm | 02; Task 7 also needs 03 and 08, Task 1 |
+| [04](04-database-logs.md) | Tasks 2–5 in 3.14.0 (D29, D36): log discovery on the agent and in pmm-managed, `--collect-logs` on `add mysql/postgresql/mongodb`, on by default, database presets. Phase 1b: Task 1 (`pmm-admin add/remove logs`), Task 6 (Valkey, including its `--collect-logs` and preset) and Task 7 (the `auto` preset and preset suggestions for unknown formats) | PMM-15573, 15584, 15585, 15586, 15587, 15723 (auto-detection), 15724 (Valkey) | pmm | 02; Task 7 also needs 03 and 08, Task 1 |
 | [05](05-traces.md) | Trace schema; server traces pipeline; retention for the trace tables; node traces receiver (loopback only) and sampling; `pmm-admin add/remove traces`; the Admin-only `TracesService` and a native Traces page (D45); correlation inside the span's node (D44) | PMM-15579, 15580, 15582 | pmm | 01–03; 04, Task 1 (D9); 08, Tasks 1–4. Re-plan with writing-plans once 08 has merged |
-| [06](06-lbac.md) | LBAC for logs and traces: ingest identity, the shared selector evaluator, the LBAC predicate on `LogsService` and `TracesService`, the opt-in setting, failing closed (D44) | none yet: propose a follow-up epic | pmm | 05, 08, and node tokens without the Admin role (D44). Design-level; re-plan before execution |
+| [06](06-lbac.md) | LBAC for logs and traces: ingest identity, the shared selector evaluator, the LBAC predicate on `LogsService` and `TracesService`, the opt-in setting, failing closed (D44) | none yet: propose a follow-up epic | pmm | 05, 08, PMM-15320 and PMM-15340 (D79). Design-level; re-plan before execution |
 | [07](07-access-hardening.md) | Access hardening of existing surfaces found during research. Two parts shipped in 3.11.0 (PMM-15697, PMM-15339); the plan tracks the rest | private PMM Jira tickets | pmm, grafana | none: independent of 01–06; can start now |
-| [08](08-log-explorer.md) | Native Logs explorer in the PMM UI with peak-ui: the `LogsService` API (search, context, histogram, facets) and a page with filters, histogram, table, details pane, live tail, export and deep links. The only log UI (ADR-23). Task 7 (the Patterns view) follows in the release after 3.13.0 (D27) | PMM-15722 | pmm | 01 Tasks 2–4 and 8, 02; Task 3 also 04 Task 3 |
+| [08](08-log-explorer.md) | Native Logs explorer in the PMM UI with peak-ui: the `LogsService` API (search, context, histogram, facets) and a page with filters, histogram, table, details pane, live tail, export and deep links. The only log UI (ADR-23). Task 7 (the Patterns view) follows in the release after 3.14.0 (D27) | PMM-15722 | pmm | 01 Tasks 2–4 and 8, 02; Task 3 also 04 Task 3 |
 
-**Release gating** (D25, D29, D30 and D32, re-targeted at 3.13.0 by D36):
-- Phase 0, plans 01, 02, 03 and 08 (Tasks 1–6), and plan 04 Tasks 2–5 make up the **3.13.0** Technical Preview. 3.12.0 was branched on 2026-12-11 without OTel code. Plan 08 is required: the native explorer is the only log UI (D26, ADR-23).
+**Release gating** (D25, D29, D30 and D32, re-targeted at 3.14.0 by D36):
+- Phase 0, plans 01, 02, 03 and 08 (Tasks 1–6), and plan 04 Tasks 2–5 make up the **3.14.0** Technical Preview. 3.12.0 was branched on 2026-12-11 without OTel code, and 3.13.0 ships PMM-15320's node tokens, which `/otlp/` builds on (D79). Plan 08 is required: the native explorer is the only log UI (D26, ADR-23).
 - **Release criterion** (D29, D30): Add a MySQL, PostgreSQL or MongoDB service with `pmm-admin add` on the same host as its database; a line written to its log after that shows in the explorer within a few minutes, filtered to that service, with no log source configured by hand. It must also hold when the database is down at add time, which needs `--skip-connection-check`: once it is back, its log appears within one retry interval, at most 13 minutes for the first ten failures and 73 minutes after them (plan 04, Task 3). Packaged pmm-agent runs as root, and so does the collector (D35), so it reads every database log the allow-list covers (D47). When pmm-agent runs as a non-root user and can't read a log (D30), it passes when the request's reason and `pmm-admin` give the exact command, and the log appears within one retry interval after the user runs it.
 - **Release condition** (D32): QA (PMM-15578) runs that workflow on a Feature Build, on Ubuntu 24.04 and on one RHEL 9-family OS, with MySQL 8.4, PostgreSQL 17 and MongoDB 7 in their default configuration, and records the packages used. Numbered marker lines are written through each database while ClickHouse is stopped for 10 minutes, and while pmm-agent, the server collector, pmm-managed, Grafana and PMM Server are each restarted. It passes when every marker is in `otel.logs` at least once; duplicates are allowed (D31). A node that is refused while pmm-managed or Grafana is down gets a 503 and retries; only a credential Grafana refused gets a 401 (plan 01, Task 7). Writing a marker into MySQL's error log needs `log_error_verbosity = 3` [I], the one recorded deviation from the default configuration.
-- **Default** (ADR-25): upgraded installs stay off until an Admin turns OTEL on. New installs are on only if the capacity test (PMM-15592) has passed by 3.13.0 code freeze; the build-time constant `OtelOnForNewInstalls` records the result.
-- Plan 04 Tasks 1, 6 and 7 are Phase 1b. Plan 08 Task 7 (the Patterns view) follows in the release after 3.13.0 (D27).
+- **Default** (ADR-25): upgraded installs stay off until an Admin turns OTEL on. New installs are on only if the capacity test (PMM-15592) has passed by 3.14.0 code freeze; the build-time constant `OtelOnForNewInstalls` records the result.
+- Plan 04 Tasks 1, 6 and 7 are Phase 1b. Plan 08 Task 7 (the Patterns view) follows in the release after 3.14.0 (D27).
 - Plan 05 is Phase 2.
 - Plan 06 needs its own epic.
 
@@ -61,7 +61,7 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 
 **Follow-ups** (not planned here):
 - Generated passwords for every built-in ClickHouse user (`default`, `grafana`, `otel_writer`, `otel_reader`), kept across upgrades (D34). No ticket yet.
-- The Patterns view (plan 08, Task 7; D27) in the release after 3.13.0. The `PatternHash` column ships in 3.13.0, so no migration is needed then.
+- The Patterns view (plan 08, Task 7; D27) in the release after 3.14.0. The `PatternHash` column ships in 3.14.0, so no migration is needed then.
 - Open a log line's query in QAN (`findQuery`, D28). Two options: a new qan-api2 RPC that matches a statement or a MongoDB query ID against `pmm.metrics` (preferred: qan-api2 owns that table and its LBAC), or pmm-managed reading `pmm.metrics` directly, as the prototype does. The MongoDB query ID needs pmm-agent's fingerprinter moved to a shared package either way.
 - AI-drafted parsers for unknown formats (D23), filed as [PMM-15725](https://perconadev.atlassian.net/browse/PMM-15725): opt-in, redacted samples, a model the admin configures, admin approval. It is blocked by PMM-15723 and PMM-15574. No ticket yet owns the setting for the admin-configured model; file one, or add it to PMM-15725's scope, before that work starts.
 
@@ -87,7 +87,7 @@ These names are fixed across all plans. A task that needs a name not listed here
 | Model constant | `models.OtelCollectorType AgentType = "otel-collector"` |
 | CLI type string | `types.AgentTypeOtelCollector = "AGENT_TYPE_OTEL_COLLECTOR"`, display name `"otel_collector"` |
 | Inventory message | `inventory.v1.OtelCollector { agent_id = 1; pmm_agent_id = 2; disabled = 3; map<string,string> custom_labels = 4; AgentStatus status = 10; string process_exec_path = 11; uint32 listen_port = 12; }`. `listen_port` is the collector's self-metrics port. |
-| Version gate | `version.OtelCollectorSupportVersion = version.MustParse("3.13.0-0")` in `version/features.go` (D36). Change it if the target release moves; its tests use 3.12.0, the newest version that must be refused. Plan 04, Task 2 adds `version.CollectLogsSupportVersion`, also `3.13.0-0`. |
+| Version gate | `version.OtelCollectorSupportVersion = version.MustParse("3.14.0-0")` in `version/features.go` (D36). Change it if the target release moves; its tests use 3.13.0, the newest version that must be refused. Plan 04, Task 2 adds `version.CollectLogsSupportVersion`, also `3.14.0-0`. |
 
 **Agent channel** (`api/agent/v1/otel.proto`, new file in package `agent.v1`)
 
@@ -178,7 +178,7 @@ On the wire enums are names (`LOG_SOURCE_KIND_FILE`, `LOG_SOURCE_STATE_COLLECTIN
 | `Context` | `POST /v1/logs:context` | 08 |
 | `Histogram` | `POST /v1/logs:histogram` | 08 |
 | `Facets` | `POST /v1/logs:facets` | 08 |
-| `Patterns` | `POST /v1/logs:patterns` | 08 (Task 7, after 3.13.0) |
+| `Patterns` | `POST /v1/logs:patterns` | 08 (Task 7, after 3.14.0) |
 
 Fixed across plans (plan 08, Task 1 holds the full messages):
 - **Cursors** are opaque and built only by the server. `SearchResponse` returns `older_cursor`, which pages back; there is no forward cursor. The live tail re-reads from 60 seconds before the previous response's `server_time`, the server's clock that `SearchResponse` returns, with a `Search` that has no `end` (D53).
@@ -277,7 +277,7 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - proto changes are additive only (`buf breaking`);
   - managed migrations are forward-only, numbered after `main`'s latest at merge time (131 at `95edead5cd`), and use no column `DEFAULT`s;
   - qan-api2 `otel` migrations are a separate chain starting at `01`;
-  - older pmm-agents (3.12.0 and earlier) get a clear `FailedPrecondition` and never receive the new type.
+  - older pmm-agents (3.13.0 and earlier) get a clear `FailedPrecondition` and never receive the new type.
 - **Security** (from the epic and PMM-15591):
   - no OTLP port on a non-loopback address (ADR-28);
   - no gRPC on the server;

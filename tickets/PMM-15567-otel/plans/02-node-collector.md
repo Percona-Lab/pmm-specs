@@ -34,7 +34,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 - The disk-backed sending queue is 1024 MiB by default.
 - Config is deterministic, and is pushed only to agents whose params changed.
 - Files that contain credentials are 0600.
-- An older pmm-agent gets `FailedPrecondition` on add, and is never sent the type. The gate is `3.13.0-0` (D36): a 3.12.0 pmm-agent has no collector code and would ignore the type without a word (F4).
+- An older pmm-agent gets `FailedPrecondition` on add, and is never sent the type. The gate is `3.14.0-0` (D36): a 3.13.0 pmm-agent has no collector code and would ignore the type without a word (F4).
 
 **From PMM-15574:**
 - Built-ins are read-only. One can be cloned unless it uses `filter` or `router` (D54).
@@ -104,8 +104,8 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `admin/commands/list_test.go`
 
 **Interfaces:**
-- Produces the version constants, both for `3.13.0-0` (D36):
-  - `models.PMMAgentMinVersionForOtelCollector = version.Must(version.NewVersion("3.13.0-0"))`, a hashicorp `*version.Version` next to the other `PMMAgentMinVersionFor…` values, because `models.PMMAgentSupported` (`managed/models/agentversion.go:48`) takes that type (Task 3b);
+- Produces the version constants, both for `3.14.0-0` (D36):
+  - `models.PMMAgentMinVersionForOtelCollector = version.Must(version.NewVersion("3.14.0-0"))`, a hashicorp `*version.Version` next to the other `PMMAgentMinVersionFor…` values, because `models.PMMAgentSupported` (`managed/models/agentversion.go:48`) takes that type (Task 3b);
   - `version.OtelCollectorSupportVersion`, the shared-contract `FeatureVersion`, for `state.go` (Task 4).
 - Produces the shared-contract enum, message and model constant, and `func (s *AgentsService) ChangeOtelCollector(ctx context.Context, agentID string, p *inventoryv1.ChangeOtelCollectorParams) (*inventoryv1.ChangeAgentResponse, error)`.
 - Produces `AgentFilters.IgnoreOtelCollector bool`. While OTEL is off, collector rows are hidden from inventory, the management lists, the inventory metrics and `SetStateRequest`, as Nomad agents are while Nomad is off: PMM Server's own collector row exists on every install (Task 8), and an upgraded install starts with OTEL off (ADR-25).
@@ -149,7 +149,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     ```yaml
     name: mysql_error
     description: …
-    min_agent_version: 3.13.0
+    min_agent_version: 3.14.0
     selectable: true
     operators: [ … ]
     ```
@@ -383,7 +383,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `log_sources_grpc_test.go`:
     - `TestAddLogSourceTimeZone`: `time_zone: "Europe/Prague"` is stored and listed; `Mars/Base` is `InvalidArgument` naming it; on the same source, an unset one keeps the zone and an empty one clears it, discovered or not; `time_zone_set_by_admin` is true after a zone is set and false after it is cleared.
     - `TestAddLogSourceDefaultPreset`: an empty `preset_name` stores `journald` for a journald source and `raw` for a file; `no_such_preset` is `NotFound` naming it.
-    - `TestAddLogSourceRejectsOldAgent`: a pmm-agent at 3.12.0, the newest version that must be refused, gets `FailedPrecondition` with `AgentNotSupportedError`'s exact message, and no row is written. One at 3.13.0 is accepted.
+    - `TestAddLogSourceRejectsOldAgent`: a pmm-agent at 3.13.0, the newest version that must be refused, gets `FailedPrecondition` with `AgentNotSupportedError`'s exact message, and no row is written. One at 3.14.0 is accepted.
     - `TestAddLogSourceNodeWithTwoAgents`: `node_id` of a node with two pmm-agents gets the `FailedPrecondition` above, with the count.
   - `presets_grpc_test.go`, with mocks for `Validator` and the state updater: `TestChangePresetPushesOnlyUsers` asserts that `RequestStateUpdate` is called once for agent A, which uses the preset, and never for agent B.
 - [ ] **Step 2: Run them.** `cd managed && go test ./models/ ./services/otel/ -run 'LogSource|Preset|OtelCollector'`. Expected: FAIL.
@@ -430,7 +430,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 - [ ] **Step 1: Write the failing tests.**
   ```go
   func TestOtelCollectorConfigIdentity(t *testing.T) {
-      p, tooOld := otelCollectorConfig(collector, node, []*models.LogSource{svcSource, appSource, osSource}, presets, services, v3_13)
+      p, tooOld := otelCollectorConfig(collector, node, []*models.LogSource{svcSource, appSource, osSource}, presets, services, v3_14)
       require.Empty(t, tooOld)
       require.Len(t, p.OtelCollector.LogSources, 3)
       assert.Equal(t, map[string]string{"pmm.node_id": node.NodeID, "pmm.agent_id": collector.AgentID}, p.OtelCollector.ResourceAttributes)
@@ -445,9 +445,9 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `TestOtelCollectorConfigDeterministic`: the sources in shuffled order give a message that is `proto.Equal` to the one for the sorted order.
   - `TestOtelCollectorConfigSendsNoCustomLabels`: a source with the custom label `team=dba` has only its identity keys in `ResourceAttributes`.
   - `TestOtelCollectorConfigJournaldOperators`: a journald source with the preset `valkey` gets the `journald` operators, then `valkey`'s; one with the preset `journald` gets them once.
-  - `TestOtelCollectorConfigLeavesOutTooOldPreset`: a preset with `min_agent_version: 3.14.0` and a pmm-agent at 3.13.0 give a process without that source, and its id in the second result.
+  - `TestOtelCollectorConfigLeavesOutTooOldPreset`: a preset with `min_agent_version: 3.15.0` and a pmm-agent at 3.14.0 give a process without that source, and its id in the second result.
   - `TestSendSetStateStoresOtelAgentTooOld` (sqlmock, exact SQL and arguments, once): the same case through `sendSetStateRequest` gives one UPDATE on `log_sources` that sets `LOG_SOURCE_STATE_AGENT_TOO_OLD` for that id and collector.
-  - `TestSendSetStateWithholdsOtelFromOldAgent`: with a pmm-agent at 3.12.0, the newest version that must be refused (D36), the request has no `otel-collector` process. With one at 3.13.0 it has.
+  - `TestSendSetStateWithholdsOtelFromOldAgent`: with a pmm-agent at 3.13.0, the newest version that must be refused (D36), the request has no `otel-collector` process. With one at 3.14.0 it has.
   - `TestSendSetStateIgnoresOtelWhenDisabled`.
 - [ ] **Step 2: Run them.** `make gen && cd managed && go test ./services/agents/ -run Otel`. Expected: FAIL.
 - [ ] **Step 3: Implement** `otelCollectorConfig` and the `state.go` changes.

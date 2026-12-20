@@ -36,7 +36,7 @@ The roadmap's **Shared contract** and **Global constraints** apply to every task
 - Settings changes run no DDL under the supervisord lock, and every ClickHouse call has a timeout.
 - Disable keeps the data. Purge deletes what is stored; what is still in a queue is stored afterwards.
 - The cleanup never touches QAN tables.
-- The release is 3.13.0 (D36). A task that changes what a user sees carries its docs in the same PR, with an entry in `documentation/docs/release-notes/next.md` (Task 12).
+- The release is 3.14.0 (D36). A task that changes what a user sees carries its docs in the same PR, with an entry in `documentation/docs/release-notes/next.md` (Task 12).
 
 ## Review Focus
 
@@ -296,7 +296,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `type OtelSettings struct { CollectorEnabled *bool \`json:"collector_enabled"\`; LogsRetentionDays uint32 \`json:"logs_retention_days"\`; TracesRetentionDays uint32 \`json:"traces_retention_days"\`; MaxDiskGB uint32 \`json:"max_disk_gb"\` }`.
   - `func (s *Settings) IsOtelCollectorEnabled() bool`.
   - `ChangeSettingsParams.Otel *ChangeOtelParams`, with pointer fields that mirror the proto `optional`s.
-  - `const OtelOnForNewInstalls` in `settings.go`: `true` if PMM-15592 has passed by 3.13.0 code freeze, else `false` (ADR-25, D36).
+  - `const OtelOnForNewInstalls` in `settings.go`: `true` if PMM-15592 has passed by 3.14.0 code freeze, else `false` (ADR-25, D36).
   - `SetupDBParams.OtelExternalDefaultPasswords bool`, which pmm-managed's `main.go` sets from the same comparison as `otel.Params.ExternalDefaultPasswords` (Task 6b; false until then).
   - `func seedOtelDefault(tx *reform.TX, currentVersion, latestVersion int, externalDefaultPasswords bool) error` in `database.go`: when `currentVersion` is 0 and `latestVersion` is the full schema, it stores `otel.collector_enabled = OtelOnForNewInstalls && !externalDefaultPasswords` (D76): a new install on an external ClickHouse whose OTEL passwords are the defaults starts with OTEL off, so the stored flag alone decides whether the server collector, the node collectors, their scrapes and log discovery run. It runs before the `SkipFixtures` return, as `seedDefaultAdvisorSchedule` does. In HA the migration lock means exactly one node sees version 0.
 - Validation, in `ValidateSettings`:
@@ -500,7 +500,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
     An error is the call's error, so `LastError` and `GetStatus` show it, and the loop tries again within 30 s.
 
-    After an upgrade, pmm-managed can start the collector before qan-api2 has applied a new `otel` migration. Its inserts then fail and are retried, and succeed once the migration lands. The exporter reads the table's columns with `DESC TABLE` only at start, so if ClickHouse was down or behind then, it fills `EventName` only after the collector's next restart, for whatever reason that comes (D70; v0.167.0). Nothing in 3.13.0 reads `EventName`.
+    After an upgrade, pmm-managed can start the collector before qan-api2 has applied a new `otel` migration. Its inserts then fail and are retried, and succeed once the migration lands. The exporter reads the table's columns with `DESC TABLE` only at start, so if ClickHouse was down or behind then, it fills `EventName` only after the collector's next restart, for whatever reason that comes (D70; v0.167.0). Nothing in 3.14.0 reads `EventName`.
   - `func (s *Service) LastError() string`: the error of the last `UpdateConfiguration`, or "". `GetStatus` shows it (Task 9).
   - `func (s *Service) EnableError() error`: with `ExternalDefaultPasswords`, the error `an external ClickHouse needs both OTEL passwords: set PMM_CLICKHOUSE_OTEL_WRITER_PASSWORD and PMM_CLICKHOUSE_OTEL_READER_PASSWORD, or their _FILE variables`; otherwise nil (D76). The `otelService` interface in `managed/services/server/deps.go` has it, next to `UpdateConfiguration`, and `validateChangeSettingsRequest` (`server.go:529-588`) refuses a request that sets `otel.collector_enabled` to true with `FailedPrecondition` and that text while it isn't nil.
   - `func (s *Service) Run(ctx context.Context)`: call `reconcile` at start and then every 30 s until `ctx` is done.
@@ -529,7 +529,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   git commit -s -m "PMM-15571 Reconcile otel-collector on every replica"
   ```
 
-### Task 7: `/otlp/` behind `auth_request` with the Admin role
+### Task 7: `/otlp/` behind `auth_request` for Admins and node tokens
 
 **Files:**
 - Modify:
@@ -539,7 +539,8 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     - `limit_conn_zone $server_name zone=otlp_conn:1m;` at the top of the file, and in the location `limit_conn otlp_conn 64; limit_conn_status 503;` (D58). Nodes send requests of 1 to 2 MiB of serialized records (plan 02), so about 128 MiB of request bodies are in flight, and nginx keeps at most 2 MiB of each in memory (`client_body_buffer_size 2m`; a larger body goes to a temp file). The receiver refuses a body over 4 MiB after decompression (Task 5), so 64 requests hold at most 256 MiB of decoded bodies; with its default of 20 MiB that would be 1.25 GiB (D58). Decoded records take more memory than their serialized size, so whether this stays under the collector's 256 MiB `memory_limiter` is for PMM-15592 to measure [I]. A node refused here retries from its queue. There is no per-sender rate limit (D63). The values are for a 100-node drain; PMM-15592 sets them for pmm-ha's 500- and 1,000-node profiles (D68).
     - In that location, the answers a node must retry. `otlp_http` retries only 429, 502, 503 and 504 and drops the batch on any other status, but `auth_request` answers 401 when pmm-managed can't reach Grafana (`httpStatusForAuthError`, :422) and 500 when pmm-managed itself is down. So the location adds `auth_request_set $otlp_auth_definitive $upstream_http_x_pmm_auth_definitive;`, `error_page 401 = @otlp_unauthorized;`, `error_page 500 = @otlp_unavailable;` and `error_page 403 = @access_denied;`: a location's own `error_page` replaces every server-level one (:94, :137-138). `@otlp_unauthorized` returns 401 when `$otlp_auth_definitive` is set and 503 otherwise; `@otlp_unavailable` returns 503. `auth_request_set` sets its variables before the status is acted on, so they survive the redirect to the named location [I: Task 7's api-test confirms the 401 branch; the 503 branches are checked in the D32 run].
   - `managed/services/grafana/auth_server.go`:
-    - `"/otlp": admin` in `rules` (:55-155). The key has no trailing slash: `resolveRule` (:645) walks prefixes with `nextPrefix`, and `/otlp` would never reach `"/otlp/"`.
+    - `"/otlp": admin` in `rules` (:55-155). The key has no trailing slash: `resolveRule` (:645) walks prefixes with `nextPrefix`, and `/otlp` would never reach `"/otlp/"`. It admits Admins and the Grafana Admin tokens of nodes registered before 3.13.0.
+    - `{http.MethodPost, "/otlp/v1/logs"}` in `boundGrants`, which PMM-15320 adds in 3.13.0 (D79). A node's `pmmat_` token is checked against that list before `rules` and refused with 403 for anything not on it, so the Admin rule alone would refuse every node registered since 3.13.0. An exact path, so a node token can't send metrics or traces.
     - `authError` gains `definitive bool`, set where Grafana answered 401 or 403 for the credentials (the `definitive` of :831) and cached with the error; `returnAuthError` sets the header `X-Pmm-Auth-Definitive: 1` when it is true. An internal error, an unreachable Grafana and a rejected service token (Grafana answers 400 on a hiccup) never set it. Other locations ignore the header.
 - Test:
   - `managed/services/grafana/auth_server_test.go` (`TestResolveRule`, :192)
@@ -550,15 +551,18 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   The limit on connections and the 500 → 503 mapping need pmm-managed or the collector stopped, which an api-test can't do; the D32 run covers them.
   - `TestOTLPWhenCollectorDisabled`: `setCollectorEnabled(t, false)`, then poll the POST as Admin for up to 90 s until it returns 502. api-tests can't run `supervisorctl`; the status code is the observable effect.
   - `TestOTLPBodyLimit`: a POST of 5 MiB to `/otlp/v1/logs` as Admin gets 413, whatever the collector's state (D58).
+  - `TestOTLPNodeToken`: register a node in the test and take the token from the response; with it, the POST to `/otlp/v1/logs` passes auth (not 401 or 403), and one to `/otlp/v1/metrics` gets 403.
+
+  In `auth_server_test.go`, `TestIsGrantedByBinding` gains `{POST, "/otlp/v1/logs", true}`, `{GET, "/otlp/v1/logs", false}`, `{POST, "/otlp/v1/metrics", false}` and `{POST, "/otlp/v1/traces", false}`.
 
   The two tests change one server-wide setting, so they don't run in parallel with each other.
-- [ ] **Step 2: Run the unit tests.** `cd managed && go test ./services/grafana/ -run 'TestResolveRule|TestAuthDefinitiveHeader'`. Expected: FAIL, `/otlp/v1/logs` resolves to `grafanaAdmin`, and no 401 has the header.
-- [ ] **Step 3: Implement** the rule, the header and the nginx location.
+- [ ] **Step 2: Run the unit tests.** `cd managed && go test ./services/grafana/ -run 'TestResolveRule|TestAuthDefinitiveHeader|TestIsGrantedByBinding'`. Expected: FAIL, `/otlp/v1/logs` resolves to `grafanaAdmin`, no 401 has the header, and a node token is refused on `/otlp/v1/logs`.
+- [ ] **Step 3: Implement** the rule, the grant, the header and the nginx location.
 - [ ] **Step 4: Run them again.** The unit test is expected to PASS. The nginx location and the `otelcol` binary are part of the image, so run the api-tests against a Feature Build: `PMM_SERVER_URL=https://admin:<password>@<host>/ go test -count=1 -p 1 -v ./api-tests/server -run OTLP -pmm.server-insecure-tls`. Expected: PASS.
 - [ ] **Step 5: Commit.**
   ```bash
   git add build/ansible/roles/nginx managed/services/grafana api-tests/server/otlp_test.go
-  git commit -s -m "PMM-15571 Proxy /otlp/ to the collector for Admins"
+  git commit -s -m "PMM-15571 Proxy /otlp/ to the collector"
   ```
 
 ### Task 8: Contract tests against the pinned collector and the migrated schema
@@ -833,9 +837,9 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
 **Interfaces:**
 - Consumes the env names from the roadmap's Shared contract and Task 2's catalog. PMM Server gets the two passwords exactly as it gets the data source password, so it never sees one credential both as a value and as a file, which `pmm-managed-init secrets` refuses at start (`managed/utils/secrets/secrets.go:369-371`):
-  - **Without `offlineRender`**, always as files: the two password keys of the chart-managed secret `<fullname>-clickhouse-otel`, in the projected `pmm-secrets` volume with `secret.usePasswordFiles` and otherwise in a secret volume at `/etc/pmm-otel`, each named by its `PMM_CLICKHOUSE_OTEL_*_PASSWORD_FILE` variable, as the chart names every other credential file (`statefulset.yaml:228-244`). PMM reads no `PMM_SECRETS_DIR` here: the chart doesn't set it. A file path isn't a secret, so a 3.12.0 image that logs the unknown `_FILE` variables leaks nothing, and no image check is needed.
+  - **Without `offlineRender`**, always as files: the two password keys of the chart-managed secret `<fullname>-clickhouse-otel`, in the projected `pmm-secrets` volume with `secret.usePasswordFiles` and otherwise in a secret volume at `/etc/pmm-otel`, each named by its `PMM_CLICKHOUSE_OTEL_*_PASSWORD_FILE` variable, as the chart names every other credential file (`statefulset.yaml:228-244`). PMM reads no `PMM_SECRETS_DIR` here: the chart doesn't set it. A file path isn't a secret, so a 3.13.0 image that logs the unknown `_FILE` variables leaks nothing, and no image check is needed.
   - **With `offlineRender` and `secret.usePasswordFiles`**, the same, from `secret.name`'s two keys through `pmm.passwordFiles.keys`, rendered only with `otel.enabled: true`: the projected items aren't optional, so without that condition an install that hasn't added the keys couldn't start its pods.
-  - **With `offlineRender` and without `secret.usePasswordFiles`**, as the value variables `PMM_CLICKHOUSE_OTEL_*_PASSWORD`, which the existing `envFrom` of `secret.name` (`statefulset.yaml:190-193`) already passes; the chart adds no entry of its own. An image older than 3.13.0 logs an unknown variable with its value (`managed/utils/envvars/parser.go:370`), so the README orders the steps: upgrade the image to 3.13.0 or newer, add the two keys to `secret.name`, then set `otel.enabled: true`, which also adds the keys to the ClickHouse container's `env` and so rolls ClickHouse.
+  - **With `offlineRender` and without `secret.usePasswordFiles`**, as the value variables `PMM_CLICKHOUSE_OTEL_*_PASSWORD`, which the existing `envFrom` of `secret.name` (`statefulset.yaml:190-193`) already passes; the chart adds no entry of its own. An image older than 3.14.0 logs an unknown variable with its value (`managed/utils/envvars/parser.go:370`), so the README orders the steps: upgrade the image to 3.14.0 or newer, add the two keys to `secret.name`, then set `otel.enabled: true`, which also adds the keys to the ClickHouse container's `env` and so rolls ClickHouse.
 - Produces:
   - **The ClickHouse users**, in one drop-in: `otel_writer` and `otel_reader` (names from values, checked with `pmm.clickhouse.validateIdentifier` and against the other users, :8-12), the two profiles of Task 2, networks from `clickhouse.users.networks.ip`, and the grants of Task 2 per table, `INSERT` and `SELECT` on `` `<db>`.`logs` `` (D64). `<db>` is `pmmEnv.PMM_CLICKHOUSE_OTEL_DATABASE`, default `otel`, checked with `pmm.clickhouse.validateIdentifier`.
   - **Without `offlineRender`:** the drop-in is always rendered, so OTEL can be turned on in Settings with no chart change (ADR-25). The passwords follow the data source password exactly: the value if set, else the one in the chart-managed secret `<fullname>-clickhouse-otel` read back with `lookup`, else `randAlphaNum 32` memoised on `.Values`. The secret holds the four `PMM_CLICKHOUSE_OTEL_*` keys; the drop-in holds the SHA-256 of each password; PMM Server takes the user names from it as variables and the passwords as files, as above.
@@ -846,7 +850,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
 - [ ] **Step 1: Write the failing tests** (`charts/pmm-ha/tests/otel_test.yaml`, helm-unittest, in the style of `tests/clickhouse-user_test.yaml` and `tests/offline-render_test.yaml`):
   - default values: no `PMM_ENABLE_OTEL` and no `PMM_OTEL_*` in the StatefulSet; the drop-in has both users with `password_sha256_hex` and the grants on `` `otel`.`logs` ``; the secret `<fullname>-clickhouse-otel` has four keys; the StatefulSet reads the two user names from it, mounts its two password keys at `/etc/pmm-otel`, sets the two `_FILE` variables to those files, and has no `PMM_CLICKHOUSE_OTEL_*_PASSWORD` variable;
-  - `image.tag: 3-dev-latest` and `image.tag: 3.12.0`: the same entries as with the default tag;
+  - `image.tag: 3-dev-latest` and `image.tag: 3.13.0`: the same entries as with the default tag;
   - `secret.usePasswordFiles: true`: the projected `pmm-secrets` volume has `clickhouse-otel-writer-password` and `clickhouse-otel-reader-password` from the chart-managed secret, the two `_FILE` variables point there, and there is no `/etc/pmm-otel` mount;
   - `offlineRender.enabled` and `secret.usePasswordFiles: true` without `otel.enabled`: the projected volume has no OTEL item;
   - `otel.logsRetentionDays: 400` and `otel.maxDiskGB: 0` each fail the render;
@@ -863,7 +867,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 - [ ] **Step 3: Implement** the values, the helpers, the secret, the drop-in, the env entries, the checks and the restore of both databases. In the README:
   - OTEL needs `clickhouse.cluster.shards: 1`;
   - size `otel.maxDiskGB` to the ClickHouse volume (`clickhouse.storage.size`, 50Gi by default, which also holds Query Analytics and ClickHouse's own `system.*_log` tables), below the chart's 80 % disk alert: it applies on each replica, and nothing pauses log ingest when the volume fills (D69). Set the OTEL settings through the chart, because they are locked in the UI once set;
-  - with `offlineRender.enabled`: upgrade the image to 3.13.0 or newer, then add the two keys to the secret, then set `otel.enabled: true`. Without `secret.usePasswordFiles` every key of the secret reaches PMM Server as a variable, and an older image logs it with its value; and the keys must exist before ClickHouse rolls;
+  - with `offlineRender.enabled`: upgrade the image to 3.14.0 or newer, then add the two keys to the secret, then set `otel.enabled: true`. Without `secret.usePasswordFiles` every key of the secret reaches PMM Server as a variable, and an older image logs it with its value; and the keys must exist before ClickHouse rolls;
   - the new secret, in the table of chart-managed secrets.
   - each PMM pod keeps its own server queue on its `/srv`; scaling `replicas` down or losing a pod's PVC loses what that pod's queue still held, and its node, collector and log-source rows stay until removed;
   - which logs pmm-ha collects: each PMM pod's own files in `/srv/logs`, through its pmm-agent; not ClickHouse's, which go to an emptyDir in the ClickHouse pod (`templates/clickhouse-cluster.yaml:237-241`), and not PMM's PostgreSQL's, which runs under its operator; the pmm-client StatefulSet monitors remote services only, which get no log source.
@@ -890,7 +894,7 @@ Each part goes into the PR of the task it documents (D36).
 
 - [ ] **Step 1: Write the section page.** It covers what plan 01 ships:
   - what the Technical Preview is, and how to turn it on and off: Settings, `PMM_ENABLE_OTEL`, the Helm value `otel.enabled`;
-  - the default: off after an upgrade, and for new installs whatever `OtelOnForNewInstalls` is at 3.13.0 code freeze (ADR-25);
+  - the default: off after an upgrade, and for new installs whatever `OtelOnForNewInstalls` is at 3.14.0 code freeze (ADR-25);
   - retention and the size cap (D69): the cap drops the oldest days first, never today's, so a flood can evict older days down to today; when today's logs alone exceed it, an alert fires and ingest goes on. Nothing pauses log ingest when the disk fills, as for QAN and VictoriaMetrics, so size `max_disk_gb` to the volume and leave room for the rest of it, which in pmm-ha includes ClickHouse's own `system.*_log` tables (`docs/SIZING.md` in the chart). Purge deletes what is stored, not what is still queued;
   - delivery is at least once: nothing is lost across restarts and while ClickHouse is unreachable for less than the queues hold, and a retry can store a line twice (D31, D41). If D41's fallback applied, say what a hard kill can lose. The server collector retries without a time limit (D70): a batch ClickHouse rejects, for a missing grant or a schema qan-api2 hasn't migrated yet, is retried until the cause is fixed, and the "queue full" alert and the status's refused inserts show it. After an upgrade, inserts can fail until qan-api2 has migrated, and then go through. To give such a batch up, turn OTEL off and delete `/srv/otelcol/server-queue` on each PMM Server or pod, which loses everything still queued there;
   - a record whose time is more than a day ahead is stored at the time PMM Server received it, one older than the retention is dropped and counted, and a line with no time of its own is stored at the time the node read it (D55);

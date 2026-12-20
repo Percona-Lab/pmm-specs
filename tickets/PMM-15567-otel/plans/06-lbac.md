@@ -10,12 +10,12 @@
 - **Enforcement:** the PMM query APIs, `LogsService` (plan 08) and `TracesService` (plan 05). This plan adds the LBAC predicate to both and builds neither.
   - The services evaluate the selectors against inventory labels, with the evaluator Real-Time Analytics already has, moved to a shared package.
 - **Opt-in:** a setting of its own, off by default, opens the two APIs to non-Admins. Until then both stay as plans 05 and 08 ship them.
-- **Ingest:** the server marks every record as verified or not. A record is verified only when it names the node that PMM created its token's account for.
-- **Not a security boundary yet.** Every node token has the Admin role today (F9), so it can read every log and change the inventory that access is computed from. Ingest verification is a data-quality measure until node tokens lose that role; that change is a prerequisite of this plan, not a part of it.
+- **Ingest:** the server marks every record as verified or not. A record is verified only when it names the node its PMM-issued node token belongs to (D79).
+- **A security boundary only for node tokens.** Nodes registered before 3.13.0 hold Grafana Admin tokens (F9), which can read every log and change the inventory that access is computed from. PMM-15340, which migrates them to node tokens, is a prerequisite of this plan, not a part of it.
 
 **Spec:** analysis §7.1–§7.4, F8, F9, F25 and F28, and decisions D44 and D45; ADR-18; the existing LBAC model (`managed/models/role_*`, `managed/services/grafana/auth_server.go:185-209,444-531,542-589`) and its evaluator (`managed/services/realtimeanalytics/access.go:31-113`).
 
-**Depends on:** plans 05 and 08, and node tokens without the Admin role (no ticket yet). Plan 07 is independent of this plan.
+**Depends on:** plans 05 and 08, PMM-15320 (node tokens, 3.13.0) and PMM-15340 (migrating legacy tokens). Plan 07 is independent of this plan.
 
 ## Findings to resolve in the re-plan
 
@@ -99,30 +99,23 @@ From the review of 2026-12-18, for Task 2's identity check. Not applied below, b
 ### Task 2: Verified node identity at ingest
 
 - **Files:**
-  - `managed/models` and the next migration: a nullable `service_account_id` column on `nodes`, with a unique index.
-  - `managed/services/management/node.go`:
-    - where PMM mints the node's account (`:143`), store the account's id on the node, in the same transaction, only when the account is new. PMM looks it up by name first: it takes over a leftover account (`client.go:781-789`), and with `reregister` Grafana returns the existing one (percona/grafana, `pkg/services/serviceaccounts/database/store.go:61-78`);
-    - where the caller's own token is reused (`:136-141`), store nothing.
-  - `managed/services/grafana/client.go` (`getRoleForServiceToken`, `:373-394`): return the account's id as well. Grafana's answer already carries it.
-  - `managed/services/grafana/auth_server.go`: for `/otlp/`, set the `X-PMM-Node-Id` response header to the id of the node that holds the token's account, and to nothing when no node holds it.
+  - `managed/services/grafana/auth_server.go`: for `/otlp/`, set the `X-PMM-Node-Id` response header to the node of a PMM-issued node token, which PMM-15320's `authenticateAgentToken` already resolves, and to nothing for any other credential (D79). No mapping or migration of its own.
   - `pmm.conf` `/otlp/`: `auth_request_set $pmm_node_id $upstream_http_x_pmm_node_id; proxy_set_header X-PMM-Node-Id $pmm_node_id;`. Setting it from the variable drops a client-sent header of that name.
   - `managed/services/otel/server_config.go`: OTLP HTTP `include_metadata: true`, plus a processor at the start of every pipeline, before anything that batches. It never changes `pmm.node_id` (D44):
     - the header equals the record's `pmm.node_id`: upsert `pmm.identity_verified=true`;
     - otherwise: upsert `pmm.identity_verified=false`.
     The server writes the attribute in both cases, so a sender's own value never survives.
 - **What stays unverified,** and so hidden from non-Admins:
-  - a node registered with the caller's token (F9), or onto an account that already existed;
-  - a node registered before this task ships: stored data can't tell which nodes share a token. It gets a mapping with a new account: from the node-token prerequisite, or by unregistering and registering again with a user's credentials. Registering again in place keeps the account (`node.go:42-51`);
+  - a node that sends with a Grafana token: those registered before 3.13.0, until PMM-15340 issues them node tokens (F9);
   - PMM Server's own logs: its collector sends to `127.0.0.1:4318` without passing nginx (ADR-06, F14);
   - every record stored before this task ships.
-- The OTEL status (`OtelService.GetStatus`) lists the nodes that have a collector and no mapping.
-- **Limits,** for the docs. The mapping is per account, not per token: a token added by hand to a node's account (`client.go:419-445`) can't be told apart from the node's own. A node that registers again with its own token loses its mapping: its row is replaced, and a reused token stores nothing.
+- The OTEL status (`OtelService.GetStatus`) lists the nodes that have a collector and no node token.
+- **Limits,** for the docs. Whoever holds a node's token sends as that node, verified; rotating it is PMM-15340.
 - **Spike first** [I], at the pinned collector version. Record the result in the ADR.
   - Which processor can compare request metadata with the resource's `pmm.node_id` and set an attribute from the result; `transform` with OTTL is the candidate.
   - Whether request metadata is still there when that processor runs: a `batch` processor may drop it, which is why it runs before any batching (D41 batches in the exporter).
 - **Tests:**
-  - `TestRegisterNodeStoresNewAccount`, `TestRegisterNodeExistingAccountStoresNothing`, `TestRegisterNodeWithTokenStoresNothing`;
-  - auth server unit tests: the header carries the node's id for a minted token, and is empty for a shared token and for a password login;
+  - auth server unit tests: the header carries the node's id for a node token, and is empty for an Admin service token and for a password login;
   - `TestContractIdentityVerified` (real collector, `oteltest.NewContractDB`): with node A's header, a record claiming `pmm.node_id=A` is stored `true`, and one claiming `other` stays `other` and is `false`; with no header, a claimed `pmm.identity_verified=true` is stored `false`;
   - an api-test through nginx: a client-sent `X-PMM-Node-Id` on `/otlp/` changes nothing.
 
@@ -182,7 +175,7 @@ From the review of 2026-12-18, for Task 2's identity check. Not applied below, b
 - **Files:**
   - `ui/apps/pmm/src/pages/logs/LogsExplorer.tsx` and the Traces page: Admin-only unless access control and `accessRolesEnabled` are both on;
   - `navigation.constants.ts`: `NAV_LOGS` and `NAV_TRACES` follow the same rule;
-  - Settings → OTEL (plan 03): the switch, disabled with a hint while access control is off, with the number of nodes that have no mapping and what it does: every user sees the logs their roles match, "Full access" users every verified log, and tokens are refused.
+  - Settings → OTEL (plan 03): the switch, disabled with a hint while access control is off, with the number of nodes that have no node token and what it does: every user sees the logs their roles match, "Full access" users every verified log, and tokens are refused.
 - **Tests:** Vitest for visibility in both states. A pmm-qa e2e test with a restricted user.
 
 ### Task 7: Security-negative QA and docs
@@ -192,10 +185,10 @@ From the review of 2026-12-18, for Task 2's identity check. Not applied below, b
   - a Viewer gets 403 until the setting is on;
   - an unparsable role denies;
   - an Admin token reads until the setting is on, and gets 403 after;
-  - a record that claims another node's id, sent with a minted token, is stored unverified;
+  - a record that claims another node's id, sent with a node token, is stored unverified;
   - the logs of two nodes that share a token, and PMM Server's own, reach no non-Admin, "Full access" included.
 - **Docs,** in the code PRs, each with its `release-notes/next.md` entry (D36):
   - the LBAC page gains a "Logs and traces" section that explains the semantics in Review Focus 1–4 and 9, and the two states;
   - custom labels override standard ones, and service labels override node labels, so a node's own logs and its services' logs can fall under different roles;
-  - which records are unverified, how a node gets a mapping, and the mapping's limits;
+  - which records are unverified, how a node gets a node token, and its limits;
   - what the switch says (Task 6), and that an Admin whose roles all have filters sees filtered logs.

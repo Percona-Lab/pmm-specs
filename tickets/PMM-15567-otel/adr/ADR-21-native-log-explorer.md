@@ -39,4 +39,4 @@ Option 3:
 
 - One read path that PMM controls: the place where LBAC (ADR-18) is enforced later, with no SQL from clients.
 - **The histogram uses `@mui/x-charts`**, which the app already depends on (version 9, PMM-15878). peak-ui has no stacked bar chart, so the page draws one with `@mui/x-charts` directly (D51), and the trace view reuses it.
-- It ships with the first OTEL release, 3.13.0 (D36), and is the only log UI, so it is on the release's critical path.
+- It ships with the first OTEL release, 3.14.0 (D36), and is the only log UI, so it is on the release's critical path.

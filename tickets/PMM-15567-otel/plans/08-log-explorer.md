@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Admins search, filter, chart and read logs on a native PMM UI page built with `@percona/peak-ui`, without going through Grafana. The page ships in 3.13.0 (D36) with a severity histogram, filters with counts (node, PMM service, app, source, severity, text), a details pane with surrounding lines, a live tail, shareable URLs, and links to service dashboards and QAN. Grouping lines into patterns (D27; Task 7) follows in the release after.
+**Goal:** Admins search, filter, chart and read logs on a native PMM UI page built with `@percona/peak-ui`, without going through Grafana. The page ships in 3.14.0 (D36) with a severity histogram, filters with counts (node, PMM service, app, source, severity, text), a details pane with surrounding lines, a live tail, shareable URLs, and links to service dashboards and QAN. Grouping lines into patterns (D27; Task 7) follows in the release after.
 
 **Architecture:**
 - A new `LogsService` in pmm-managed builds ClickHouse SQL from structured filters and sends every value as a query parameter. It reads the logs table of the otel database (`--clickhouse-otel-name`, D46) as the read-only reader user, and resolves node, service and log-source names from inventory.
@@ -454,9 +454,9 @@ These land in the same PRs as the code they describe (D36): each PR of Tasks 3â€
 - [ ] **Step 2: Build the preview** with `make doc-build-preview` and read the rendered page. CI runs `linkspector` on it.
 - [ ] **Step 3: Commit** with that PR: `git commit -s -m "PMM-15722 Document the Logs explorer"`.
 
-### Task 7: Patterns (after 3.13.0, D27)
+### Task 7: Patterns (after 3.14.0, D27)
 
-This task ships in the release after 3.13.0. The `PatternHash` column it reads ships in 3.13.0 (plan 01, Task 3).
+This task ships in the release after 3.14.0. The `PatternHash` column it reads ships in 3.14.0 (plan 01, Task 3).
 
 **Files:**
 - Modify:
