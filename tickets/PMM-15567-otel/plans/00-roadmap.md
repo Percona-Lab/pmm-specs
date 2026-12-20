@@ -4,7 +4,7 @@
 
 **Goal:** Collect database, OS, application and PMM Server logs, and later traces, through OpenTelemetry Collectors, and store them in ClickHouse next to QAN. The work follows epic [PMM-15567](https://perconadev.atlassian.net/browse/PMM-15567).
 
-**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D65: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`, and D55–D65 from the review of 2026-12-18, against `main` at `c15d6f6c88`. If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20, ADR-23, ADR-24 (the D12 API path), ADR-25, ADR-26 or ADR-28, re-plan the tasks that decision lists under "Blocks". The spec's open questions (§8) list what they are asked to decide together.
+**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D69: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`, D55–D68 from the review of 2026-12-18, against `main` at `c15d6f6c88`, and D69 from the product owner's decisions of 2026-12-20. If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20, ADR-23, ADR-24 (the D12 API path), ADR-25, ADR-26 or ADR-28, re-plan the tasks that decision lists under "Blocks". The spec's open questions (§8) list what they are asked to decide together.
 
 ---
 
@@ -13,7 +13,7 @@
 | Plan | Scope | Tickets | Repos | Depends on |
 |---|---|---|---|---|
 | (Phase 0) | ADRs in [`adr/`](../adr/), threat model, capacity harness. These are not code plans; they run alongside plan 01. The ADRs are drafted there: ADR-01..14, plus ADR-17..28. Merge the ADRs and get the threat-model sign-off before plans 01 and 02 merge. | PMM-15590, 15591, 15592 | pmm | — |
-| [01](01-server-receiver.md) | OCB collector build; server receiver; `otel` schema; ClickHouse users; settings and `PMM_ENABLE_OTEL`; `/otlp/`; redaction; retention, size cap and watermark; status and purge; HA server bits | PMM-15571, 15577 (build, server image), 15594 (server side) | pmm, percona-helm-charts | D1, D4, D5, D14 decided; D6 superseded by D55 |
+| [01](01-server-receiver.md) | OCB collector build; server receiver; `otel` schema; ClickHouse users; settings and `PMM_ENABLE_OTEL`; `/otlp/`; redaction; retention and size cap; status and purge; HA server bits | PMM-15571, 15577 (build, server image), 15594 (server side) | pmm, percona-helm-charts | D1, D4, D5, D14 decided; D6 superseded by D55; D69 |
 | [02](02-node-collector.md) | `OTEL_COLLECTOR` agent type; `log_sources`; parser presets (backend, built-ins); config params and agent-side rendering; the collector under pmm-agent's user (ADR-26); status per source; PMM Server's own logs (all 14 files in `/srv/logs`); self-metrics scrape; telemetry | PMM-15572, 15574 (backend), 15575, 15577 (client packaging), 15593 (scrape) | pmm | 01 Tasks 1–4 and 9; Tasks 8, 9 and 10b also 01 Tasks 5–7 |
 | [03](03-ui-and-grafana.md) | Settings → OTEL tab (settings, presets, log sources); collector health dashboard and alerts. No Grafana OTEL datasource or Logs dashboard (ADR-23) | PMM-15574 (UI), 15593 (dashboard, alerts) | pmm | 01, 02; Task 4b also needs 04, Task 3 |
 | [04](04-database-logs.md) | Tasks 2–5 in 3.13.0 (D29, D36): log discovery on the agent and in pmm-managed, `--collect-logs` on `add mysql/postgresql/mongodb`, on by default, database presets. Phase 1b: Task 1 (`pmm-admin add/remove logs`), Task 6 (Valkey, including its `--collect-logs` and preset) and Task 7 (the `auto` preset and preset suggestions for unknown formats) | PMM-15573, 15584, 15585, 15586, 15587, 15723 (auto-detection), 15724 (Valkey) | pmm | 02; Task 7 also needs 03 and 08, Task 1 |
@@ -38,7 +38,7 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - `PMM_ENABLE_OTEL` and the Helm value;
 - the `pmm-admin` commands;
 - presets;
-- retention, the size cap and the watermark;
+- retention and the size cap; nothing pauses log ingest when the disk fills, as for QAN and VictoriaMetrics, so `max_disk_gb` is sized to the volume (D69);
 - who can read logs;
 - redaction is best-effort: what it masks and what it doesn't (plan 01, Task 8's corpus);
 - the default: off after upgrade, on for new installs if the capacity test passed (ADR-25), and how to turn it on;
@@ -49,7 +49,7 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - the collector runs under pmm-agent's user, root on packaged installs (ADR-26); with a non-root pmm-agent, the commands that add its user to `adm` and `systemd-journal`, and the one command per database that `pmm-admin` prints: plan 04, Task 2's spike fixes which databases need one (D30);
 - the allow-list: its default covers the database packages' log locations only, and how to add a directory for OS and application logs in `pmm-agent.yaml` (D38);
 - a line older than the retention is dropped and counted; one dated more than a day ahead is stored under the time the server received it, with the original in `pmm.original_timestamp`; a line without a timestamp gets the time the node read it (D42, D49, D55);
-- the cap never drops the last three days and never pauses ingest; it raises an alert, and only a disk above the watermark pauses ingest (D55);
+- the cap drops the oldest days first, never today's; when today's logs alone exceed it, an alert fires and ingest goes on, so a flood can evict older days down to today (D69);
 - that a time with no zone in the line is read in the collector's zone, UTC in the pmm-client container unless `/etc/localtime` is mounted, and how to set a source's `time_zone` (D62);
 - how long a node's queue lasts while it can't send: 1 GiB is about 2.5 days at 20 lines a second and about an hour at 1,000, and compaction at start needs as much free space again on the data volume (D60);
 - delivery is at least once: nothing is lost across restarts and while ClickHouse is unreachable for less than the queues hold; a power loss of a node can lose its queue's last writes, and a torn queue file is renamed aside and its records lost (D60); a killed node collector can lose the multi-line entry a preset was still joining (D41); a batch ClickHouse rejects is dropped and counted, and so is one that ClickHouse keeps failing for an hour while it still accepts connections (D59); a retry can store a line twice (D31, D48);
@@ -203,7 +203,7 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 **Access to both read APIs.** Until `otel.access_roles_enabled` is on, both stay Admin-only as plans 08 and 05 ship them, whether access control is on or off (D50). With it on, plan 06 treats `/v1/logs` and `/v1/traces` as LBAC paths: filters apply to every user, and non-Admins get only verified records. The auth server always sends `X-Proxy-Filter` on both (`[]` for full access), the services deny a request without it, and the generic `/v1/` nginx location sets `X-Proxy-Filter` and `X-Proxy-Admin` from the auth response.
 
 **Settings**
-- **Proto:** `server.v1.OtelSettings { bool collector_enabled = 1; uint32 logs_retention_days = 2; uint32 traces_retention_days = 3; uint32 max_disk_gb = 4; uint32 disk_watermark_percent = 5; }` as `Settings.otel`, at the next free number at merge time (27 on `main` at `95edead5cd`).
+- **Proto:** `server.v1.OtelSettings { bool collector_enabled = 1; uint32 logs_retention_days = 2; uint32 traces_retention_days = 3; uint32 max_disk_gb = 4; }` as `Settings.otel`, at the next free number at merge time (27 on `main` at `95edead5cd`).
 - **Partial updates:** `server.v1.ChangeOtelSettings` holds the same fields, each `optional`, as `ChangeSettingsRequest.otel`, at the next free number at merge time (21 on `main` at `95edead5cd`).
 - **Model:** `models.OtelSettings` (JSON key `otel`), with `(*Settings).IsOtelCollectorEnabled() bool`.
 - **Plan 06** adds `bool access_roles_enabled` to `OtelSettings`, `ChangeOtelSettings` (optional) and `ReadOnlySettings`, at the next free numbers, with `OtelAccessRolesEnabledDefault = false`. It can be turned on only while access control is enabled. It has no effect while access control is disabled.
@@ -215,9 +215,8 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 | `OtelLogsRetentionDaysDefault` | `7` |
 | `OtelTracesRetentionDaysDefault` | `7` |
 | `OtelMaxDiskGBDefault` | `10` (provisional until PMM-15592) |
-| `OtelDiskWatermarkPercentDefault` | `80` |
 
-- **Env:** `PMM_ENABLE_OTEL`, and `PMM_OTEL_LOGS_RETENTION_DAYS`, `PMM_OTEL_MAX_DISK_GB` and `PMM_OTEL_DISK_WATERMARK_PERCENT`; each one set locks its setting in the UI and API, as `PMM_ENABLE_OTEL` does, and accepts a request that repeats its value; in HA the three are refused at runtime whenever a request differs from the stored value, as data retention is (D67). Helm: `otel.enabled`, with no default, and `otel.logsRetentionDays`, `otel.maxDiskGB` and `otel.diskWatermarkPercent`; the chart renders a variable only when its value is set.
+- **Env:** `PMM_ENABLE_OTEL`, and `PMM_OTEL_LOGS_RETENTION_DAYS` and `PMM_OTEL_MAX_DISK_GB`; each one set locks its setting in the UI and API, as `PMM_ENABLE_OTEL` does, and accepts a request that repeats its value; in HA the two are refused at runtime whenever a request differs from the stored value, as data retention is (D67). Helm: `otel.enabled`, with no default, and `otel.logsRetentionDays` and `otel.maxDiskGB`; the chart renders a variable only when its value is set.
 
 **ClickHouse**
 - Database `otel`. The name comes from `PMM_CLICKHOUSE_OTEL_DATABASE` (flag `--clickhouse-otel-name` in qan-api2 and pmm-managed, D46) and must match `^[A-Za-z_][A-Za-z0-9_]*$`. The built-in users' grants name `otel`; another name is for an external ClickHouse, and `pmm-managed-init` checks the name at container start and refuses any other name with the built-in ClickHouse (D48). Tables `otel.logs` (plan 01), and `otel.traces`, `otel.traces_trace_id_ts`, `otel.traces_service_name` (plan 05). The trace tables are partitioned by day with no TTL; `otel.traces` has `PmmNodeId` only, with sort key `(PmmNodeId, ServiceName, SpanName, toDateTime(Timestamp))`.
@@ -231,7 +230,7 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 - Config `/etc/otel-collector/config.yaml`, mode 0600, owned by the UID PMM Server runs as; the directory is `pmm:root` 0775, so an arbitrary UID with gid 0 can write it.
 - Pipeline `otlp → memory_limiter → transform/timestamp → filter/retention → transform/stringify → transform/redact → redaction/keys → clickhouse`. `transform/stringify` turns nested maps and arrays into the JSON text the exporter stores for them anyway, and `redaction/keys` then masks the value of every attribute and resource attribute whose key is one of the secret names in `(?i:(^|[._-])(pass|passwd|password|passphrase|pwd|secrets?|tokens?|api[._-]?key|authorization|cookies?|credentials?)($|[._-]))|(^|[a-z0-9])(Pass|Passwd|Password|Passphrase|Pwd|Secrets?|Tokens?|Api[._-]?Key|Authorization|Cookies?|Credentials?)($|[A-Z0-9._-])|^(pass|passwd|password|passphrase|pwd|secrets?|tokens?|api[._-]?key|authorization|cookies?|credentials?)[A-Z0-9]` (D57). `retry_on_failure.max_elapsed_time: 1h`, because the exporter retries every error, a rejected batch included (D48), and batching in the exporter after the disk queue (D41). The collector runs only while `otel_schema_migrations` is at the chain's latest version and not dirty; it stops after 3 permanent failures in a row or 30 minutes of an unreachable ClickHouse, and starts after 2 successes (D59). A full queue answers 429 or 503, and node collectors retry.
 - `pmm.original_timestamp`: set by the server collector on a record dated more than a day ahead, whose time it replaced (D42, D55), as Unix nanoseconds in a string. A record with no timestamp gets its observed time and no attribute (D49).
-- `supervisord.ProgramStatus(ctx, program) string` returns supervisord's state word. `GetStatus.collector_running` is true only for `RUNNING`, and `last_error` is the first of: a missing schema, the writer's failed insert probe, inserts ClickHouse refused in the last 10 minutes, no disk numbers, the reconcile error (D48, D49).
+- `supervisord.ProgramStatus(ctx, program) string` returns supervisord's state word. `GetStatus.collector_running` is true only for `RUNNING`, and `last_error` is the first of: a missing schema, the writer's failed insert probe, inserts ClickHouse refused in the last 10 minutes, the reconcile error (D48).
 - OTLP/HTTP receiver on `127.0.0.1:4318`; self-metrics on `127.0.0.1:4319`. No gRPC.
 - Export queue on disk: `file_storage` in `/srv/otelcol/server-queue` (D31).
 - Binary `/usr/local/percona/pmm/tools/otelcol`, from the pmm-client tarball (the Nomad precedent).
@@ -293,7 +292,7 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - nginx body limit 10 MB;
   - the server exporter batches up to 10,000 records or 5 s, after the disk queue, and it retries a batch for an hour; pmm-managed stops it after 30 minutes of an unreachable ClickHouse, so an outage doesn't drop batches, but a ClickHouse that accepts the probe and keeps failing inserts, or one that flaps, can make a batch reach the hour and be dropped and counted (D48, D59); the queue is 1 GiB on PMM Server's `/srv`, independent of `max_disk_gb` (D66);
   - client sending queue on disk, 1024 MiB by default;
-  - retention 7 d; watermark 80 %.
+  - retention 7 d; `max_disk_gb` 10, provisional until PMM-15592.
 - **Supply chain:** the collector is built with OCB from pinned versions, with only these components:
   - receivers `filelog`, `journald`, `otlp`;
   - processors `resource`, `memory_limiter`, `transform`, `filter` (D55), `redaction` (D57), `probabilistic_sampler`, `tail_sampling`; `batch`, which ADR-09 also lists, is built in only if plan 01, Task 1's spike shows the exporter can't batch after the queue (D41);

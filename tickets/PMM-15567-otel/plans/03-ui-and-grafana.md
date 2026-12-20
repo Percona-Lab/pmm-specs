@@ -11,7 +11,7 @@
 **Tech Stack:** React, MUI, `@percona/peak-ui`, react-hook-form with zod, TanStack Query, Vitest; Grafana dashboards JSON; Go (pmm-managed alert templates).
 
 **Spec:**
-- [analysis](../spec.md): §6.4, decisions D7, D26 and D36;
+- [analysis](../spec.md): §6.4, decisions D7, D26, D36 and D69;
 - ADR-23 and ADR-25;
 - PMM-15574 (UI), PMM-15593 (dashboard, alerts);
 - the [roadmap](00-roadmap.md) for the shared names.
@@ -65,7 +65,7 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
 - [ ] **Step 1: Write the failing tests.**
   - In `useOtel.test.tsx`, following `useUpdates.test.tsx`: `useLogParserPresets` returns the mocked list, and `useRemoveLogParserPreset` calls `removeLogParserPreset('id1')` and invalidates `['otel:presets']` and `['otel:sources']`.
   - In `otel.wire.test.tsx`, following `pages/rta/overview/export/exportRtaQueriesToCsv.wire.test.tsx:64-73`: it sets `api.defaults.adapter` to return what the gateway puts on the wire, and reads through the hooks.
-    - `reads status as sent`: `{"collector_enabled": true, "disk_bytes": "10737418240", "disk_used_percent": 41.5, "ingest_paused_reason": ""}` gives `collectorEnabled === true` and `diskBytes === '10737418240'`, a string.
+    - `reads status as sent`: `{"collector_enabled": true, "disk_bytes": "10737418240", "last_error": ""}` gives `collectorEnabled === true` and `diskBytes === '10737418240'`, a string.
     - `reads source states by name`: `"state": "LOG_SOURCE_STATE_NOT_ALLOWED"` and `"state_reason"` arrive as `state` and `stateReason`.
     - `lists sources without collection requests`: a response with `log_sources` and no `collection_requests` gives `logSources`, and `collectionRequests` equal to `[]`.
     - `sends a source as the API names it`: `addLogSource({ nodeId: 'n1', kind: 'LOG_SOURCE_KIND_FILE', path: '/var/log/my app/журнал.log', presetName: 'json' })` puts `node_id`, `preset_name` and the path, character for character, in the body the adapter receives; `removeLogSources({ logSourceIds: ['id1'] })` sends `log_source_ids`; and `addLogParserPreset` reaches the adapter with `disableNotifications: true`.
@@ -89,12 +89,12 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
   - peak-ui `SwitchInput` with `name="collectorEnabled"`, the label "Collect logs with OpenTelemetry", and a caption that says it starts a collector on PMM Server and on every node that has log sources;
   - it is a form field like the others: it is saved with the form's Apply button (`SettingsSubmitButton`), as `AdvancedSettingsForm.tsx` saves its switches (`onSubmit` at :88-123);
   - on success the form resets to the saved values and `['otel:status']` is invalidated, so the status card shows the collector starting;
-  - on an error the form adds no toast: the axios interceptor already shows the response body's `message` (`api/api.interceptors.ts:49-68`). That is also how a setting locked by its environment variable reads (`PMM_ENABLE_OTEL` and the three `PMM_OTEL_*` of D67), for example in pmm-ha, where the chart sets them. The form resets to the stored settings (`reset(toFormValues(settings))`), which puts the switch back;
+  - on an error the form adds no toast: the axios interceptor already shows the response body's `message` (`api/api.interceptors.ts:49-68`). That is also how a setting locked by its environment variable reads (`PMM_ENABLE_OTEL` and the two `PMM_OTEL_*` of D67), for example in pmm-ha, where the chart sets them. The form resets to the stored settings (`reset(toFormValues(settings))`), which puts the switch back;
   - the other fields stay editable while the switch is off.
-- The zod schema: `collectorEnabled` is a boolean, `logsRetentionDays` and `tracesRetentionDays` are integers 1–365, `maxDiskGb` is an integer ≥ 1, and `diskWatermarkPercent` an integer 50–95.
+- The zod schema: `collectorEnabled` is a boolean, `logsRetentionDays` and `tracesRetentionDays` are integers 1–365, and `maxDiskGb` is an integer ≥ 1.
 
   Submit sends only the changed fields under `otel`, so the partial update keeps everything else. `toFormValues` and `toPayload` live in `OtelSettingsForm.utils.ts`.
-- The status card reads `useOtelStatus` with a 10 s `refetchInterval` and shows whether OTEL is on (`collectorEnabled`) and whether the server collector runs (`collectorRunning`), `diskBytes` formatted from `Number(diskBytes)`, `diskUsedPercent`, a warning `Alert` with `ingestPausedReason` when paused, an error `Alert` with `lastError` when it is set, and the top senders of the last hour (`topSenders`: node name and record count), so an Admin sees which node fills the cap (D63). When `datasourceReadsLogs` is true, a warning `Alert` says that the Grafana ClickHouse datasource can read the logs and links to the grant list in the external ClickHouse docs (D64).
+- The status card reads `useOtelStatus` with a 10 s `refetchInterval` and shows whether OTEL is on (`collectorEnabled`) and whether the server collector runs (`collectorRunning`), `diskBytes` formatted from `Number(diskBytes)` against `maxDiskGb`, an error `Alert` with `lastError` when it is set, and the top senders of the last hour (`topSenders`: node name and record count), so an Admin sees which node fills the cap (D63). When `datasourceReadsLogs` is true, a warning `Alert` says that the Grafana ClickHouse datasource can read the logs and links to the grant list in the external ClickHouse docs (D64).
 
   Purge asks for confirmation (copy `ServiceNowDisconnect.tsx:71-97`) before calling `usePurgeOtel`.
 
@@ -104,7 +104,6 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
   - `submits only changed retention`: change logs retention to 3 and assert that `updateSettings` was called with `{ otel: { logsRetentionDays: 3 } }`.
   - `rejects retention 0`.
   - `shows env lock error and reverts`, in `OtelSettingsForm.wire.test.tsx`, which doesn't mock `api/settings`. As in `contexts/updates/updates.provider.test.tsx:14-19,66-72`, it imports `api/api.interceptors`, mocks `notistack`, and its adapter throws an `AxiosError` for the `PUT` (status 400, message "OTEL is configured via PMM_ENABLE_OTEL environment variable."). Switching the stored `true` off and applying calls `enqueueSnackbar` once, with that message, and the switch is on again.
-  - `shows paused reason`.
   - `formats disk bytes from a string`: `diskBytes: '10737418240'` shows as 10 GiB.
   - `purge requires confirmation`.
 - [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/settings/components/otel`. Expected: FAIL.
@@ -229,7 +228,7 @@ Needs plan 04, Task 3 (`CollectDefaultLogs`, `DiscoverLogSources`).
 **Files:**
 - Create:
   - `dashboards/dashboards/OTel/OTel_Collectors.json` (uid `pmm-otel-collectors`, Metrics datasource)
-  - in `managed/data/alerting-templates/`: `otel_collector_dropping_records.yml`, `otel_collector_queue_full.yml`, `otel_ingest_paused.yml`, `otel_logs_over_cap.yml` and `otel_logs_dropped_for_disk.yml`
+  - in `managed/data/alerting-templates/`: `otel_collector_dropping_records.yml`, `otel_collector_queue_full.yml`, `otel_logs_over_cap.yml` and `otel_logs_dropped_for_cap.yml`
 - Modify:
   - `dashboards/pmm-app/src/plugin.json` (the dashboard in its `includes` array)
   - `managed/services/alerting/provisioning_render_test.go`: its test of the shipped templates loads `managed/data/alerting-templates` with `loadBuiltinTemplatesFromDir` (:53; the loader is at `managed/services/alerting/service.go:196-254`)
@@ -242,17 +241,16 @@ Needs plan 04, Task 3 (`CollectDefaultLogs`, `DiscoverLogSources`).
   - queue size against capacity: `otelcol_exporter_queue_size / otelcol_exporter_queue_capacity`;
   - memory limiter refusals: `otelcol_processor_refused_log_records_total`;
   - the server collector's ClickHouse insert errors: the `job="otel-collector-server"` series of the same failed-send metric;
-  - `pmm_managed_otel_ingest_paused` and `pmm_managed_otel_over_cap`.
+  - `pmm_managed_otel_over_cap`, and `pmm_managed_otel_dropped_partitions_total` by `reason`.
 
   Check each metric name against the pinned collector's `/metrics` on a Feature Build before you commit. The server collector's job carries `instance` and no `node_name`, like Nomad's (`managed/services/victoriametrics/scrape_configs.go:110-121`): the panels and the first two templates copy `instance` into `node_name` for it with `label_replace`, like `clickhouse_down.yml`.
 - **Templates**, each named `pmm_<file name without .yml>`, with exactly the annotations `summary` and `description` (the loader's rule, `service.go:233-241`):
   - dropping records: `sum by (node_name)(increase(otelcol_exporter_send_failed_log_records_total[10m])) > 0`, severity warning;
   - queue full: `max by (node_name)(otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.9 for 5m`, severity warning;
-  - ingest paused: `max(pmm_managed_otel_ingest_paused) == 1 for 1m`, severity critical;
-  - logs over the cap (D55): `max(pmm_managed_otel_over_cap) == 1 for 10m`, severity warning; its description says that the last three days alone exceed `max_disk_gb` and that ingest goes on;
-  - logs dropped early for disk space (D49): `sum(increase(pmm_managed_otel_dropped_partitions_total{reason=~"cap|watermark"}[1h])) > 0` (plan 01, Task 10), severity warning.
+  - logs over the cap (D69): `max(pmm_managed_otel_over_cap) == 1 for 10m`, severity warning; its description says that today's logs alone exceed `max_disk_gb`, that ingest goes on and nothing stops it before the disk fills, and to raise `max_disk_gb` within the volume or find the noisy node in the status card's top senders;
+  - logs dropped before their retention for the cap (D69): `sum(increase(pmm_managed_otel_dropped_partitions_total{reason="cap"}[1h])) > 0` (plan 01, Task 10), severity warning.
 
-- [ ] **Step 1: Write the failing test.** Extend the shipped-templates test so it asserts that the five new template names load and that each expression parses (`parser.ParseExpr`, from `github.com/prometheus/prometheus/promql/parser`). Run `cd managed && go test ./services/alerting/`. Expected: FAIL.
+- [ ] **Step 1: Write the failing test.** Extend the shipped-templates test so it asserts that the four new template names load and that each expression parses (`parser.ParseExpr`, from `github.com/prometheus/prometheus/promql/parser`). Run `cd managed && go test ./services/alerting/`. Expected: FAIL.
 - [ ] **Step 2: Implement** the templates and the dashboard. Run `cleanup-dash.py` on the dashboard.
 - [ ] **Step 3: Run the checks.** The same Go test, and `cleanup-dash.py --check-only`. Expected: PASS. Then, on a Feature Build, stop `otel-collector` on the server; within 1 minute the queue panel grows on the clients, and it drains after a restart (PMM-15593 AC).
 - [ ] **Step 4: Commit.** `git add dashboards managed/data/alerting-templates managed/services/alerting`, then `git commit -s -m "PMM-15593 Add collector health dashboard and alerts"`.
@@ -268,10 +266,10 @@ These land in the same PRs as the code they describe (D36): the PR of Tasks 2–
 **Interfaces:**
 - The page covers, following `documentation/AGENTS.md`:
   - turning OTEL on in Settings → OTEL: off after an upgrade (ADR-25), and what the switch does when `PMM_ENABLE_OTEL` is set;
-  - the retention, size-cap and watermark fields, the status card and Purge;
+  - the retention and size-cap fields, the status card and Purge; nothing pauses log ingest when the disk fills, so `max_disk_gb` is sized to the volume (D69);
   - parser presets: cloning a built-in, the validation errors;
   - log sources: adding and removing one, changing its preset, the states and their reasons, the node's allow-list and its default (D38), and what removing a discovered source does;
-  - the collector health dashboard and the five alert templates.
+  - the collector health dashboard and the four alert templates.
 - `next.md` gets one entry each under `## 📈 Improvements`, for PMM-15574 and PMM-15593, each opening with the linked ticket key and linking to `../configure-pmm/otel.md`.
 
 - [ ] **Step 1: Write the page and the entries** with the PR whose behaviour they describe.

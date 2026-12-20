@@ -28,7 +28,7 @@ The review of 2026-12-18 found these against this plan. They are not applied abo
 4. **Table names, settled in this round:** `otel.traces`, to match `otel.logs`, with the helpers `traces_trace_id_ts` (view `traces_trace_id_ts_mv`) and `traces_service_name` (view `traces_service_name_mv`); the plan below uses them. With `create_schema: false` the exporter writes only to `traces_table_name`, so the config renders `traces_table_name: traces`. Plan 01's cleaner already reads each table's signal from the map in `tables.go`, not from a name prefix, and ADR-05 says so.
 5. **Upstream's trace DDL changed** on 2026-12-03 (contrib #50878): its trace-id helper is now an `AggregatingMergeTree` partitioned by week and ordered by `TraceId`. A daily helper is PMM's own choice; name its engine.
 6. **The sampler's default mode drops spans.** In `hash_seed` mode, a span whose `tracestate` already carries an OTel `rv` or `th` value is dropped (`fail_closed: true`), and a sender's `sampling.priority` forces keep or drop. Set `mode: proportional` and document the override.
-7. **Traces share one cap with logs.** 1,000 spans a second from one node is 86M spans a day, the whole log load of ADR-12, so a trace burst would drop days of logs. Give each signal its own byte budget, and let a pause stop only the traces pipeline.
+7. **Traces share one cap with logs.** 1,000 spans a second from one node is 86M spans a day, the whole log load of ADR-12, so a trace burst would drop days of logs. Give each signal its own byte budget.
 8. **Span timestamps.** Spans keep the sender's times: one far out of range fails its batch with too many partitions, taking other nodes' spans with it, and times after 2262 overflow `DateTime64(9)`. Drop and count spans outside [now − traces retention, now + 1 day] (as D55 does for logs), with a contract test that mixes one into a valid batch.
 9. **`traces_service_name` isn't replicated in HA.** A plain `ReplacingMergeTree` lives on one replica, so the cleaner's drops and Purge reach only that one. Add a `ReplicatedReplacingMergeTree` value to qan-api2's engine template, and check every table's engine in `TestContractDataTablesCoverDatabase`.
 10. **Trace queries need bounds.** The service map's parent-child self-join holds every span of the range in memory and fails under 1 GiB beyond short windows. Cap its range or build edges with `GROUP BY TraceId`, and keep upstream's trailing `Timestamp` in the key.
@@ -59,7 +59,7 @@ The roadmap's constraints apply. In addition:
 
 **Storage** (D45):
 - Every trace table is partitioned by day and has no TTL.
-- `traces_retention_days`, the size cap and the watermark apply through plan 01's cleaner once Task 3 adds the trace tables to its list.
+- `traces_retention_days` and the size cap apply through plan 01's cleaner once Task 3 adds the trace tables to its list.
 - A span keeps its start time, because replacing it would break its trace. One with a wrong start time lands in that day's partition, which the cleaner drops once it is older than the traces retention or more than one day ahead (D49).
 - The database is the one `--clickhouse-otel-name` names (D46); no SQL writes `otel.` literally.
 
@@ -120,7 +120,7 @@ The roadmap's constraints apply. In addition:
   - `managed/services/otel/tables.go`: add `traces`, `traces_trace_id_ts` and `traces_service_name` to `dataTables` with `SignalTraces` (plan 01, Task 9)
   - `managed/services/otel/cleaner_test.go`, the purge test and `contract_test.go`
 - **Produces:**
-  - The cleaner drops the trace tables' partitions by `traces_retention_days` (their signal in `dataTables`), counts them in the size cap and the watermark, and `Purge` truncates them.
+  - The cleaner drops the trace tables' partitions by `traces_retention_days` (their signal in `dataTables`), counts them in the size cap, and `Purge` truncates them.
   - The materialized views hold no data and are not listed.
 - **Tests:**
   - `TestPlanCleanupTracesRetention`: with a traces retention of 3 days and a logs retention of 7, a 5-day-old partition is dropped from each trace table and kept in `logs`; one dated 3 days ahead is dropped too.

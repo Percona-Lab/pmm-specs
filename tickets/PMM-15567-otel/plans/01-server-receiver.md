@@ -2,19 +2,19 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** PMM Server receives OTLP/HTTP logs on `/otlp/` from Admin credentials only, masks secrets, and stores them in ClickHouse `otel.logs`. Retention, a size cap and a disk watermark mean the data can never starve QAN. All of this can be turned on and off at runtime.
+**Goal:** PMM Server receives OTLP/HTTP logs on `/otlp/` from Admin credentials only, masks secrets, and stores them in ClickHouse `otel.logs`. Retention and a size cap keep the logs to a bounded share of ClickHouse's disk. All of this can be turned on and off at runtime.
 
 **Architecture:**
 - An OCB-built `otelcol` binary ships in the pmm-client tarball, which the server image installs.
 - pmm-managed renders `/etc/otel-collector/config.yaml` from typed structs and runs it as the supervisord program `otel-collector` on `127.0.0.1:4318`.
 - nginx proxies `/otlp/` to it behind `auth_request`.
 - qan-api2 creates and migrates a separate `otel` database, without ever blocking QAN on it.
-- A leader-only cleaner in pmm-managed drops partitions to enforce retention, the size cap and the watermark.
+- A leader-only cleaner in pmm-managed drops partitions to enforce retention and the size cap.
 
 **Tech Stack:** Go (pmm-managed, qan-api2), OpenTelemetry Collector Builder, ClickHouse 26.3, supervisord 4.2.4, nginx, protobuf/grpc-gateway, Helm.
 
 **Spec:**
-- [analysis](../spec.md): §3, §5 F8–F20, §6.5, §6.8, decisions D1, D4, D5, D6, D12, D14, D27, D31, D32, D34, and D36, D41, D42, D43 and D46 from the review of 2026-12-13, and D48 and D49 from 2026-12-14;
+- [analysis](../spec.md): §3, §5 F8–F20, §6.5, §6.8, decisions D1, D4, D5, D6, D12, D14, D27, D31, D32, D34, and D36, D41, D42, D43 and D46 from the review of 2026-12-13, D48 and D49 from 2026-12-14, and D69 from 2026-12-20;
 - PMM-15571, PMM-15577 (build and server image), PMM-15594 (server side);
 - the [roadmap](00-roadmap.md) for the shared names.
 
@@ -45,10 +45,10 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 1. **Upgrade from a release whose stored settings have no `otel` key.** Expected: OTEL is off (ADR-25), with the other defaults, until an Admin turns it on. Test in Task 4 (`TestSettings/otel defaults on upgrade`).
 2. **A ClickHouse password containing `$`, `'`, `"`, `#` or `${env:HOME}`.** Expected: the collector receives it verbatim. Tests in Task 5 (`TestServerCollectorConfigEscapesSecrets`) and Task 8 (`TestContractRedactionAndSchema`, where the real collector logs in with such a password).
 3. **External ClickHouse (`PMM_DISABLE_BUILTIN_CLICKHOUSE`) without the `otel_*` users, or where PMM's user may not create a database.** Expected: `GET /v1/otel/status` says what is missing, and QAN keeps working. Tests in Task 3 (`TestRunOtelSetupLoopRetriesUntilSuccess`) and Task 9 (`TestGetStatusReportsWriterProbeFailure`, `TestGetStatusReportsMissingSchema`).
-4. **Clients pushing while the collector is disabled or paused.** Expected: `/otlp/` answers 502, the clients keep the data queued, and nothing reaches ClickHouse. Test in Task 7 (api-test `TestOTLPWhenCollectorDisabled`).
-5. **A cap smaller than three days' data, and a retention lowered below existing partitions.** Expected: the next pass drops the old partitions, never one of the last three days; while those alone exceed the cap it raises an alert and ingest goes on (D55). Test in Task 10 (`TestPlanCleanup`).
+4. **Clients pushing while the collector is disabled.** Expected: `/otlp/` answers 502, the clients keep the data queued, and nothing reaches ClickHouse. Test in Task 7 (api-test `TestOTLPWhenCollectorDisabled`).
+5. **A cap smaller than the stored logs, and a retention lowered below existing partitions.** Expected: the next pass drops the partitions past the retention, then the oldest until the logs fit the cap, never today's (D69). Test in Task 10 (`TestPlanCleanup`).
 6. **PMM Server is killed or restarted while ClickHouse is down for longer than 10 minutes.** Expected: everything the server collector acknowledged is written once ClickHouse is back. Gaps are not allowed; duplicates are (D31, D41). Tests in Task 8 (`TestContractQueueSurvivesRestart`, `TestContractQueueSurvivesKill`, `TestContractLongOutage`).
-7. **The disk is above the watermark because of data that isn't logs.** Expected: no log partition is dropped, ingest pauses with the reason "the disk is full of other data" (D42). Test in Task 10 (`TestPlanCleanup`).
+7. **Today's logs alone exceed the cap.** Expected: today's partition is not dropped, `pmm_managed_otel_over_cap` is 1, and ingest goes on (D69). Test in Task 10 (`TestPlanCleanup`, `TestCleanerReportsOverCap`).
 8. **PMM Server runs as an arbitrary UID in group 0** (OpenShift, `docker run --user`). Expected: pmm-managed can write the collector config, and the collector starts. Check in Task 6 (Step 6, on a Feature Build).
 9. **A record whose timestamp is years old, in the future or missing, and a backfilled file whose lines span months.** Expected: one older than the retention is dropped and counted, one in the future is stored in today's partition with the original time kept (D42, D55), and one with none at the time the node read it (D49); the second is stored under its own dates, and the batch does not fail on the number of partitions. Tests in Task 8 (`TestContractTimestampWindow`, `TestContractBackfillAcrossManyDays`).
 10. **pmm-managed or Grafana restarts while nodes push.** Expected: `/otlp/` answers 503, which otlphttp retries, and never a 401 or 500, which it treats as permanent and drops the batch. Only a credential that Grafana itself refused gets a 401 (D32). Tests in Task 7 (`TestAuthDefinitiveHeader`, `TestOTLPAuth`); the restarts themselves are in the D32 run.
@@ -250,7 +250,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `managed/models/settings.go` (defaults consts :28-41, struct :68-144, `IsOtelCollectorEnabled`, `fillDefaults` :246-274)
   - `managed/models/database.go` (`migrateDB`, :1676-1741): `seedOtelDefault`, called next to `seedDefaultAdvisorSchedule` (:1703, defined at :1758), the precedent for data that one migration run writes
   - `managed/models/settings_helpers.go` (`ChangeSettingsParams` :57-110, `UpdateSettings` :126-246, `ValidateSettings` :249-322)
-  - `managed/utils/envvars/parser.go` (a `case "PMM_ENABLE_OTEL":` like `PMM_ENABLE_ALERTING` at :206-212, and cases for `PMM_OTEL_LOGS_RETENTION_DAYS`, `PMM_OTEL_MAX_DISK_GB` and `PMM_OTEL_DISK_WATERMARK_PERCENT`, validated as the API validates them; D67)
+  - `managed/utils/envvars/parser.go` (a `case "PMM_ENABLE_OTEL":` like `PMM_ENABLE_ALERTING` at :206-212, and cases for `PMM_OTEL_LOGS_RETENTION_DAYS` and `PMM_OTEL_MAX_DISK_GB`, validated as the API validates them; D67)
   - `managed/services/server/server.go` (`convertSettings` :434-468, `validateChangeSettingsRequest` :529-588, `ChangeSettings` :641)
 - Test:
   - `managed/models/settings_helpers_test.go`
@@ -261,28 +261,25 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
 **Interfaces:**
 - Produces:
-  - `type OtelSettings struct { CollectorEnabled *bool \`json:"collector_enabled"\`; LogsRetentionDays uint32 \`json:"logs_retention_days"\`; TracesRetentionDays uint32 \`json:"traces_retention_days"\`; MaxDiskGB uint32 \`json:"max_disk_gb"\`; DiskWatermarkPercent uint32 \`json:"disk_watermark_percent"\`; IngestPaused bool \`json:"ingest_paused"\`; IngestPausedReason string \`json:"ingest_paused_reason"\` }`.
+  - `type OtelSettings struct { CollectorEnabled *bool \`json:"collector_enabled"\`; LogsRetentionDays uint32 \`json:"logs_retention_days"\`; TracesRetentionDays uint32 \`json:"traces_retention_days"\`; MaxDiskGB uint32 \`json:"max_disk_gb"\` }`.
   - `func (s *Settings) IsOtelCollectorEnabled() bool`.
   - `ChangeSettingsParams.Otel *ChangeOtelParams`, with pointer fields that mirror the proto `optional`s.
-  - `IngestPaused` and `IngestPausedReason` are internal: Task 10 writes them, they never appear in the API settings, and `GetStatus` exposes them.
   - `const OtelOnForNewInstalls` in `settings.go`: `true` if PMM-15592 has passed by 3.13.0 code freeze, else `false` (ADR-25, D36).
   - `func seedOtelDefault(tx *reform.TX, currentVersion, latestVersion int) error` in `database.go`: when `currentVersion` is 0 and `latestVersion` is the full schema, it stores `otel.collector_enabled = OtelOnForNewInstalls`. It runs before the `SkipFixtures` return, as `seedDefaultAdvisorSchedule` does. In HA the migration lock means exactly one node sees version 0.
 - Validation, in `ValidateSettings`:
   - retention 1–365 days for each signal;
   - `max_disk_gb` ≥ 1;
-  - `disk_watermark_percent` 50–95;
   - an out-of-range value makes `models.UpdateSettings` return `*models.InvalidArgumentError` naming the field, which `ChangeSettings` already turns into `codes.InvalidArgument` (`server.go:702-710`).
 
 - [ ] **Step 1: Write the failing tests.** In `managed/models/settings_helpers_test.go`, inside the existing `TestSettings` (it uses `testdb.Open(t, models.SkipFixtures, nil)` at :33), add the subtests below at its end; they leave OTEL settings behind that earlier subtests must not see. Defaults are applied by the unexported `fillDefaults`, which `GetSettings` calls, so the upgrade case goes through the database:
-  - "otel defaults on upgrade": after ``UPDATE settings SET settings = settings - 'otel'``, which leaves the row an upgraded install has, `models.GetSettings(sqlDB)` returns `IsOtelCollectorEnabled() == false` and `Otel` equal to `models.OtelSettings{LogsRetentionDays: 7, TracesRetentionDays: 7, MaxDiskGB: 10, DiskWatermarkPercent: 80}`.
+  - "otel defaults on upgrade": after ``UPDATE settings SET settings = settings - 'otel'``, which leaves the row an upgraded install has, `models.GetSettings(sqlDB)` returns `IsOtelCollectorEnabled() == false` and `Otel` equal to `models.OtelSettings{LogsRetentionDays: 7, TracesRetentionDays: 7, MaxDiskGB: 10}`.
   - "otel retention change keeps collector_enabled": `UpdateSettings` with `Otel: &models.ChangeOtelParams{CollectorEnabled: new(true)}`, then with only `LogsRetentionDays: new(uint32(3))`. The result is enabled, with a retention of 3. It starts from `true`, the value that differs from the default, so it fails if a retention change resets the field.
   - "otel values out of range": each of these makes `UpdateSettings` return a `*models.InvalidArgumentError` (`errors.AsType`) with exactly this text:
     - `LogsRetentionDays: 0`: `invalid argument: otel.logs_retention_days: should be between 1 and 365`;
     - `TracesRetentionDays: 366`: `invalid argument: otel.traces_retention_days: should be between 1 and 365`;
-    - `MaxDiskGB: 0`: `invalid argument: otel.max_disk_gb: should be at least 1`;
-    - `DiskWatermarkPercent: 96`: `invalid argument: otel.disk_watermark_percent: should be between 50 and 95`.
+    - `MaxDiskGB: 0`: `invalid argument: otel.max_disk_gb: should be at least 1`.
 
-  The existing `Defaults` subtest (:38-57) gains the four OTEL defaults and `CollectorEnabled: new(models.OtelOnForNewInstalls)`: its database is a new install.
+  The existing `Defaults` subtest (:38-57) gains the three OTEL defaults and `CollectorEnabled: new(models.OtelOnForNewInstalls)`: its database is a new install.
 
   In `managed/models/database_test.go`, add `TestSeedOtelDefault`:
   - a new install (`testdb.Open(t, models.SkipFixtures, nil)`) has a non-nil `Otel.CollectorEnabled` equal to `models.OtelOnForNewInstalls`;
@@ -290,12 +287,12 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
   Also add:
   - In `parser_test.go`, `TestEnvVarValidator` subtests: `PMM_ENABLE_OTEL=false` gives `Otel: &models.ChangeOtelParams{CollectorEnabled: new(false)}`; `PMM_ENABLE_OTEL=maybe` gives the error `invalid value 'maybe' for environment variable PMM_ENABLE_OTEL`.
-  - In `server_test.go`, in `TestServer/ValidateChangeSettingsRequest` (:243): with `s.envSettings.Otel = &models.ChangeOtelParams{CollectorEnabled: new(false)}`, a request with `otel.collector_enabled=true` gets `FailedPrecondition`, "OTEL is configured via PMM_ENABLE_OTEL environment variable."; the same request with `false` passes, and so does one that sets only `otel.logs_retention_days`. With `PMM_OTEL_MAX_DISK_GB=30` in `envSettings` and HA off, a request that sets `otel.max_disk_gb` to 40 gets `FailedPrecondition`, "max_disk_gb is configured via PMM_OTEL_MAX_DISK_GB environment variable.", one that sets it to 30 passes, and one that sets only the retention passes; the same for the other two variables. With HA on, the three settings follow `refuseDataRetentionChangeInHA` (`server.go:602-610`) whatever this replica's environment holds: a request that differs from the stored value is refused, naming the chart's `otel.*` value, and one that repeats it passes, because during a `helm upgrade` the replicas' environments differ (D67).
-  - In `parser_test.go`, `PMM_OTEL_MAX_DISK_GB=0` and `PMM_OTEL_DISK_WATERMARK_PERCENT=99` are errors with the API's messages.
+  - In `server_test.go`, in `TestServer/ValidateChangeSettingsRequest` (:243): with `s.envSettings.Otel = &models.ChangeOtelParams{CollectorEnabled: new(false)}`, a request with `otel.collector_enabled=true` gets `FailedPrecondition`, "OTEL is configured via PMM_ENABLE_OTEL environment variable."; the same request with `false` passes, and so does one that sets only `otel.logs_retention_days`. With `PMM_OTEL_MAX_DISK_GB=30` in `envSettings` and HA off, a request that sets `otel.max_disk_gb` to 40 gets `FailedPrecondition`, "max_disk_gb is configured via PMM_OTEL_MAX_DISK_GB environment variable.", one that sets it to 30 passes, and one that sets only the retention passes; the same for `PMM_OTEL_LOGS_RETENTION_DAYS`. With HA on, the two settings follow `refuseDataRetentionChangeInHA` (`server.go:602-610`) whatever this replica's environment holds: a request that differs from the stored value is refused, naming the chart's `otel.*` value, and one that repeats it passes, because during a `helm upgrade` the replicas' environments differ (D67).
+  - In `parser_test.go`, `PMM_OTEL_MAX_DISK_GB=0` and `PMM_OTEL_LOGS_RETENTION_DAYS=0` are errors with the API's messages.
 - [ ] **Step 2: Run them.** `cd managed && go test ./models/ ./utils/envvars/ ./services/server/ -run 'TestSettings|TestSeedOtelDefault|TestEnvVarValidator|TestServer'`. Expected: FAIL to compile, `undefined: models.OtelSettings`.
-- [ ] **Step 3: Implement.** Add the proto messages and run `make gen`. Add the model, the defaults, validation, the seed, the env cases and the env locks. Then add the response conversion: `IngestPaused` is not exported in `Settings`.
+- [ ] **Step 3: Implement.** Add the proto messages and run `make gen`. Add the model, the defaults, validation, the seed, the env cases and the env locks. Then add the response conversion.
 - [ ] **Step 4: Run them again.** Same command. Expected: PASS. Then write the api-test (`api-tests/server/settings/otel_settings_test.go`), which reads the current settings first and restores them in `t.Cleanup`:
-  - `GET /v1/server/settings` has `otel.logs_retention_days`, `otel.max_disk_gb` and `otel.disk_watermark_percent` within their ranges, and no `ingest_paused` field;
+  - `GET /v1/server/settings` has `otel.logs_retention_days` and `otel.max_disk_gb` within their ranges;
   - a `PUT` with only `{"otel":{"logs_retention_days":3}}` returns `logs_retention_days=3` and the `collector_enabled` it had before;
   - `logs_retention_days: 0` gets 400 with a message that names `otel.logs_retention_days`.
 
@@ -405,7 +402,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `func (s *Service) UpdateOtelCollector(run bool) (bool, error)`: under `supervisordConfigsM`, render only this template, with `autostart = run`, and return `saveConfigAndReload("otel-collector", …)` (:601) when it differs from the file. When it doesn't, it returns `false` without calling that function, which logs every unchanged call at Info (:613-615) and would on each pass of Task 6b's loop.
   - **The file is never removed; `autostart` carries the state.** A change of `autostart` changes the file, so `reload` (:432-447) runs `supervisorctl reread` and `update otel-collector`. supervisord then stops the group, loads the new definition, and starts it only if `autostart` is true [I: supervisor 4.2.4; Step 1 tests it]. That is the start path and the stop path (F17).
   - `func (s *Service) ProgramStatus(ctx context.Context, program string) string`: the second word of `supervisorctl status <program>`: `RUNNING`, `BACKOFF` and so on, or "" without output. `GetStatus` needs it (Task 9, D48): `ProgramState` (:185) is true for `STARTING` and `BACKOFF` too (:199-201).
-  - `UpdateConfiguration` does not write this program: Task 6b's service is its only writer, and a pause or resume re-renders no other program.
+  - `UpdateConfiguration` does not write this program: Task 6b's service is its only writer.
 
 - [ ] **Step 1: Check the supervisord behaviour the design rests on [I].** Add a subtest to `TestDevContainer` (`supervisord_test.go:153`), which runs against the real supervisord 4.2.4 in the dev container, and in CI in `.github/workflows/managed.yml`:
   - `AutostartToggle`: with `saveConfigAndReload`, write a program `t-otel-toggle` (`command = /usr/bin/sleep 600`, `autostart = true`, `startsecs = 0`); `ProgramState` is `true`. Write it again with `autostart = false`; `ProgramState` is a non-nil `false`. Write it with `autostart = true` again; `ProgramState` is `true`. The subtest removes its file and runs `update` in a `defer` of its own, as the `UpdateConfiguration` subtest does (:177-192).
@@ -446,18 +443,18 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `managed/cmd/pmm-managed/main.go`:
     - flags `--clickhouse-otel-name` (`PMM_CLICKHOUSE_OTEL_DATABASE`, default `otel`) and `--clickhouse-otel-writer-username` (`PMM_CLICKHOUSE_OTEL_WRITER_USER`, default `otel_writer`), next to the ClickHouse flags (:850-853). `pmm-managed-init` has checked the name before supervisord starts (Task 2);
     - the writer password, read once at startup with `readCredential(l, "", secrets.ClickHouseOtelWriterPassword, "otel_writer")` (:724-735), next to the ClickHouse password (:916);
-    - construct `otel.Service`, pass it to `server.Params` (:1186), and run `Run` on every replica (not as a leader service). Each `reconcile` sets the gauge `pmm_managed_otel_ingest_paused` from the settings row it read, so every replica reports the pause the leader's cleaner wrote, and a former leader stops reporting it once it is cleared.
+    - construct `otel.Service`, pass it to `server.Params` (:1186), and run `Run` on every replica (not as a leader service).
 
 **Interfaces:**
 - Consumes:
   - `ServerCollectorConfig` (Task 5);
-  - `models.GetSettings`, and the `OtelSettings` fields `CollectorEnabled`, `IngestPaused`, `MaxDiskGB` and `LogsRetentionDays` (Task 4);
+  - `models.GetSettings`, and the `OtelSettings` fields `CollectorEnabled` and `LogsRetentionDays` (Task 4);
   - the credential `secrets.ClickHouseOtelWriterPassword` (Task 2). Nothing here reads a password from the environment;
   - from `supervisord.Service`, in the `supervisordService` interface in `deps.go`: `UpdateOtelCollector` (Task 6) and, as they exist on `main`, `RestartSupervisedService` (`supervisord.go:217`) and `ProgramState` (:185).
 - Produces:
   - `func New(params Params) *Service`, with `Params{DB *reform.DB; Supervisord supervisordService; StateUpdater stateUpdater; Writer writerProbe; Schema schemaChecker; ConfigPath string; ClickHouse ServerConfigParams; Now func() time.Time}`. `schemaChecker` is `Check(ctx) error` in `deps.go`, implemented on Task 9's privileged `ClickHouse` client: it reads `SELECT version, dirty FROM <db>.otel_schema_migrations ORDER BY sequence DESC LIMIT 1` [I: golang-migrate's ClickHouse columns] and returns a permanent error, "the `<db>` schema is at version <v>, expected <latest>" with ", dirty" when it is, unless the version is `migrations.OtelLatestVersion()` and not dirty. After an upgrade pmm-managed can start before qan-api2 has applied the new migration, and a dirty migration never recovers on its own. `writerProbe` is defined here and reused by `GetStatus` (Task 9). Its error carries the ClickHouse exception, so `UpdateConfiguration` reads the code with `errors.As` [I: clickhouse-go's `*clickhouse.Exception`, at the pinned version]. `stateUpdater` is `RequestStateUpdate(ctx context.Context, pmmAgentID string)` in `deps.go`. `ClickHouse` holds the fixed part of the config; the service fills `LogsRetentionDays` from the settings and `QueueBytes` with the constant.
   - `func (s *Service) UpdateConfiguration(ctx context.Context, settings *models.Settings) error`. Under the service's own mutex, which the API path and the loop share:
-    1. `run` is `settings.IsOtelCollectorEnabled() && !settings.Otel.IngestPaused`, and, when that holds, ClickHouse is ready for the collector: `Schema.Check(ctx)`, then `Writer.Probe(ctx)` (D48, D59).
+    1. `run` is `settings.IsOtelCollectorEnabled()`, and, when that holds, ClickHouse is ready for the collector: `Schema.Check(ctx)`, then `Writer.Probe(ctx)` (D48, D59).
        - A **permanent** error is the schema check's, or a ClickHouse error with code 60 (unknown table), 81 (unknown database), 497 (access denied) or 516 (authentication failed). A stopped collector stays stopped. A running one stops after 3 calls in a row have had one, so a replica that lags once doesn't toggle it. While it is stopped `/otlp/` answers 502 and the node collectors keep their records in their disk queues, instead of the server accepting records ClickHouse would reject.
        - Any **other** error, a connection error or a timeout included, keeps a running collector running, so it buffers in its disk queue while ClickHouse is unreachable or slow (Task 1, Step 1, point 6), until such errors have lasted 30 minutes in a row by `Now`. Then it stops too: a batch retried for an hour is dropped (Task 5), and a stopped collector keeps its queue on disk and retries it afresh when it starts.
        - A collector that was running and was stopped for an error starts again after 2 successful calls in a row. One that hasn't run since OTEL was turned on, or since pmm-managed started, starts on the first.
@@ -472,15 +469,15 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `func (s *Service) Run(ctx context.Context)`: call `reconcile` at start and then every 30 s until `ctx` is done.
   - `func (s *Service) reconcile(ctx context.Context) error` (unexported, so tests drive it without a clock): read the settings, call `UpdateConfiguration`, and, when the effective state `run` differs from the one the previous call saw, call `StateUpdater.RequestStateUpdate(ctx, models.PMMServerAgentID)`. The first call after start only records the state. The id is read at call time: HA setup reassigns that variable (`managed/models/agent_model.go:115-118`).
 
-    In HA, each pod's pmm-agent talks only to its own pod's pmm-managed (F14), so this is how the other replicas' server collectors start or stop (plan 02, Task 8), also after a pause or resume the leader's cleaner wrote.
+    In HA, each pod's pmm-agent talks only to its own pod's pmm-managed (F14), so this is how the other replicas' server collectors start or stop (plan 02, Task 8).
   - `Server.UpdateConfigurations` calls `otel.UpdateConfiguration` and logs its error; it does not return it. Startup retries `UpdateSettingsFromEnv` until it succeeds (`server.go:140-180`), and an OTEL problem must not hold PMM Server's start. The loop tries again within 30 s.
 
-- [ ] **Step 1: Write the failing tests.** Settings are built explicitly, because `Settings.fillDefaults` is unexported: `enabledSettings()` returns `CollectorEnabled: new(true)`, `LogsRetentionDays: 7`, `TracesRetentionDays: 7`, `MaxDiskGB: 10` and `DiskWatermarkPercent: 80`. `newTestService(t)` builds a `Service` with `newMockSupervisordService(t)`, `newMockSchemaChecker(t)` and `newMockWriterProbe(t)` (each test with enabled settings expects `Check(ctx)` and then `Probe(ctx)` once per pass, returning nil unless it says otherwise), a `Now` that returns a fixed time a test can advance, a `ConfigPath` in `t.TempDir()`, and `testParams` (Task 5) with a `QueueDir` in a second temp directory.
+- [ ] **Step 1: Write the failing tests.** Settings are built explicitly, because `Settings.fillDefaults` is unexported: `enabledSettings()` returns `CollectorEnabled: new(true)`, `LogsRetentionDays: 7`, `TracesRetentionDays: 7` and `MaxDiskGB: 10`. `newTestService(t)` builds a `Service` with `newMockSupervisordService(t)`, `newMockSchemaChecker(t)` and `newMockWriterProbe(t)` (each test with enabled settings expects `Check(ctx)` and then `Probe(ctx)` once per pass, returning nil unless it says otherwise), a `Now` that returns a fixed time a test can advance, a `ConfigPath` in `t.TempDir()`, and `testParams` (Task 5) with a `QueueDir` in a second temp directory.
   - `TestUpdateConfigurationFirstEnable`: `UpdateOtelCollector(true)` returns `true`, once. After `UpdateConfiguration`, the config file has mode 0600 and equals `ServerCollectorConfig` of those params with `QueueBytes: 1 << 30` and `LogsRetentionDays: 7`, and `QueueDir` exists.
   - `TestUpdateConfigurationRestartsOnConfigChange`: the file holds `stale`; `UpdateOtelCollector(true)` returns `false`; `RestartSupervisedService(ctx, "otel-collector")` is called once.
   - `TestUpdateConfigurationUnchangedLeavesRunningProgram`: the file already holds the rendered config; `UpdateOtelCollector` returns `false`; `ProgramState(ctx, "otel-collector")` returns `new(true)`. The first call restarts it once (step 6, first call since start); a second call doesn't: the mock expects exactly one `RestartSupervisedService`.
   - `TestUpdateConfigurationStartsStoppedProgram`: the same, with `ProgramState` returning `new(false)`; `RestartSupervisedService` is called once.
-  - `TestUpdateConfigurationDisabled`: with `CollectorEnabled: new(false)`, and again with enabled settings and `IngestPaused: true`: `UpdateOtelCollector(false)` once, no config file is written, nothing else is called; `Probe` is not called.
+  - `TestUpdateConfigurationDisabled`: with `CollectorEnabled: new(false)`: `UpdateOtelCollector(false)` once, no config file is written, nothing else is called; `Probe` is not called.
   - `TestUpdateConfigurationWaitsForWriter`: enabled settings, and `Probe` returns a ClickHouse exception with code 60 once. `UpdateOtelCollector(false)` is called once, no config file is written, and `UpdateConfiguration` returns an error whose text contains "code: 60". With `Probe` returning nil on the next call, the collector is configured and started.
   - `TestUpdateConfigurationRunsOnTransientProbeError`: with `Probe` returning a connection error (`syscall.ECONNREFUSED`) on the first pass, and `context.DeadlineExceeded` on another, each pass calls `UpdateOtelCollector(true)` and writes the config, so the collector starts and doesn't stop; `LastError` names the error.
   - `TestUpdateConfigurationHysteresis`: with the collector running, `Probe` returns code 60 twice and then nil: no stop, and one `RestartSupervisedService` on the nil call (step 6). Code 60 three times in a row: `UpdateOtelCollector(false)` on the third call. Then nil once: still stopped; nil again: `UpdateOtelCollector(true)`.
@@ -489,7 +486,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `TestUpdateConfigurationRestartsOnceAfterStart`: a new `Service` with a running collector whose first call's `Probe` returns code 60 makes no restart then, restarts once on the next call, when `Probe` is nil, and not on the one after; with `Probe` nil on the first call instead, `RestartSupervisedService` is called once, on that call.
   - `TestUpdateConfigurationRestartsAfterOutage`: the config is unchanged and `ProgramState` returns `new(true)`; `Probe` returns `syscall.ECONNREFUSED`, then nil twice. `RestartSupervisedService` is called once, on the first success, and not on the second. After `TestUpdateConfigurationStopsAfterLongOutage`'s stop, the 2-success start calls `UpdateOtelCollector(true)` and no `RestartSupervisedService`.
   - `TestUpdateConfigurationRecordsError`: `UpdateOtelCollector` returns an error; `UpdateConfiguration` returns it wrapped, and `LastError()` is its text; after a successful call `LastError()` is "".
-  - `TestReconcileRequestsStateUpdateOnChange`, with `go-sqlmock` for the settings row (`SELECT settings FROM settings`) and, for each pass, the supervisord expectations its state needs: the first `reconcile` reads `{"otel":{"collector_enabled":false}}` and makes no state request; the second reads `{"otel":{"collector_enabled":true}}` and calls `RequestStateUpdate(ctx, models.PMMServerAgentID)` once; a third with the same row makes none; a fourth with `"ingest_paused":true` added calls it once more.
+  - `TestReconcileRequestsStateUpdateOnChange`, with `go-sqlmock` for the settings row (`SELECT settings FROM settings`) and, for each pass, the supervisord expectations its state needs: the first `reconcile` reads `{"otel":{"collector_enabled":false}}` and makes no state request; the second reads `{"otel":{"collector_enabled":true}}` and calls `RequestStateUpdate(ctx, models.PMMServerAgentID)` once; a third with the same row makes none; a fourth with `{"otel":{"collector_enabled":false}}` calls it once more.
 
   In `managed/services/server/server_test.go`, add `TestUpdateConfigurationsAppliesOtel`: with `newMockOtelService(t)`, `UpdateConfigurations` calls `UpdateConfiguration(ctx, <the stored settings>)` once, and returns nil when that call returns an error. Give the shared `newTestServerWithHA` (:61-121) the mock as well.
 - [ ] **Step 2: Run them.** `cd managed && go test ./services/otel/ ./services/server/`. Expected: FAIL.
@@ -606,29 +603,26 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
 **Interfaces:**
 - Produces:
-  - `rpc GetStatus(GetStatusRequest) returns (GetStatusResponse)` at `GET /v1/otel/status`. The response: `bool collector_enabled = 1; bool collector_running = 2; bool ingest_paused = 3; string ingest_paused_reason = 4; uint64 disk_bytes = 5; float disk_used_percent = 6; string last_error = 7; repeated TopSender top_senders = 8; bool datasource_reads_logs = 9;`, with `message TopSender { string node_id = 1; string node_name = 2; uint64 records = 3; }`.
+  - `rpc GetStatus(GetStatusRequest) returns (GetStatusResponse)` at `GET /v1/otel/status`. The response: `bool collector_enabled = 1; bool collector_running = 2; uint64 disk_bytes = 3; string last_error = 4; repeated TopSender top_senders = 5; bool datasource_reads_logs = 6;`, with `message TopSender { string node_id = 1; string node_name = 2; uint64 records = 3; }`.
   - `rpc Purge(PurgeRequest) returns (PurgeResponse)` at `POST /v1/otel:purge`. It truncates exactly the tables in `dataTables`, each with `TRUNCATE TABLE <db>.<table> SETTINGS max_table_size_to_drop = 0` (D42): the server default of 50 GB (`build/ansible/roles/clickhouse/files/default-config.xml:1298-1306`) would refuse a larger table [I: the setting is accepted per query on 26.3; `TestContractCleaner` in Task 10 checks it].
   - `var dataTables = map[string]Signal{"logs": SignalLogs}` in `managed/services/otel/tables.go`, with `type Signal int` and the constants `SignalLogs` and `SignalTraces`. Plan 05 adds its trace tables, `traces` and its two helpers, with `SignalTraces`, in a task of its own (D45). The cleaner sets each partition's `Signal` from this map, so no rule depends on a table's name. Purge and the cleaner use only this list, so `otel_schema_migrations` is never touched.
   - `type ClickHouse interface` in `deps.go`, with the `QueryRowContext`, `ExecContext` and `QueryContext` methods of `*sql.DB`. The existing ClickHouse client (`main.go:1130`) satisfies it. Its DSN names the QAN database, so every statement here names the otel database explicitly, from `--clickhouse-otel-name` (Task 6b).
   - `type writerProbe interface { Probe(ctx context.Context) error }` in `deps.go` (Task 6b, which also uses it to decide whether the collector runs): as the writer, runs `INSERT INTO <db>.logs (Body) SELECT '' WHERE 0`, with a 5 s timeout. It stores nothing and needs the INSERT grant, which a login does not prove (D48) [I: Task 1, Step 1, point 7].
   - `collector_running` is true only when `ProgramStatus(ctx, "otel-collector")` is `RUNNING` (Task 6; added to `supervisordService`), not while it keeps failing to start (D48).
-  - In pmm-ha, `GetStatus` is served by the replica HAProxy sends the request to, the leader, so `collector_running` and `Service.LastError()` describe that pod's collector only. Every pod's collector is on the collector dashboard and in its alerts, through its own vmagent (plan 02, Task 9; plan 03, Task 7), and the docs say so. The disk numbers come from the fullest replica, read through `clusterAllReplicas` as the cleaner reads them (Task 10).
-  - `disk_used_percent` comes from the disks in the storage policy of `<db>.logs`, not from the literal disk `default`, which an external ClickHouse may not use for this table: `SELECT sum(free_space), sum(total_space) FROM system.disks WHERE name IN (SELECT arrayJoin(disks) FROM system.storage_policies WHERE policy_name = (SELECT storage_policy FROM system.tables WHERE database = ? AND name = 'logs'))` [I: the column names; `TestContractCleaner` in Task 10 runs it on 26.3]. With a total of 0 the percentage is 0.
+  - In pmm-ha, `GetStatus` is served by the replica HAProxy sends the request to, the leader, so `collector_running` and `Service.LastError()` describe that pod's collector only. Every pod's collector is on the collector dashboard and in its alerts, through its own vmagent (plan 02, Task 9; plan 03, Task 7), and the docs say so. `disk_bytes` is the largest sum any replica reports, read through `clusterAllReplicas` as the cleaner reads part sizes (Task 10).
   - `last_error` is the first of these that applies:
     1. "the `<db>` schema is missing in ClickHouse; see qan-api2.log", when `system.tables` has no `<db>.logs` (D46), or the schema check's message when the schema is behind or dirty (D59);
     2. "`<user>` cannot insert into `<db>.logs`: <error>", when the probe fails;
     3. "ClickHouse refused <n> inserts in the last 10 minutes: <exception>" (D48), from `SELECT count(), argMax(exception, event_time) FROM system.query_log WHERE event_time > now() - INTERVAL 10 MINUTE AND user = ? AND query_kind = 'Insert' AND exception != ''` for the writer, on a cluster through `clusterAllReplicas` as in Task 10. A failure of this query is ignored: an external ClickHouse may keep no query log [I: Task 1, Step 1, point 7];
-    4. "ClickHouse reports no disk for `<db>.logs`", when the disk query's total is 0 (D49);
-    5. `Service.LastError()` (Task 6b).
+    4. `Service.LastError()` (Task 6b).
   - `datasource_reads_logs` (D64): as the Grafana ClickHouse datasource's user (`PMM_CLICKHOUSE_DATASOURCE_USER` and `secrets.ClickHouseDatasourcePassword`, which pmm-managed already holds), `SELECT 1 FROM <db>.logs WHERE 0`. Success means every org member who can query that datasource can read the logs, around `/v1/logs` and ADR-23; it is true then, and false on `ACCESS_DENIED` or any other error. Cached for one minute, as below.
   - `top_senders` (D63): the 5 nodes with the most records over the last hour, `SELECT PmmNodeId, count() FROM <db>.logs WHERE TimestampTime > now() - INTERVAL 1 HOUR GROUP BY PmmNodeId ORDER BY count() DESC LIMIT 5`, with names from `models.FindNodesByIDs`. It is cached for one minute, because the UI polls every 10 s, and a failure leaves the list empty. It counts by each record's own time, so a node sending an old backlog doesn't appear; the collector dashboard's queue panel shows that (plan 03, Task 7).
   - Every ClickHouse call uses a context with a 10 s timeout.
 
 - [ ] **Step 1: Write the failing tests** (`grpc_test.go`, with `go-sqlmock` standing in for ClickHouse and for PostgreSQL, and mockery mocks for the probe and supervisord):
-  - `TestGetStatusSumsOtelParts`: expect `SELECT sum(bytes_on_disk) FROM system.parts WHERE database = ? AND active` with the argument `otel` → 1024, the schema check → 1, the query-log query with the argument `otel_writer` → 0, and the disk query → free 25, total 100; `ProgramStatus` returns `RUNNING`. Assert `DiskBytes == 1024`, `DiskUsedPercent == 75`, `CollectorRunning` and an empty `LastError`. With `BACKOFF`, `CollectorRunning` is false.
+  - `TestGetStatusSumsOtelParts`: expect `SELECT sum(bytes_on_disk) FROM system.parts WHERE database = ? AND active` with the argument `otel` → 1024, the schema check → 1, the query-log query with the argument `otel_writer` → 0; `ProgramStatus` returns `RUNNING`. Assert `DiskBytes == 1024`, `CollectorRunning` and an empty `LastError`. With `BACKOFF`, `CollectorRunning` is false.
   - `TestGetStatusReportsWriterProbeFailure`: `Probe` returns `errors.New("code: 497")`; `LastError` is "otel_writer cannot insert into otel.logs: code: 497".
   - `TestGetStatusReportsRefusedInserts`: the query-log query returns 3 and "Too many partitions"; `LastError` is "ClickHouse refused 3 inserts in the last 10 minutes: Too many partitions". When that query fails, `LastError` is empty.
-  - `TestGetStatusWithoutDiskNumbers`: the disk query returns 0 and 0; `DiskUsedPercent` is 0 and `LastError` is "ClickHouse reports no disk for otel.logs".
   - `TestGetStatusReportsMissingSchema`: the schema check returns 0; `LastError` names the database and qan-api2.log, and the probe is not called.
   - `TestGetStatusDatasourceReadsLogs`: the datasource probe succeeds → true; it fails with `ACCESS_DENIED` → false; a connection error → false.
   - `TestGetStatusTopSenders`: the top-senders query returns two nodes; the response lists them in that order with their names. A second call within a minute runs no such query; one after it does. When the query fails, the list is empty and `LastError` is unchanged.
@@ -645,7 +639,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   git commit -s -m "PMM-15571 Add OTEL status and purge API"
   ```
 
-### Task 10: Leader-only cleaner: retention, size cap, watermark, pause
+### Task 10: Leader-only cleaner: retention and size cap
 
 **Files:**
 - Create:
@@ -656,43 +650,30 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 - Modify:
   - `managed/services/otel/contract_test.go` (Task 8): `TestContractCleaner`.
   - `managed/cmd/pmm-managed/main.go`: `haService.AddLeaderService(ha.NewContextService("otel-cleaner", cleaner.Run))`, next to `"cleaner"` (:1388).
-  - `managed/models/settings_helpers.go` and its test file: `GetSettingsForUpdate`, `SetOtelIngestPaused`, and the locking read in `UpdateSettings` (:145) and `SetPMMServerID` (:113-123).
-  - `managed/models/database.go` (:1721-1729), `managed/services/telemetry/telemetry.go` (:343-355) and `managed/cmd/pmm-managed/main.go` (:1017): the other places that read the settings row and write all of it back.
 
 **Interfaces:**
-- Produces, in `managed/models`:
-  - `func GetSettingsForUpdate(tx *reform.TX) (*Settings, error)`: `SELECT settings FROM settings FOR UPDATE`.
-  - `func SetOtelIngestPaused(tx *reform.TX, paused bool, reason string) error`: read with `GetSettingsForUpdate`, change only `otel.ingest_paused` and `otel.ingest_paused_reason`, save.
-  - `UpdateSettings` clears the pause and its reason when it raises `disk_watermark_percent`; the cleaner's next pass pauses again if usage is still over the new limit (D49, D55).
-  - Every path that reads the row and saves all of it takes the same lock, so none can write back a row read before a pause or resume was committed:
-    - `UpdateSettings` selects `FOR UPDATE`. Its callers all run in a transaction: `managed/services/server/server.go:155-161` and `:652-703`, and `managed/models/role_helpers.go:205`.
-    - the startup fill and `seedOtelDefault` (Task 4) in `migrateDB`, and the telemetry UUID write, use `GetSettingsForUpdate`;
-    - `SetPMMServerID` takes a `*reform.DB` and runs its read and write in one transaction.
 - Produces, in `managed/services/otel`:
   - `type Partition struct { Table string; Signal Signal; ID string; Day time.Time; Bytes uint64 }`
-  - `type CleanupInput struct { Partitions []Partition; PendingBytes, DiskTotal, DiskFree uint64; LogsRetentionDays, TracesRetentionDays, MaxDiskGB, WatermarkPercent uint32; Paused bool; Today time.Time }`
-  - `type CleanupPlan struct { Drop []Partition; Pause bool; Resume bool; OverCap bool; Reason string }`
+  - `type CleanupInput struct { Partitions []Partition; LogsRetentionDays, TracesRetentionDays, MaxDiskGB uint32; Today time.Time }`
+  - `type CleanupPlan struct { Drop []Partition; OverCap bool }`
   - `func PlanCleanup(in CleanupInput) CleanupPlan`, a pure function.
   - `func NewCleaner(db *reform.DB, ch ClickHouse, database, cluster string, interval time.Duration) *Cleaner` and `func (c *Cleaner) Run(ctx context.Context) error`, with interval 2 minutes and a first pass at start. `cluster` is `PMM_CLICKHOUSE_CLUSTER_NAME`, empty outside a cluster.
-  - Each pass reads, with a 10 s timeout per statement:
+  - Each pass reads the settings (`models.GetSettings`) and, with a 10 s timeout per statement:
     - **today** from ClickHouse, `SELECT today()`, because the partition key is evaluated in ClickHouse's time zone, not pmm-managed's (D42);
-    - **parts:** `SELECT hostName(), table, partition_id, partition, active, sum(bytes_on_disk) FROM <parts> WHERE database = ? AND table IN (?) GROUP BY 1, 2, 3, 4, 5`. Active parts make the `Partitions`. `PendingBytes` is the sum of the inactive parts of partitions that have no active part left: space a drop has not freed yet, which a pass must not count as still used and drop more for (D42, D49) [I];
-    - **disks:** Task 9's disk query, grouped by `hostName()`;
-    - `<parts>` and `<disks>` are `system.parts` and `system.disks`, or on a cluster `clusterAllReplicas('<cluster>', system.…)` with `SETTINGS skip_unavailable_shards = 1`, so a pass still runs on the replicas it can reach (D42) [I]. It acts on the fullest replica: that replica's disk and pending bytes, and for each partition the largest size any replica reports.
+    - **parts:** `SELECT hostName(), table, partition_id, partition, sum(bytes_on_disk) FROM <parts> WHERE database = ? AND table IN (?) AND active GROUP BY 1, 2, 3, 4`. Only active parts count, so a partition an earlier pass dropped is not counted again (D42) [I];
+    - `<parts>` is `system.parts`, or on a cluster `clusterAllReplicas('<cluster>', system.parts)` with `SETTINGS skip_unavailable_shards = 1`, so a pass still runs on the replicas it can reach (D42) [I]. For each partition it takes the largest size any replica reports.
   - Only partitions whose id matches `^[0-9]{8}$` are considered, as qan-api2's retention does (`qan-api2/db.go:165-174`). Each planned drop runs `ALTER TABLE <db>.<table> DROP PARTITION ID '<id>' SETTINGS max_partition_size_to_drop = 0` (D42) [I]. On a cluster the tables are replicated, so one statement on one replica reaches the others.
-  - It writes the pause flag with `models.SetOtelIngestPaused`, in a transaction. Task 6b's reconcile loop then stops or starts the collector on every replica.
-  - It exports `pmm_managed_otel_over_cap` (gauge, from `OverCap`, set to 0 when `Run` returns, so a replica that lost the lead doesn't keep the alert firing), `pmm_managed_otel_dropped_partitions_total{reason}` (counter, reasons `retention`, `cap`, `watermark`) and `pmm_managed_otel_cleaner_unreachable_replicas` (gauge: replicas in `system.clusters` minus hosts that answered).
-- The algorithm, which the tests determine. `used` is `DiskTotal − DiskFree − PendingBytes`; a partition is **droppable** when its `Day` is before `Today`. Today's and tomorrow's partitions are never dropped. The cap is `MaxDiskGB·2³⁰` and the watermark `WatermarkPercent`; while `Paused`, step 3 uses 90 % of the watermark, the resume threshold (D49). With a `DiskTotal` of 0 (no table, no disk, or no replica answered) the plan is empty, with `Reason = "ClickHouse reports no disk for the logs table"`: the cleaner logs it and changes nothing.
+  - It exports `pmm_managed_otel_over_cap` (gauge, from `OverCap`, set to 0 when `Run` returns, so a replica that lost the lead doesn't keep the alert firing), `pmm_managed_otel_dropped_partitions_total{reason}` (counter, reasons `retention` and `cap`) and `pmm_managed_otel_cleaner_unreachable_replicas` (gauge: replicas in `system.clusters` minus hosts that answered).
+- The algorithm, which the tests determine (D69). The cap is `MaxDiskGB·2³⁰`, compared with the sum of the partitions' bytes across all tables in `dataTables`.
   1. **Retention.** Drop each partition whose `Day` is more than the retention before `Today`, or more than one day after it (D49). A partition's `Signal` picks the retention: `SignalLogs` the logs retention, `SignalTraces` the traces retention.
-  2. **Cap** (D55). While the remaining otel bytes exceed the cap, drop the oldest droppable partition across all tables whose `Day` is more than two days before `Today`. Ties go to the larger partition first. If the bytes still exceed the cap, `OverCap = true`: an alert, not a pause.
-  3. **Watermark** (D42, D49). If `used / DiskTotal` is above the watermark after steps 1 and 2, and dropping every droppable partition would bring it under 90 % of `WatermarkPercent`, drop the oldest until it is no longer above. Otherwise drop nothing for the watermark: that would destroy logs without ending the pause.
-  4. **Pause.** If not `Paused` and the disk is still above the watermark: `Pause = true`, with `Reason = "logs over max_disk_gb fill the disk"` when `OverCap`, else `Reason = "the disk is full of other data"`. The cap alone never pauses (D55).
-  5. **Resume.** If `Paused`, and `used / DiskTotal` is not above 90 % of the watermark: `Resume = true`.
+  2. **Cap.** While the remaining bytes exceed the cap, drop the oldest remaining partition whose `Day` is before `Today`, across all tables. Ties go to the larger partition first. Today's partition, and tomorrow's if a clock runs ahead, are never dropped. If the bytes still exceed the cap, `OverCap = true`: an alert, and ingest goes on.
+
+  The cleaner reads no disk numbers, and nothing here stops ingest. A disk filled by other data is not this job's to fix, as for QAN and VictoriaMetrics (D69).
 
 - [ ] **Step 1: Spike: check ClickHouse 26.3 does what the design assumes [I].** On the qan-api2 test container, and for the cluster point on a test Kubernetes cluster with the pmm-ha chart. Write the results in the PR description.
-  1. After `ALTER TABLE … DROP PARTITION`, the dropped parts stay in `system.parts` with `active = 0`, and `system.disks.free_space` does not grow until they are removed. Record how long that takes.
+  1. After `ALTER TABLE … DROP PARTITION`, the dropped parts are no longer `active` in `system.parts`, so the next pass doesn't count them.
   2. `SETTINGS max_partition_size_to_drop` on `DROP PARTITION` and `SETTINGS max_table_size_to_drop` on `TRUNCATE` are read per query: with the value 1 the statement is refused, with 0 it runs.
-  3. `system.parts.partition` for a `toDate` key, the default of `max_partitions_per_insert_block`, and the `system.storage_policies` and `system.tables` columns the disk query uses.
+  3. `system.parts.partition` for a `toDate` key, and the default of `max_partitions_per_insert_block`.
   4. On the cluster, as PMM's ClickHouse user: `clusterAllReplicas` with `skip_unavailable_shards = 1` returns the rows of the reachable replicas while one ClickHouse pod is scaled down, and is allowed under the chart's hardening (`remote_url_allow_hosts`, `charts/pmm-ha/templates/clickhouse-cluster.yaml:169-182`). A `DROP PARTITION` and a `TRUNCATE` on one replica reach the others. With one ClickHouse pod down, record what a `DROP PARTITION` in the `Replicated` database does within the cleaner's 10 s statement timeout: DDL there waits up to `distributed_ddl_task_timeout` for every replica, so a drop may still be queued when the call times out; if so, the cleaner counts a drop as done only once its partition is gone from `system.parts`, and doesn't queue it again meanwhile.
 
   If point 1 or 2 fails, tell the roadmap owner: D42 changes. If point 4 fails, the cleaner opens one connection per host in `PMM_CLICKHOUSE_NODES` instead, as qan-api2's `openNodes` does (`qan-api2/pmmdb.go:60-80`), and skips a host that doesn't answer.
@@ -703,18 +684,18 @@ These inputs and conditions are implied by the spec but no task naturally tests 
       day := func(d int) time.Time { return today.AddDate(0, 0, -d) }
       gb := uint64(1 << 30)
       logs := func(id string, d int, bytes uint64) Partition { return Partition{Table: "logs", Signal: SignalLogs, ID: id, Day: day(d), Bytes: bytes} }
-      base := CleanupInput{DiskTotal: 100 * gb, DiskFree: 80 * gb, LogsRetentionDays: 7, TracesRetentionDays: 7,
-          MaxDiskGB: 10, WatermarkPercent: 80, Today: today}
+      traces := func(id string, d int, bytes uint64) Partition { return Partition{Table: "traces", Signal: SignalTraces, ID: id, Day: day(d), Bytes: bytes} }
+      base := CleanupInput{LogsRetentionDays: 7, TracesRetentionDays: 7, MaxDiskGB: 10, Today: today}
       with := func(f func(*CleanupInput)) CleanupInput { in := base; f(&in); return in }
 
       for name, tc := range map[string]struct {
-          in     CleanupInput
-          drop   []string
-          pause  bool
-          resume bool
-          over   bool
-          reason string
+          in   CleanupInput
+          drop []string
+          over bool
       }{
+          "within retention and under the cap drops nothing": {
+              in: with(func(in *CleanupInput) { in.Partitions = []Partition{logs("d6", 6, 4*gb), logs("today", 0, 4*gb)} }),
+          },
           "retention lowered drops old partitions": {
               in: with(func(in *CleanupInput) {
                   in.LogsRetentionDays = 3
@@ -725,96 +706,49 @@ These inputs and conditions are implied by the spec but no task naturally tests 
           "traces use their own retention": {
               in: with(func(in *CleanupInput) {
                   in.TracesRetentionDays = 3
-                  in.Partitions = []Partition{logs("l", 5, 1), {Table: "traces", Signal: SignalTraces, ID: "t", Day: day(5), Bytes: 1}}
+                  in.Partitions = []Partition{logs("l", 5, 1), traces("t", 5, 1)}
               }),
               drop: []string{"t"},
           },
-          "cap drops oldest first, never today": {
-              in:   with(func(in *CleanupInput) { in.Partitions = []Partition{logs("old", 4, 6*gb), logs("today", 0, 6*gb)} }),
-              drop: []string{"old"},
-          },
           "tomorrow's partition stays, a later one is dropped": {
               in: with(func(in *CleanupInput) {
-                  in.Partitions = []Partition{logs("old", 4, 6*gb), logs("tomorrow", -1, 6*gb), logs("later", -2, 1)}
+                  in.Partitions = []Partition{logs("tomorrow", -1, 1), logs("later", -2, 1)}
               }),
-              drop: []string{"later", "old"},
+              drop: []string{"later"},
           },
-          "the cap may drop the third day back, not the second": {
-              in:   with(func(in *CleanupInput) { in.Partitions = []Partition{logs("d3", 3, 6*gb), logs("d2", 2, 6*gb), logs("today", 0, 1*gb)} }),
-              drop: []string{"d3"},
-          },
-          "the cap keeps the last three days, alerts and does not pause": {
+          "the cap counts what retention left": {
               in: with(func(in *CleanupInput) {
-                  in.Partitions = []Partition{logs("d5", 5, 1*gb), logs("d2", 2, 6*gb), logs("d1", 1, 6*gb), logs("today", 0, 1*gb)}
+                  in.LogsRetentionDays = 3
+                  in.Partitions = []Partition{logs("d5", 5, 8*gb), logs("d2", 2, 4*gb), logs("today", 0, 4*gb)}
               }),
               drop: []string{"d5"},
+          },
+          "the cap drops the oldest first and stops under it": {
+              in: with(func(in *CleanupInput) {
+                  in.Partitions = []Partition{logs("d4", 4, 6*gb), logs("d2", 2, 6*gb), logs("today", 0, 1*gb)}
+              }),
+              drop: []string{"d4"},
+          },
+          "the cap drops yesterday when it must": {
+              in:   with(func(in *CleanupInput) { in.Partitions = []Partition{logs("d1", 1, 6*gb), logs("today", 0, 6*gb)} }),
+              drop: []string{"d1"},
+          },
+          "on the same day the larger partition goes first, across tables": {
+              in: with(func(in *CleanupInput) {
+                  in.Partitions = []Partition{logs("l3", 3, 2*gb), traces("t3", 3, 9*gb), logs("today", 0, 1*gb)}
+              }),
+              drop: []string{"t3"},
+          },
+          "the cap keeps today's and tomorrow's partitions and alerts": {
+              in: with(func(in *CleanupInput) {
+                  in.Partitions = []Partition{logs("d1", 1, 3*gb), logs("today", 0, 8*gb), logs("tomorrow", -1, 3*gb)}
+              }),
+              drop: []string{"d1"},
               over: true,
           },
-          "watermark drops only as many as needed": {
-              in: with(func(in *CleanupInput) {
-                  in.DiskTotal, in.DiskFree = 10*gb, 1*gb
-                  in.Partitions = []Partition{logs("d3", 3, 1*gb), logs("d2", 2, 1*gb), logs("d1", 1, 1*gb)}
-              }),
-              drop: []string{"d3"},
-          },
-          "disk full of other data drops nothing and pauses": {
-              in: with(func(in *CleanupInput) {
-                  in.DiskTotal, in.DiskFree = 100*gb, 5*gb
-                  in.Partitions = []Partition{logs("d2", 2, 2*gb), logs("today", 0, 1*gb)}
-              }),
-              pause:  true,
-              reason: "the disk is full of other data",
-          },
-          "watermark with no margin drops nothing and pauses": {
-              in: with(func(in *CleanupInput) {
-                  in.DiskTotal, in.DiskFree = 10*gb, 1*gb
-                  in.Partitions = []Partition{logs("d1", 1, 1*gb)}
-              }),
-              pause:  true,
-              reason: "the disk is full of other data",
-          },
-          "logs over the cap that fill the disk pause with their own reason": {
-              in: with(func(in *CleanupInput) {
-                  in.DiskTotal, in.DiskFree = 20*gb, 1*gb
-                  in.Partitions = []Partition{logs("today", 0, 12*gb)}
-              }),
-              pause:  true,
-              over:   true,
-              reason: "logs over max_disk_gb fill the disk",
-          },
-          "no disk numbers does nothing": {
-              in: with(func(in *CleanupInput) {
-                  in.DiskTotal, in.DiskFree, in.LogsRetentionDays = 0, 0, 3
-                  in.Partitions = []Partition{logs("a", 5, 1)}
-              }),
-              reason: "ClickHouse reports no disk for the logs table",
-          },
-          "space an earlier drop has not freed is not counted twice": {
-              in: with(func(in *CleanupInput) {
-                  in.DiskTotal, in.DiskFree, in.PendingBytes = 10*gb, 1*gb, 2*gb
-                  in.Partitions = []Partition{logs("d1", 1, 1*gb)}
-              }),
-          },
-          "paused for the watermark drops down to 90 % of it and resumes": {
-              in: with(func(in *CleanupInput) {
-                  in.Paused, in.DiskFree, in.MaxDiskGB = true, 20*gb, 100
-                  in.Partitions = []Partition{logs("d3", 3, 10*gb), logs("d2", 2, 10*gb), logs("today", 0, 1*gb)}
-              }),
-              drop:   []string{"d3"},
-              resume: true,
-          },
-          "paused and well under limits resumes": {
-              in: with(func(in *CleanupInput) {
-                  in.Paused, in.DiskFree = true, 90*gb
-                  in.Partitions = []Partition{logs("today", 0, 1*gb)}
-              }),
-              resume: true,
-          },
-          "paused for other data stays paused until the disk is under 90 % of the watermark": {
-              in: with(func(in *CleanupInput) {
-                  in.Paused, in.DiskFree = true, 25*gb
-                  in.Partitions = []Partition{logs("today", 0, 1*gb)}
-              }),
+          "today alone over the cap alerts and drops nothing": {
+              in:   with(func(in *CleanupInput) { in.Partitions = []Partition{logs("today", 0, 12*gb)} }),
+              over: true,
           },
       } {
           t.Run(name, func(t *testing.T) {
@@ -824,37 +758,27 @@ These inputs and conditions are implied by the spec but no task naturally tests 
                   ids = append(ids, d.ID)
               }
               assert.Equal(t, tc.drop, ids)
-              assert.Equal(t, tc.pause, p.Pause)
-              assert.Equal(t, tc.resume, p.Resume)
               assert.Equal(t, tc.over, p.OverCap)
-              assert.Equal(t, tc.reason, p.Reason)
           })
       }
   }
   ```
-  In "keeps the last three days" `d2` and `d1` are inside the three days, so 13 GB stay over the cap of 10. In "no margin" dropping `d1` would leave 80 %, not under 72 %. In "paused for the watermark" the threshold is 72 %: 80 % used, dropping both older days would reach 60 %, well under it, so it drops `d3` and stops at 70 %, which also resumes; without the 90 % rule nothing is dropped and it stays paused. In "not counted twice" 2 GB are on their way out, so the disk counts as 70 % used.
+  In "the cap counts what retention left" retention drops `d5`, which leaves 8 GB, under the cap of 10, so `d2` stays. In "oldest first" dropping `d4` leaves 7 GB, so `d2` stays. In "yesterday" 12 GB are over the cap and `d1` is the only partition before today. In "larger first" `l3` and `t3` are both 3 days old; dropping the 9 GB `t3` leaves 3 GB, so `l3` stays. In "keeps today's and tomorrow's" dropping `d1` leaves 11 GB: the plan alerts and stops; without the rule that spares today, the cap would drop today's 8 GB next, the oldest left. In "today alone" nothing is dated before today, so nothing is dropped and the plan alerts.
 
   In `cleaner_test.go`, with `go-sqlmock` for both databases:
-  - `TestCleanerDropsWithSizeLimitOff`: one partition past retention; the only write statement is exactly `ALTER TABLE otel.logs DROP PARTITION ID '20261001' SETTINGS max_partition_size_to_drop = 0`.
-  - `TestCleanerUsesFullestReplica`: a cluster name is set; the parts and disks queries read through `clusterAllReplicas('pmmdb', …)` with `skip_unavailable_shards = 1`; two hosts answer, at 50 % and 85 % used, each with enough droppable logs to get under the 80 % watermark → a drop. `system.clusters` lists three replicas, so `pmm_managed_otel_cleaner_unreachable_replicas` is 1.
+  - `TestCleanerDropsWithSizeLimitOff`: one partition past retention; the only write statement is exactly `ALTER TABLE otel.logs DROP PARTITION ID '20261001' SETTINGS max_partition_size_to_drop = 0`, and `pmm_managed_otel_dropped_partitions_total{reason="retention"}` is 1.
+  - `TestCleanerUsesLargestReplicaSize`: a cluster name is set; the parts query reads through `clusterAllReplicas('pmmdb', system.parts)` with `skip_unavailable_shards = 1`; `SELECT today()` returns 2026-10-10; with `max_disk_gb` 10, two hosts report partition `20261009` at 4 GB and 12 GB and today's at 1 GB. The cleaner takes 12 GB, drops `20261009`, and counts it under `reason="cap"`. `system.clusters` lists three replicas, so `pmm_managed_otel_cleaner_unreachable_replicas` is 1.
   - `TestCleanerNeverTouchesOtherTables`: the parts query binds exactly `dataTables`; a partition with the id `all` is ignored; no statement names another database or `otel_schema_migrations`.
-  - `TestCleanerWritesPause`: a plan that pauses runs `SELECT settings FROM settings FOR UPDATE` and one `UPDATE settings` whose JSON has `"ingest_paused":true` and the reason, inside one transaction. A plan with `OverCap` and no pause writes nothing to the settings row and sets `pmm_managed_otel_over_cap` to 1; when `Run` returns, the gauge is 0.
-  - In Task 6b's tests, `TestReconcileSetsPausedGauge`: a settings row with `ingest_paused` true sets `pmm_managed_otel_ingest_paused` to 1, and the next row without it to 0.
-
-  In `managed/models/settings_helpers_test.go`:
-  - `TestSettingsWritersLockTheRow` (`go-sqlmock`): `UpdateSettings`, `SetOtelIngestPaused` and `SetPMMServerID` each read with `SELECT settings FROM settings FOR UPDATE`. A plain `SELECT settings FROM settings` in any of them fails the test.
-  - `TestSetOtelIngestPausedKeepsOtherSettings` (`go-sqlmock`): the row holds a retention of 3 days; after `SetOtelIngestPaused(tx, true, "x")` the saved JSON still has it.
-  - `TestUpdateSettingsClearsPauseWhenALimitIsRaised` (`go-sqlmock`): the row holds a pause and `disk_watermark_percent` 80. A change to 85 saves `"ingest_paused":false` and an empty reason; a change to 75, a change of `max_disk_gb`, and a change of the retention only, save the pause as it was.
-  - In `TestSettings`, the subtest "a pause survives a concurrent settings change": one transaction calls `SetOtelIngestPaused(true, "x")` and stays open; a second, in a goroutine, calls `UpdateSettings` with a retention change; the test waits until `pg_locks` shows a lock that is not granted, commits the first, waits for the second, and reads the row: the pause and the retention change are both stored. Row locking is PostgreSQL's behaviour, so this one needs the database.
+  - `TestCleanerReportsOverCap`: a pass whose only partition is today's, at 12 GB with `max_disk_gb` 10, drops nothing, writes nothing to PostgreSQL, and sets `pmm_managed_otel_over_cap` to 1; when `Run` returns, the gauge is 0.
 
   In `contract_test.go`, `TestContractCleaner`, on the real ClickHouse with sqlmock for PostgreSQL: insert rows into three daily partitions of a `NewContractDB` database, run one cleaner pass with a retention of 1 day, and assert the two old partitions are gone and today's is left. Then run `Purge` and assert the table is empty.
-- [ ] **Step 3: Run them.** `cd managed && go test ./services/otel/ ./models/ -run 'PlanCleanup|Cleaner|Settings'`. Expected: FAIL.
-- [ ] **Step 4: Implement** `PlanCleanup` and the `Cleaner` (queries, drops, the settings write, metrics), the locking reads, and register the leader service.
+- [ ] **Step 3: Run them.** `cd managed && go test ./services/otel/ -run 'PlanCleanup|Cleaner'`. Expected: FAIL.
+- [ ] **Step 4: Implement** `PlanCleanup` and the `Cleaner` (queries, drops, metrics), and register the leader service.
 - [ ] **Step 5: Run them again.** Same command, then `make prepare-pr`, then the contract workflow. Expected: PASS.
 - [ ] **Step 6: Commit.**
   ```bash
-  git add managed/services/otel managed/models managed/services/telemetry managed/cmd/pmm-managed/main.go
-  git commit -s -m "PMM-15571 Enforce OTEL retention, size cap and watermark"
+  git add managed/services/otel managed/cmd/pmm-managed/main.go
+  git commit -s -m "PMM-15571 Enforce OTEL retention and size cap"
   ```
 
 ### Task 11: pmm-ha chart (percona/percona-helm-charts)
@@ -864,8 +788,8 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `charts/pmm-ha/templates/clickhouse-otel-secret.yaml`
   - `charts/pmm-ha/tests/otel_test.yaml`
 - Modify:
-  - `charts/pmm-ha/values.yaml`: `otel.logsRetentionDays`, `otel.maxDiskGB` and `otel.diskWatermarkPercent`, with no defaults (D67); `otel.enabled` with no default, and `clickhouse.otel.writer` / `clickhouse.otel.reader`, each with `user` and `password`, like `clickhouse.datasource`. Extend the `offlineRender` description (:344-378).
-  - `charts/pmm-ha/templates/_helpers.tpl`: user and password helpers that copy `pmm.clickhouse.datasourceUser` and `pmm.clickhouse.datasourcePassword`; the two password files in `pmm.passwordFiles.keys` (:1434-1448) when `offlineRender.enabled` and `otel.enabled: true`; range checks of the three `otel.*` settings; and checks in `pmm.offlineRender.validate` (:148-159).
+  - `charts/pmm-ha/values.yaml`: `otel.logsRetentionDays` and `otel.maxDiskGB`, with no defaults (D67); `otel.enabled` with no default, and `clickhouse.otel.writer` / `clickhouse.otel.reader`, each with `user` and `password`, like `clickhouse.datasource`. Extend the `offlineRender` description (:344-378).
+  - `charts/pmm-ha/templates/_helpers.tpl`: user and password helpers that copy `pmm.clickhouse.datasourceUser` and `pmm.clickhouse.datasourcePassword`; the two password files in `pmm.passwordFiles.keys` (:1434-1448) when `offlineRender.enabled` and `otel.enabled: true`; range checks of the two `otel.*` settings; and checks in `pmm.offlineRender.validate` (:148-159).
   - `charts/pmm-ha/templates/clickhouse-cluster.yaml`: a `users.d/pmm-otel-users.xml` drop-in next to the data source user's (:117-150), the two user-name checks (:8-12), the shards check (:13-16), and the ClickHouse container's `env` (:227-235).
   - `charts/pmm-ha/templates/statefulset.yaml`: `PMM_ENABLE_OTEL`, the `PMM_OTEL_*` settings and the `PMM_CLICKHOUSE_OTEL_*` entries next to the data source ones (:352-377), the two `_FILE` variables next to the others (:228-244), and the password files: in the projected `pmm-secrets` volume (:586-620) with `secret.usePasswordFiles`, otherwise a volume of the chart-managed secret mounted at `/etc/pmm-otel`.
   - `charts/pmm-ha/templates/_helpers.tpl`: `PMM_CLICKHOUSE_OTEL_DATABASE`, default `otel`, in the backup job's env next to `PMM_CLICKHOUSE_DATABASE` (:968-969 at `ab0566a`).
@@ -884,7 +808,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - **Without `offlineRender`:** the drop-in is always rendered, so OTEL can be turned on in Settings with no chart change (ADR-25). The passwords follow the data source password exactly: the value if set, else the one in the chart-managed secret `<fullname>-clickhouse-otel` read back with `lookup`, else `randAlphaNum 32` memoised on `.Values`. The secret holds the four `PMM_CLICKHOUSE_OTEL_*` keys; the drop-in holds the SHA-256 of each password; PMM Server takes the user names from it as variables and the passwords as files, as above.
   - **With `offlineRender.enabled`:** the chart never calls `lookup` and renders no Secret, so nothing may be generated: a new hash on every Argo CD sync would lock the collector out. The drop-in, the ClickHouse container's `env` and PMM Server's entries are rendered only when `otel.enabled` is `true`. The passwords are then the keys `PMM_CLICKHOUSE_OTEL_WRITER_PASSWORD` and `PMM_CLICKHOUSE_OTEL_READER_PASSWORD` of `secret.name`; the drop-in reads them with `<password from_env="…"/>`, as the data source user does (:131-134); PMM Server gets the same two keys as above, and the user names come from values. A password in values is refused. Without `otel.enabled: true` the users don't exist; if an Admin turns OTEL on in Settings anyway, `GET /v1/otel/status` says the writer can't insert (Task 9).
   - **`PMM_ENABLE_OTEL`:** rendered only when `otel.enabled` is set, as `"true"` or `"false"`. With no value the chart renders nothing, so a chart upgrade can't turn OTEL on (ADR-25). With `offlineRender.enabled` and no `otel.enabled: true`, it is rendered as `"false"`: the OTEL users don't exist then, and a new install whose image turns OTEL on by default (`OtelOnForNewInstalls`, ADR-25) would otherwise fill every queue behind a 502.
-  - **Settings** (D67): `otel.logsRetentionDays`, `otel.maxDiskGB` and `otel.diskWatermarkPercent` render `PMM_OTEL_LOGS_RETENTION_DAYS`, `PMM_OTEL_MAX_DISK_GB` and `PMM_OTEL_DISK_WATERMARK_PERCENT` when set. The render checks the API's ranges (1–365, ≥ 1, 50–95): `pmm-managed-init` would refuse an out-of-range value at start and every PMM pod would crash-loop. HA refuses retention changes at runtime and drives retention from the chart (`_helpers.tpl:1216-1241`, `managed/services/server/server.go:590-610`), so these are how a GitOps install sets them. The README recommends `otel.diskWatermarkPercent: 75`, below the 80 % PVC alert the chart documents (`docs/SIZING.md:180`), so the cleaner acts before that alert fires; it isn't a default, because a rendered variable locks the setting. When `clickhouse.storage.size` is in `Gi`, the render fails if `otel.maxDiskGB` is above that size times the watermark (80 % when unset): `max_disk_gb` applies on each ClickHouse replica, and each replica has one such volume.
+  - **Settings** (D67): `otel.logsRetentionDays` and `otel.maxDiskGB` render `PMM_OTEL_LOGS_RETENTION_DAYS` and `PMM_OTEL_MAX_DISK_GB` when set. The render checks the API's ranges (1–365, ≥ 1): `pmm-managed-init` would refuse an out-of-range value at start and every PMM pod would crash-loop. HA refuses retention changes at runtime and drives retention from the chart (`_helpers.tpl:1216-1241`, `managed/services/server/server.go:590-610`), so these are how a GitOps install sets them. When `clickhouse.storage.size` is in `Gi`, the render fails if `otel.maxDiskGB` is above 80 % of that size, the PVC alert the chart documents (`docs/SIZING.md:180`): `max_disk_gb` applies on each ClickHouse replica, each replica has one such volume, and nothing else stops log ingest when it fills (D69).
   - **Shards:** the render fails when `otel.enabled` is `true` and `clickhouse.cluster.shards` is above 1, as it does for backups (:13-16): `logs` is not a distributed table, so each shard would hold a part of the logs.
 
 - [ ] **Step 1: Write the failing tests** (`charts/pmm-ha/tests/otel_test.yaml`, helm-unittest, in the style of `tests/clickhouse-user_test.yaml` and `tests/offline-render_test.yaml`):
@@ -892,7 +816,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `image.tag: 3-dev-latest` and `image.tag: 3.12.0`: the same entries as with the default tag;
   - `secret.usePasswordFiles: true`: the projected `pmm-secrets` volume has `clickhouse-otel-writer-password` and `clickhouse-otel-reader-password` from the chart-managed secret, the two `_FILE` variables point there, and there is no `/etc/pmm-otel` mount;
   - `offlineRender.enabled` and `secret.usePasswordFiles: true` without `otel.enabled`: the projected volume has no OTEL item;
-  - `otel.logsRetentionDays: 400` and `otel.diskWatermarkPercent: 99` each fail the render;
+  - `otel.logsRetentionDays: 400` and `otel.maxDiskGB: 0` each fail the render;
   - an existing `<fullname>-clickhouse-otel` secret (through `kubernetesProvider`): the drop-in's hash is the SHA-256 of the stored password;
   - `otel.enabled: false` renders `PMM_ENABLE_OTEL` as `"false"`, and `true` as `"true"`;
   - `pmmEnv.PMM_CLICKHOUSE_OTEL_DATABASE: logs2` puts `` `logs2`.`logs` `` in both grants; `a;b` fails the render;
@@ -900,14 +824,13 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   - `offlineRender.enabled` with `otel.enabled: true`: no chart-managed secret; the drop-in uses `from_env` for both users; the ClickHouse container has both variables from `secret.name`; the StatefulSet takes the user names from values and no password entry of its own (the `envFrom` of `secret.name` carries them); with `secret.usePasswordFiles: true` as well, the projected volume has the two files from `secret.name`'s keys and the two `_FILE` variables point at them;
   - `offlineRender.enabled` with `clickhouse.otel.writer.password` set fails the render;
   - `otel.enabled: true` with `clickhouse.cluster.shards: 2` fails the render.
-  - `otel.maxDiskGB: 30` renders `PMM_OTEL_MAX_DISK_GB` as `"30"`; with `clickhouse.storage.size: 20Gi` it fails the render; without `otel.diskWatermarkPercent` and `otel.logsRetentionDays` there is no `PMM_OTEL_DISK_WATERMARK_PERCENT` and no `PMM_OTEL_LOGS_RETENTION_DAYS`.
+  - `otel.maxDiskGB: 30` renders `PMM_OTEL_MAX_DISK_GB` as `"30"`; with `clickhouse.storage.size: 20Gi` it fails the render; without `otel.logsRetentionDays` there is no `PMM_OTEL_LOGS_RETENTION_DAYS`.
   - In `tests/pmm-backup-unit.sh`, next to the `ch_one_pmm` cases (:3971-3989): a restore drops and creates both `pmm` and `otel` on each of three pods, with one UUID per database and different UUIDs for the two; `PMM_CLICKHOUSE_OTEL_DATABASE=logs2` recreates `logs2` and never `otel`.
 - [ ] **Step 2: Run them.** `helm unittest charts/pmm-ha -f 'tests/otel_test.yaml'` and `bash charts/pmm-ha/tests/pmm-backup-unit.sh`. Expected: FAIL.
 - [ ] **Step 3: Implement** the values, the helpers, the secret, the drop-in, the env entries, the checks and the restore of both databases. In the README:
   - OTEL needs `clickhouse.cluster.shards: 1`;
-  - size the ClickHouse volume (`clickhouse.storage.size`, 50Gi by default, which also holds Query Analytics and ClickHouse's own `system.*_log` tables) against `otel.maxDiskGB`, which applies on each replica, and set the OTEL settings through the chart, because they are locked in the UI once set;
+  - size `otel.maxDiskGB` to the ClickHouse volume (`clickhouse.storage.size`, 50Gi by default, which also holds Query Analytics and ClickHouse's own `system.*_log` tables), below the chart's 80 % disk alert: it applies on each replica, and nothing pauses log ingest when the volume fills (D69). Set the OTEL settings through the chart, because they are locked in the UI once set;
   - with `offlineRender.enabled`: upgrade the image to 3.13.0 or newer, then add the two keys to the secret, then set `otel.enabled: true`. Without `secret.usePasswordFiles` every key of the secret reaches PMM Server as a variable, and an older image logs it with its value; and the keys must exist before ClickHouse rolls;
-  - set `otel.diskWatermarkPercent: 75`, below the chart's 80 % disk alert;
   - the new secret, in the table of chart-managed secrets.
   - each PMM pod keeps its own server queue on its `/srv`; scaling `replicas` down or losing a pod's PVC loses what that pod's queue still held, and its node, collector and log-source rows stay until removed;
   - which logs pmm-ha collects: each PMM pod's own files in `/srv/logs`, through its pmm-agent; not ClickHouse's, which go to an emptyDir in the ClickHouse pod (`templates/clickhouse-cluster.yaml:237-241`), and not PMM's PostgreSQL's, which runs under its operator; the pmm-client StatefulSet monitors remote services only, which get no log source.
@@ -935,7 +858,7 @@ Each part goes into the PR of the task it documents (D36).
 - [ ] **Step 1: Write the section page.** It covers what plan 01 ships:
   - what the Technical Preview is, and how to turn it on and off: Settings, `PMM_ENABLE_OTEL`, the Helm value `otel.enabled`;
   - the default: off after an upgrade, and for new installs whatever `OtelOnForNewInstalls` is at 3.13.0 code freeze (ADR-25);
-  - retention, the size cap and the watermark; that the cap keeps the last three days and only alerts; when ingest pauses, including "the disk is full of other data", which in pmm-ha is most often ClickHouse's own `system.*_log` tables (`docs/SIZING.md` in the chart) and is fixed with their TTLs, and how it resumes; Purge deletes what is stored, not what is still queued;
+  - retention and the size cap (D69): the cap drops the oldest days first, never today's, so a flood can evict older days down to today; when today's logs alone exceed it, an alert fires and ingest goes on. Nothing pauses log ingest when the disk fills, as for QAN and VictoriaMetrics, so size `max_disk_gb` to the volume and leave room for the rest of it, which in pmm-ha includes ClickHouse's own `system.*_log` tables (`docs/SIZING.md` in the chart). Purge deletes what is stored, not what is still queued;
   - delivery is at least once: nothing is lost across restarts and while ClickHouse is unreachable for less than the queues hold, a batch ClickHouse rejects is dropped and counted, and a retry can store a line twice (D31, D41, D48). If D41's fallback applied, say what a hard kill can lose. Say that retries stop after an hour, so a batch is dropped when ClickHouse accepts connections but keeps failing inserts that long, when it flaps, or when pmm-managed is down during the outage (D59);
   - a record whose time is more than a day ahead is stored at the time PMM Server received it (D42), and one older than the retention is dropped and counted (D55); a line with no time of its own is stored at the time the node read it (D49);
   - redaction is best-effort: what it masks and what it doesn't, from Task 8's corpus;
