@@ -4,7 +4,7 @@
 
 **Goal:** Collect database, OS, application and PMM Server logs, and later traces, through OpenTelemetry Collectors, and store them in ClickHouse next to QAN. The work follows epic [PMM-15567](https://perconadev.atlassian.net/browse/PMM-15567).
 
-**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D70: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`, D55–D68 from the review of 2026-12-18, against `main` at `c15d6f6c88`, and D69 and D70 from the product owner's decisions of 2026-12-20. If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20, ADR-23, ADR-24 (the D12 API path), ADR-25, ADR-26 or ADR-28, re-plan the tasks that decision lists under "Blocks". The spec's open questions (§8) list what they are asked to decide together.
+**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D73: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`, D55–D68 from the review of 2026-12-18, against `main` at `c15d6f6c88`, and D69 to D73 from the product owner's decisions of 2026-12-20. If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20, ADR-23, ADR-24 (the D12 API path), ADR-25, ADR-26 or ADR-28, re-plan the tasks that decision lists under "Blocks". The spec's open questions (§8) list what they are asked to decide together.
 
 ---
 
@@ -294,12 +294,12 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - the server exporter batches up to 10,000 records or 5 s, after the disk queue, and it retries a batch without a time limit, so no batch is dropped for age (D41, D70); the queue is 1 GiB on PMM Server's `/srv`, independent of `max_disk_gb` (D66);
   - client sending queue on disk, 1024 MiB by default;
   - retention 7 d; `max_disk_gb` 10, provisional until PMM-15592.
-- **Supply chain:** the collector is built with OCB from pinned versions, with only these components:
-  - receivers `filelog`, `journald`, `otlp`;
+- **Supply chain:** the collector is built with OCB from pinned versions, each module at the version v0.167.0 pairs it with (plan 01, Task 1; D73), with only these components:
+  - receivers `file_log`, `journald`, `otlp`;
   - processors `resource`, `memory_limiter`, `transform`, `filter` (D55), `redaction` (D57), `probabilistic_sampler`, `tail_sampling`; `batch`, which ADR-09 also lists, is built in only if plan 01, Task 1's spike shows the exporter can't batch after the queue (D41);
-  - exporters `otlphttp`, `clickhouse`;
+  - exporters `otlp_http`, `clickhouse`;
   - extension `file_storage`;
-  - config providers: `file` only (D39).
+  - config providers: `file` only, which is also the default scheme (`conf_resolver`), so escaping every rendered string as `$$` is the only guard against a `${/path}` file read (D39, D73).
   No AGPL dependencies.
 - **Contract tests** need the real collector or a real ClickHouse. They are named `TestContract…` and skip when their variable is unset. `.github/workflows/otelcol.yml` builds the collector with `build/otelcol/build.sh`, sets `PMM_OTEL_CONTRACT_BINARY` and `PMM_OTEL_CONTRACT_CLICKHOUSE` (an admin DSN, `clickhouse://default:clickhouse@127.0.0.1:19000/default`), runs `-run '^TestContract'`, and fails on any skipped test. That job has no shared `otel` database and no built-in `otel_*` user: every test gets its own through `oteltest.NewContractDB(t)` (package `managed/services/otel/oteltest`, plan 01), which migrates a database with a random name, creates a writer and a reader with the shipped profiles and grants, and exposes `AdminDSN`, `WriterDSN`, `ReaderDSN` and `Database`. Plans 02, 05, 06 and 08 add their packages to the workflow. The collector's version is pinned in `build/otelcol/manifest.yaml` and `build/otelcol/build.sh` only.
 - **Database name:** no SQL and no query builder writes `otel.` literally; the name comes from `--clickhouse-otel-name` (D46).

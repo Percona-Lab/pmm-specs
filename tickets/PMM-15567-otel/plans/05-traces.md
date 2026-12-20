@@ -137,7 +137,7 @@ The roadmap's constraints apply. In addition:
   - `managed/services/agents/otelcollector.go`
   - `agent/agents/otelcollector/render.go`:
     - an `otlp` receiver bound to `127.0.0.1`;
-    - a `traces` pipeline: `[otlp] → [memory_limiter, resource/pmm (upsert pmm.node_id, pmm.agent_id; delete pmm.service_id, pmm.service_name), probabilistic_sampler, tail_sampling (rate_limiting)] → [otlphttp]`, queued and batched the way plan 02's logs pipelines are (D41)
+    - a `traces` pipeline: `[otlp] → [memory_limiter, resource/pmm (upsert pmm.node_id, pmm.agent_id; delete pmm.service_id, pmm.service_name), probabilistic_sampler, tail_sampling (rate_limiting)] → [otlp_http]`, queued and batched the way plan 02's logs pipelines are (D41)
   - `version/features.go`: `OtelTracesSupportVersion`
   - `admin/commands/management/add_traces.go` and `remove_traces.go` (following plan 04's D9 outcome)
   - `admin/commands/list.go`: receiver ports and sampling
