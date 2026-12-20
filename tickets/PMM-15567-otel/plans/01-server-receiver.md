@@ -108,7 +108,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
     - core: `otlpreceiver` v1.73.0, and `otlphttpexporter` and `memorylimiterprocessor` v0.167.0.
   - `providers:` with `fileprovider` v1.73.0 only, and `conf_resolver: {default_uri_scheme: file}`: a file-only build doesn't start without it. With it, `--config=env:…` is refused, and `${/path}` in a config value reads that file, so escaping every rendered string as `$$` (Task 5; plan 02, Task 6) is the only guard against such a read.
   - `build.sh` runs, with `CGO_ENABLED=0` and `GOTOOLCHAIN=local`:
-    1. `go install go.opentelemetry.io/collector/cmd/builder@v<pinned builder version>`
+    1. `go install go.opentelemetry.io/collector/cmd/builder@v0.167.0`
     2. `builder --config manifest.yaml --skip-compilation`, in `build/otelcol`
     3. `go build -trimpath -ldflags='-s -w' -o <repository root>/_build/otelcol .`
   - `build-client-binary` calls it inside the existing rpmbuild container and copies `_build/otelcol` into the tarball's `tools/`. Add `otelcol` to the `pt-*|nomad` case in `install_tarball`, and to the RPM and DEB file lists.
