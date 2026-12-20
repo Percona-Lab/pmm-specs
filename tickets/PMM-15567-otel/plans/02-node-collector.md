@@ -873,22 +873,25 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   git commit -s -m "PMM-15571 Report OTEL usage in telemetry"
   ```
 
-### Task 10b: journald in the pmm-client Docker image
+### Task 10b: A data volume in the pmm-client Docker image
 
 **Files:**
 - Modify:
-  - `build/docker/client/Dockerfile.el9`. The `builder` stage (`FROM redhat/ubi9`, :1) installs `systemd`. Copy `/usr/bin/journalctl` and the shared libraries `ldd` lists for it into the `micro` stage (:31), the same way the image already copies the CA trust store (:81-82). Create `/usr/local/percona/pmm/data`, owned by the image's user (uid 1002), so a new named volume mounted there takes that owner.
-  - `documentation/`, in this PR (D36): the `docker run` flags, which are `-v /var/log/journal:/var/log/journal:ro -v /run/log/journal:/run/log/journal:ro -v /etc/machine-id:/etc/machine-id:ro --group-add <host systemd-journal gid>`, plus a read-only mount of each database log directory, and a named volume for the collector's checkpoints and disk queue, `-v pmm-client-data:/usr/local/percona/pmm/data`, next to the existing `pmm-client-config` volume (`documentation/docs/install-pmm/install-pmm-client/docker.md:81`, `:112`, `:204`). Without it, recreating the container, an image upgrade included, loses up to 1 GiB of queued records and every checkpoint: file sources then skip what was written while the container was down (D31). Also list what each Percona operator's pmm-client sidecar must mount, this volume included (PMM-15577).
+  - `build/docker/client/Dockerfile.el9`. After the copy of `/usr/local/percona/pmm` (:85-86), create `/usr/local/percona/pmm/data` owned by the image's user (uid 1002) and group 0, mode 0775: `install -d -o pmm-agent -g 0 -m 0775 /usr/local/percona/pmm/data`. A new named volume mounted there takes that owner and mode, and an arbitrary UID in group 0, as OpenShift runs it, can write it. The image ships no `journalctl` (D72): files copied from the builder stage carry no RPM metadata, so Trivy can't see their CVEs.
+  - `documentation/`, in this PR (D36): the `docker run` flags, which are a read-only mount of each database log directory and a named volume for the collector's checkpoints and disk queue, `-v pmm-client-data:/usr/local/percona/pmm/data`, next to the existing `pmm-client-config` volume (`documentation/docs/install-pmm/install-pmm-client/docker.md:81`, `:112`, `:204`). Without it, recreating the container, an image upgrade included, loses up to 1 GiB of queued records and every checkpoint: file sources then skip what was written while the container was down (D31). The page also says that journald collection needs the packaged pmm-client (RPM or DEB) on the host: in a pmm-client container a journald source reports that `journalctl` isn't available. Also list what each Percona operator's pmm-client sidecar must mount, this volume included (PMM-15577).
 
 **Interfaces:**
-- Consumes `JournalctlAvailable` in `RenderInput` (Task 6), which the supervisor sets in `otelRenderInput()` (Task 7), and `AddLogSource` (Task 3b).
+- Consumes `AddLogSource` (Task 3b). In the container, a journald source takes Task 6's `JOURNALD_UNAVAILABLE` path, because `otelRenderInput()` (Task 7) finds no `journalctl`.
 
-- [ ] **Step 1: Write the failing check.** Run `docker run --rm --entrypoint /usr/bin/journalctl percona/pmm-client:<fb-tag> --version`. Expected: FAIL, the file is missing.
+- [ ] **Step 1: Write the failing check.** Run `docker run --rm --entrypoint stat percona/pmm-client:<fb-tag> -c '%u %g %a' /usr/local/percona/pmm/data`. Expected: FAIL, the directory is missing.
 - [ ] **Step 2: Implement** the Dockerfile change.
-- [ ] **Step 3: Run the check again.** Expected: a version is printed. Then on a CHAOS VM, run the container with the documented mounts and with `sshd.service` in `log-sources.allowed-journald-units`. Add a journald source through the API, because `pmm-admin add logs` belongs to plan 04, Task 1 and comes later: `POST /v1/otel/log-sources` with that pmm-agent's id, the journald kind and `units: ["sshd.service"]`. Expect `LOG_SOURCE_STATE_COLLECTING`, and rows in `otel.logs`, within 1 minute (PMM-15577 AC). Then recreate the container with the same volumes while ClickHouse is stopped: after ClickHouse starts, the lines written before the recreate are in `otel.logs` once each.
-- [ ] **Step 4: Record** the image size change in the PR description.
-- [ ] **Step 5: Commit.**
+- [ ] **Step 3: Run the check again.** Expected: `1002 0 775`. Then:
+  - `docker run --rm --user 12345:0 -v pmm-client-data-test:/usr/local/percona/pmm/data --entrypoint touch percona/pmm-client:<fb-tag> /usr/local/percona/pmm/data/x` on a new volume succeeds.
+  - On a CHAOS VM, run the container with the documented mounts: a database's log directory, read-only, in `log-sources.allowed-paths`, and the `pmm-client-data` volume. Add a file source for that log through the API, because `pmm-admin add logs` belongs to plan 04, Task 1 and comes later: `POST /v1/otel/log-sources` with that pmm-agent's id, the file kind and the log's path. Expect `LOG_SOURCE_STATE_COLLECTING`, and rows in `otel.logs`, within 1 minute (PMM-15577 AC).
+  - A journald source added the same way reports `LOG_SOURCE_STATE_JOURNALD_UNAVAILABLE`.
+  - Stop ClickHouse, append lines to the log, and recreate the container with the same volumes: after ClickHouse starts, those lines are in `otel.logs` once each.
+- [ ] **Step 4: Commit.**
   ```bash
   git add build/docker/client/Dockerfile.el9 documentation
-  git commit -s -m "PMM-15577 Add journalctl to the pmm-client image"
+  git commit -s -m "PMM-15577 Add a data dir to the pmm-client image"
   ```
