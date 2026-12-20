@@ -11,7 +11,7 @@
 **Tech Stack:** React, MUI, `@percona/peak-ui`, react-hook-form with zod, TanStack Query, Vitest; Grafana dashboards JSON; Go (pmm-managed alert templates).
 
 **Spec:**
-- [analysis](../spec.md): §6.4, decisions D7, D26, D36 and D69;
+- [analysis](../spec.md): §6.4, decisions D7, D26, D36, D69 and D70;
 - ADR-23 and ADR-25;
 - PMM-15574 (UI), PMM-15593 (dashboard, alerts);
 - the [roadmap](00-roadmap.md) for the shared names.
@@ -245,7 +245,7 @@ Needs plan 04, Task 3 (`CollectDefaultLogs`, `DiscoverLogSources`).
 
   Check each metric name against the pinned collector's `/metrics` on a Feature Build before you commit. The server collector's job carries `instance` and no `node_name`, like Nomad's (`managed/services/victoriametrics/scrape_configs.go:110-121`): the panels and the first two templates copy `instance` into `node_name` for it with `label_replace`, like `clickhouse_down.yml`.
 - **Templates**, each named `pmm_<file name without .yml>`, with exactly the annotations `summary` and `description` (the loader's rule, `service.go:233-241`):
-  - dropping records: `sum by (node_name)(increase(otelcol_exporter_send_failed_log_records_total[10m])) > 0`, severity warning;
+  - dropping records: `sum by (node_name)(increase(otelcol_exporter_send_failed_log_records_total[10m])) > 0`, severity warning. Both collectors retry without a time limit (D41, D70), so a batch ClickHouse refuses stays queued; this fires for it only if the metric counts failed attempts, which plan 01, Task 1, Step 1, point 7 records [I]. The queue-full alert and `GetStatus`'s refused inserts cover it either way, and the description names both;
   - queue full: `max by (node_name)(otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.9 for 5m`, severity warning;
   - logs over the cap (D69): `max(pmm_managed_otel_over_cap) == 1 for 10m`, severity warning; its description says that today's logs alone exceed `max_disk_gb`, that ingest goes on and nothing stops it before the disk fills, and to raise `max_disk_gb` within the volume or find the noisy node in the status card's top senders;
   - logs dropped before their retention for the cap (D69): `sum(increase(pmm_managed_otel_dropped_partitions_total{reason="cap"}[1h])) > 0` (plan 01, Task 10), severity warning.
