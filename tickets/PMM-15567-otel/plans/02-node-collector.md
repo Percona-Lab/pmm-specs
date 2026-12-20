@@ -136,11 +136,11 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `managed/services/otel/presets/validate_test.go`
   - `managed/services/otel/presets/testdata/<name>/input.log`
   - `managed/services/otel/presets/testdata/<name>/expected.json`
-  - `build/otelcol/presettest/go.mod`: a **separate module** that requires `github.com/open-telemetry/opentelemetry-collector-contrib/pkg/stanza` at the version pinned in `build/otelcol/manifest.yaml` (plan 01, Task 1)
+  - `build/otelcol/presettest/go.mod`: a **separate module** that requires `github.com/open-telemetry/opentelemetry-collector-contrib/pkg/stanza` at the version in `build/otelcol/go.mod`, the module generated from the manifest (plan 01, Task 1)
   - `build/otelcol/presettest/main_test.go`
 - Modify: `.github/workflows/otelcol.yml` (plan 01, Task 1):
   - add `utils/logoperators/**` to its path triggers (`managed/services/otel/**` is there already);
-  - run `go test ./...` in `build/otelcol/presettest`, and check that its stanza version equals the one in `build/otelcol/manifest.yaml`;
+  - run `go test ./...` in `build/otelcol/presettest`, and check that its stanza version equals the one in `build/otelcol/go.mod`;
   - after the binary is built, run `go test -count=1 -v -run '^TestContract' ./managed/services/otel/presets/` with `PMM_OTEL_CONTRACT_BINARY` set to it, and fail on a `--- SKIP` line.
 
 **Interfaces:**

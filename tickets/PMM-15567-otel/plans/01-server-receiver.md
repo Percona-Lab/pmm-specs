@@ -62,10 +62,12 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 - Create:
   - `build/otelcol/manifest.yaml`
   - `build/otelcol/build.sh`
+  - the module OCB generates from the manifest, committed: `build/otelcol/go.mod`, `go.sum`, `components.go` and `main*.go`
   - `build/otelcol/expected-components.txt`
   - `build/otelcol/check-components.sh`
   - `.github/workflows/otelcol.yml`
 - Modify:
+  - `.github/dependabot.yml`: a `gomod` entry for `/build/otelcol`, daily like the root one
   - `build/scripts/build-client-binary` (~:71, :135-136, :169-170)
   - `build/scripts/install_tarball` (~:83-90, the `pt-*|nomad` case)
   - `build/packages/rpm/client/pmm-client.spec` (~:113 and `%files`, ~:212)
@@ -74,7 +76,7 @@ These inputs and conditions are implied by the spec but no task naturally tests 
 
 **Interfaces:**
 - Produces `/usr/local/percona/pmm/tools/otelcol` on every client package, and on the server image through the tarball.
-- `build/otelcol/build.sh` is the one recipe for the binary: it installs the builder at the version pinned in the script, runs it on `manifest.yaml`, which pins each module (Step 4), and leaves the binary in `./_build/otelcol`. It sets `GOTOOLCHAIN=local`, so the binary's standard library is the build image's Go. `build-client-binary` and the CI workflow both call it, so CI tests the binary that ships.
+- `build/otelcol/build.sh` is the one recipe for the binary: it installs the builder at the version pinned in the script, runs it with `--skip-compilation` on `manifest.yaml`, which pins each module (Step 4), and builds the module it generates in `build/otelcol` into `_build/otelcol` at the repository root. It sets `GOTOOLCHAIN=local`, so the binary's standard library is the build image's Go. `build-client-binary` and the CI workflow both call it, so CI tests the binary that ships.
 
 - [ ] **Step 1: Spike: pick the collector release and check what the design assumes [I].** Use v0.167.0 (D56), the release the review of 2026-12-18 checked, with the module versions of Step 4 (D73). Check each point below and write the result in the PR description. Point 1 needs a build with OCB; the others can use the upstream `otelcol-contrib` binary of that release and the qan-api2 test ClickHouse (`cd qan-api2 && make start-clickhouse`). Tasks 5 and 8 rely on them, and Task 8 turns points 3–7 into CI tests.
   1. A build with only the `file` provider and `conf_resolver: {default_uri_scheme: file}` loads `--config=<path>` and refuses `--config=env:FOO`; without `conf_resolver` it doesn't start ("DefaultScheme not found in providers list"). `otelcol components` prints `file_log` and `otlp_http`; `filelog` and `otlphttp` are deprecated aliases that log a warning at start. A build of v0.167.0 showed this (D39, D73); repeat it on the pinned build.
@@ -99,19 +101,29 @@ These inputs and conditions are implied by the spec but no task naturally tests 
   It exits non-zero on any difference. There is no `batch` processor: both collectors batch in the exporter, after the disk queue (D41).
 - [ ] **Step 3: Run it against the prototype's `otelcol-contrib` 0.148.0.** Expected: FAIL, with hundreds of extra components.
 - [ ] **Step 4: Write `manifest.yaml` and `build.sh`.**
-  - `dist.name: otelcol`, `dist.output_path: ./_build`.
+  - `dist.name: otelcol`, `dist.module: github.com/percona/pmm/build/otelcol`, `dist.output_path: .`: the generated `go.mod`, `go.sum` and Go files land next to the manifest and are committed (D74). It is a module of its own, so PMM's `go.mod` gains none of the collector's dependencies.
   - One `gomod:` line per component above. The modules of v0.167.0 are not all at one version (D73):
     - contrib: `transformprocessor` v1.6.0, which uses `pkg/ottl` v1.6.0; `filelogreceiver`, `journaldreceiver`, `filterprocessor`, `redactionprocessor`, `resourceprocessor`, `probabilisticsamplerprocessor`, `tailsamplingprocessor`, `clickhouseexporter` and `filestorage` v0.167.0;
     - core: `otlpreceiver` v1.73.0, and `otlphttpexporter` and `memorylimiterprocessor` v0.167.0.
   - `providers:` with `fileprovider` v1.73.0 only, and `conf_resolver: {default_uri_scheme: file}`: a file-only build doesn't start without it. With it, `--config=env:…` is refused, and `${/path}` in a config value reads that file, so escaping every rendered string as `$$` (Task 5; plan 02, Task 6) is the only guard against such a read.
   - `build.sh` runs, with `CGO_ENABLED=0` and `GOTOOLCHAIN=local`:
     1. `go install go.opentelemetry.io/collector/cmd/builder@v<pinned builder version>`
-    2. `builder --config build/otelcol/manifest.yaml`
+    2. `builder --config manifest.yaml --skip-compilation`, in `build/otelcol`
+    3. `go build -trimpath -ldflags='-s -w' -o <repository root>/_build/otelcol .`
   - `build-client-binary` calls it inside the existing rpmbuild container and copies `_build/otelcol` into the tarball's `tools/`. Add `otelcol` to the `pt-*|nomad` case in `install_tarball`, and to the RPM and DEB file lists.
-- [ ] **Step 5: Add CI.** `.github/workflows/otelcol.yml` runs on pull requests and on pushes to `main` that change `build/otelcol/**`, `managed/services/otel/**`, `qan-api2/migrations/**`, `qan-api2/Makefile`, `build/ansible/roles/clickhouse/files/users.d/**`, `utils/logpatterns/**` or the workflow itself. It runs `build/otelcol/build.sh` for amd64 and then `check-components.sh`. Expected: PASS. Record the binary size in the PR description (PMM-15577 AC). Tasks 5 and 8 add steps to this workflow.
+- [ ] **Step 5: Add CI.** `.github/workflows/otelcol.yml` runs on pull requests and on pushes to `main` that change `build/otelcol/**`, `managed/services/otel/**`, `qan-api2/migrations/**`, `qan-api2/Makefile`, `build/ansible/roles/clickhouse/files/users.d/**`, `utils/logpatterns/**` or the workflow itself. It also runs weekly (`schedule`), so a CVE published after a merge fails it. With the Go version of the rpmbuild image, so the scans see the standard library that ships, it runs (D74):
+  1. `build/otelcol/build.sh` for amd64;
+  2. `git diff --exit-code build/otelcol`: the committed module is what the manifest generates;
+  3. `build/otelcol/check-components.sh _build/otelcol`;
+  4. `govulncheck -C build/otelcol ./...` and `govulncheck -mode=binary _build/otelcol`, at a pinned govulncheck version; a finding in code the binary calls fails the job;
+  5. `trivy rootfs --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 _build/otelcol`, at a pinned Trivy version.
+
+  Expected: PASS; at review time a v0.167.0 build had no finding in govulncheck, source or binary mode, or in Trivy 0.77.0. Record the binary size in the PR description (PMM-15577 AC). Tasks 5 and 8 add steps to this workflow.
+
+  How a finding is fixed: the pinned release is bumped every PMM release, with Step 1's checks and the contract tests run again. In between, a `replaces:` line in the manifest pins the fixed version of a transitive module, and the module is regenerated. A Dependabot PR on `build/otelcol` fails step 2 by design: it names the module to fix, and the fix goes into the manifest.
 - [ ] **Step 6: Commit.**
   ```bash
-  git add build/otelcol build/scripts build/packages .github/workflows/otelcol.yml
+  git add build/otelcol build/scripts build/packages .github/workflows/otelcol.yml .github/dependabot.yml
   git commit -s -m "PMM-15577 Build otelcol with OCB from pinned source"
   ```
 
