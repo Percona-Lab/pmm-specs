@@ -56,7 +56,7 @@ On the integration branch the first value also admits a released pmm-agent of th
 6. **A list question that gets no answer.** Expected: asked again on the same stream with a growing pause until answered or the stream ends, asked again after any start that got no answer, and asked once more when the deadline of a start it could not yet judge has passed, so that no `pending` record waits for the next reconnect. Tests: `TestCheckRetriesUntilAnswered`, `TestCheckAfterUnansweredStart`, `TestCheckRunsAgainAfterStartDeadline`, `TestCheckRequestDuringCheck` ([Task 7](#task-7-the-check-with-pmm-agent)).
 7. **A caller asks about its open runs by id.** Expected: `ListRuns` with `run_ids` returns exactly those records, in any state, and an id that does not exist is absent from the answer. No call waits and there is no cursor ([ADR-10](../adr/ADR-10-api-shape.md)). Test: `TestListRunsByIDs` ([Task 8](#task-8-stoprun-listruns-getrunlogs-listrunfiles-readrunfile)).
 8. **The second token.** Expected: 403 without it, with a wrong one, and with one of another length; the comparison is constant-time; the gateway forwards the header. Tests: `TestScriptsToken` ([Task 4](#task-4-who-may-call)), `TestScriptsTokenRequired` ([Task 11](#task-11-api-tests-the-component-guides-and-the-pr), T12).
-9. **No internal token.** Expected: on all three paths where `ResolveExtensions` returns none, an authenticated caller gets exactly what an unknown path gives it, and pmm-managed logs an error. Tests: `TestTokenSource`, `TestScriptsAbsentWithoutToken`, `TestScriptsTokenFromResolveExtensions` ([Task 4](#task-4-who-may-call)).
+9. **No token for PMM Extensions.** Expected: on all three paths where `ResolveExtensions` returns none, an authenticated caller gets exactly what an unknown path gives it, and pmm-managed logs an error. Tests: `TestTokenSource`, `TestScriptsAbsentWithoutToken`, `TestScriptsTokenFromResolveExtensions` ([Task 4](#task-4-who-may-call)).
 10. **`connected` and `responsive` in HA and under load.** Expected: `connected` is the replica's own registry, the lookup a start uses; `responsive` turns false only after 30 s with nothing received, and not while pmm-managed's own loop holds the receiver. Tests: `TestScriptHostConnected`, `TestResponsive` ([Task 9](#task-9-listhosts)).
 11. **A NUL byte in `command`, a file name, or an `env` name or value.** Expected: `InvalidArgument`. PostgreSQL refuses a NUL in `JSONB`, and the record is written before pmm-agent's own check, so without this the caller would get an internal error for a request that is invalid. Test: `TestStartRunRefusesNUL` ([Task 5](#task-5-startrun-and-getrun)).
 12. **Stored output.** Expected: one run stores at most its `max_output_bytes`; all runs together are held to 1 GiB by the cleaner, from the oldest finished run; open runs' output is never deleted, and a pass ends when no finished run has output left. Tests: `TestJobMessagesOutputCap` ([Task 6](#task-6-receiving-jobmessagesrequest)), `TestCleanerOutputBound` ([Task 10](#task-10-the-cleaner-and-the-runs-of-a-removed-pmm-agent)).
@@ -546,11 +546,11 @@ const (
 	scriptsTokenLabel  = "pmm-managed-scripts-token"
 )
 
-// TokenSource gives the expected token: HMAC-SHA256, hex, keyed with the internal token pmm-managed
+// TokenSource gives the expected token: HMAC-SHA256, hex, keyed with PMM Server's token, which pmm-managed
 // shares with PMM Extensions, over scriptsTokenLabel.
 type TokenSource struct { resolve func() (string, string); mu sync.Mutex; token []byte; l *logrus.Entry }
 
-// NewTokenSource returns nil when resolve gives no URL or no internal token at start-up.
+// NewTokenSource returns nil when resolve gives no URL or no token at start-up.
 func NewTokenSource(resolve func() (string, string), l *logrus.Entry) *TokenSource
 
 // Token returns the expected token.
@@ -559,26 +559,26 @@ func (s *TokenSource) Token() ([]byte, error)
 // check answers codes.PermissionDenied unless the header carries the expected token.
 func (s *TokenSource) check(ctx context.Context) error
 
-// ScriptsToken returns hex(HMAC-SHA256(key: internalToken, message: scriptsTokenLabel)).
-func ScriptsToken(internalToken string) string
+// ScriptsToken returns hex(HMAC-SHA256(key: pmmServerToken, message: scriptsTokenLabel)).
+func ScriptsToken(pmmServerToken string) string
 
 func UnaryTokenInterceptor(s *TokenSource) grpc.UnaryServerInterceptor
 func StreamTokenInterceptor(s *TokenSource) grpc.StreamServerInterceptor
 func IncomingHeaderMatcher(key string) (string, bool)
 ```
 
-  - **The key** is the internal token pmm-managed and PMM Extensions already share: exactly what `om.ResolveExtensions` returns (`managed/services/om/extensions_connection.go:42-67`) [V], from the flags `--extensions-url` [`PMM_EXTENSIONS_URL`] and `--extensions-token` [`PMM_EXTENSIONS_TOKEN`] (`main.go:743-746`) [V]. One rule covers both ways the token is configured:
-    - the side-car (`env.ExtensionsEnabled()`, no URL): the token derived from its `SECRET_KEY`, unless `PMM_EXTENSIONS_TOKEN` is set (`:56-58`) [V];
+  - **The key** is PMM Server's token, which pmm-managed and PMM Extensions already share: exactly what `om.ResolveExtensions` returns (`managed/services/om/extensions_connection.go:42-67`) [V], from the flags `--extensions-url` [`PMM_EXTENSIONS_URL`] and `--extensions-token` [`PMM_EXTENSIONS_TOKEN`] (`main.go:743-746`) [V]. One rule covers both ways the token is configured:
+    - the side-car (`env.ExtensionsEnabled()`, no URL): the token derived from its `SECRET_KEY`, unless `PMM_EXTENSIONS_TOKEN` is set (`:56-58`) [V]; [PMM-15911](https://perconadev.atlassian.net/browse/PMM-15911) derives it under the label `extensions-pmm-server-token` (`:37`, `:69-81` at percona/pmm `2bd7372837`) [V];
     - with a URL set, as in PMM HA or with an external PostgreSQL: `PMM_EXTENSIONS_TOKEN` as given (`:43-49`) [V].
 
     The message is the label `pmm-managed-scripts-token` in every case. `ResolveExtensions` does not change. `scripts` may not import `om` (package boundaries, below), so `main.go` passes `resolve` as a closure over `om.ResolveExtensions(*extensionsURLF, *extensionsTokenF, …)`.
-  - **No internal token: the API is off.** `ResolveExtensions` gives no usable token on three paths: PMM Extensions not enabled, where it returns no URL (`:51-52`); its `SECRET_KEY` unreadable (`:61-64`); and a URL with no `PMM_EXTENSIONS_TOKEN` (`:43-49`) [V]. On all three, `NewTokenSource` returns nil, pmm-managed logs an error at start-up naming the path, and the service is not registered on gRPC or on the gateway. An empty token never becomes a key.
-  - **HA and an external PostgreSQL.** There the side-car's secret file is not published (`build/ansible/roles/extensions/files/extensions-secrets:146-149`) [V], and the internal token comes from `PMM_EXTENSIONS_TOKEN`, set to the same value on every replica ([ADR-09](../adr/ADR-09-who-may-start-a-run.md), [ADR-13](../adr/ADR-13-high-availability.md)).
+  - **No token for PMM Extensions: the API is off.** `ResolveExtensions` gives no usable token on three paths: PMM Extensions not enabled, where it returns no URL (`:51-52`); its `SECRET_KEY` unreadable (`:61-64`); and a URL with no `PMM_EXTENSIONS_TOKEN` (`:43-49`) [V]. On all three, `NewTokenSource` returns nil, pmm-managed logs an error at start-up naming the path, and the service is not registered on gRPC or on the gateway. An empty token never becomes a key.
+  - **HA and an external PostgreSQL.** There the side-car's secret file is not published (`build/ansible/roles/extensions/files/extensions-secrets:146-149`) [V], and PMM Server's token comes from `PMM_EXTENSIONS_TOKEN`, set to the same value on every replica ([ADR-09](../adr/ADR-09-who-may-start-a-run.md), [ADR-13](../adr/ADR-13-high-availability.md)).
   - **Rotation.** The token is derived at start-up on both sides. A change of the secret needs a restart of pmm-managed and of PMM Extensions; until both have restarted, calls get 403. [Task 11](#task-11-api-tests-the-component-guides-and-the-pr) Step 5 puts this in `managed/AGENTS.md`.
   - `check` reads the header from incoming metadata and compares its value, as the hex text it is sent in, with `crypto/subtle.ConstantTimeCompare`. A missing, empty or different value is `codes.PermissionDenied` (HTTP 403 through `runtime.HTTPStatusFromCode`, `utils/errors/errors.go:100`) [V]. The message names neither the expected value nor its length.
   - **The gateway drops the header today.** `runHTTP1Server` builds its mux without `WithIncomingHeaderMatcher` (`main.go:415-419`) [V], and grpc-gateway's default forwards only its list of permanent headers and `Grpc-Metadata-*` (`runtime/mux.go:156-164`, `runtime/context.go:334-360` in v2.30.0) [V for v2.30.0, I for the pinned v2.33.0]. `IncomingHeaderMatcher` maps `X-Pmm-Scripts-Token` to metadata `x-pmm-scripts-token` and defers to `runtime.DefaultHeaderMatcher` for every other key, so no other header changes. It is passed to `NewServeMux` in every case.
   - The interceptors act on methods under `/scripts.v1beta1.` only. They go into both chains in `runGRPCServer` after `interceptors.UnaryAdd`/`Stream` and before `UnaryServiceEnabledInterceptor`, so a call without the token gets 403 before any validation detail.
-- **"As if it did not exist"** ([spec §9.1](../spec.md#91-who-can-start-a-run) rule 3). The rule is about what an authenticated caller gets: nginx's `auth_request` answers first, and a path with no rule needs the Grafana server admin (`auth_server.go:615-620`) [V]. For a caller that passes `auth_request` on both paths, an unknown path gets HTTP 404, `codes.NotFound`, "Endpoint not found: <path>, http method: <method>" from `PMMRoutingErrorHandler` (`utils/errors/errors.go:147-161`) [V]; with no internal token, `/v1/scripts/…` reaches no handler and gets the same answer.
+- **"As if it did not exist"** ([spec §9.1](../spec.md#91-who-can-start-a-run) rule 3). The rule is about what an authenticated caller gets: nginx's `auth_request` answers first, and a path with no rule needs the Grafana server admin (`auth_server.go:615-620`) [V]. For a caller that passes `auth_request` on both paths, an unknown path gets HTTP 404, `codes.NotFound`, "Endpoint not found: <path>, http method: <method>" from `PMMRoutingErrorHandler` (`utils/errors/errors.go:147-161`) [V]; with no token for PMM Extensions, `/v1/scripts/…` reaches no handler and gets the same answer.
 - **The server type** (`scripts.go`), modeled on `HAServer` (`managed/services/ha/ha.go:25-37`) [V]:
 
 ```go
@@ -610,12 +610,12 @@ const (
 - [ ] **Step 2: Write the failing tests:**
   - `TestResolveRule` gains `GET /v1/scripts/hosts`, `POST /v1/scripts/runs`, `POST /v1/scripts/runs/r1:stop`, `GET /v1/scripts/runs/r1/files/out.txt` and `POST /scripts.v1beta1.ScriptsService/StartRun` → `admin`.
   - `TestScriptsToken` (`token_test.go`), with a `resolve` stub returning `("http://x", "it1")`: the header `ScriptsToken("it1")` → the handler runs. No header, an empty one, one byte changed, a prefix of the right value, `it1` itself, and a token derived from `it1` under another label → `PermissionDenied`, and the handler does not run. A method outside `/scripts.v1beta1.` without a token → the handler runs.
-  - `TestScriptsTokenValue`: `ScriptsToken` of a fixed internal token equals a fixed hex value computed in the test with `crypto/hmac`, so [plan 04](04-extensions-executor.md) can copy the vector.
+  - `TestScriptsTokenValue`: `ScriptsToken` of a fixed token equals a fixed hex value computed in the test with `crypto/hmac`, so [plan 04](04-extensions-executor.md) can copy the vector.
   - `TestTokenSource`: `resolve` returning `("", "")`, `("", "t1")`, `("http://x", "")` and `("http://pmm-extensions:9000", "")` → nil, and one error logged each; `("http://x", "it1")` → the token is `ScriptsToken("it1")`.
   - `TestIncomingHeaderMatcher`: `X-PMM-Scripts-Token` in any case → `x-pmm-scripts-token, true`; `Authorization` → as `runtime.DefaultHeaderMatcher`; `X-Other` → `"", false`.
   - `TestScriptsAbsentWithoutToken` (`gateway_test.go`): a gateway mux built as `runHTTP1Server` builds it, without the scripts handler registered; `GET /v1/scripts/hosts` and `POST /v1/scripts/runs` give the same status and body as `GET /v1/nosuchapi` and `POST /v1/nosuchapi`; `GET /v1/ha/status` is unaffected.
   - `TestScriptsTokenThroughGateway` (`gateway_test.go`): an in-process gRPC server with the interceptor and the gateway with the matcher; `GET /v1/scripts/hosts` with the header reaches the server (`Unimplemented` until [Task 9](#task-9-listhosts)), without it → 403.
-  - `TestScriptsTokenFromResolveExtensions` (`main_test.go`, `t.Setenv`, so not parallel): `PMM_ENABLE_EXTENSIONS=1`, `PMM_DEV_EXTENSIONS_SECRETS_DIR` at a `t.TempDir()` holding a `SECRET_KEY`, and `resolve` bound as `main.go` binds it → `Token()` equals the value the test computes itself: the scripts token of the internal token that `ResolveExtensions` returns for that `SECRET_KEY`. `PMM_ENABLE_EXTENSIONS` unset → `NewTokenSource` is nil.
+  - `TestScriptsTokenFromResolveExtensions` (`main_test.go`, `t.Setenv`, so not parallel): `PMM_ENABLE_EXTENSIONS=1`, `PMM_DEV_EXTENSIONS_SECRETS_DIR` at a `t.TempDir()` holding a `SECRET_KEY`, and `resolve` bound as `main.go` binds it → `Token()` equals the value the test computes itself: the scripts token of the token that `ResolveExtensions` returns for that `SECRET_KEY`, PMM Server's token derived under `extensions-pmm-server-token`. `PMM_ENABLE_EXTENSIONS` unset → `NewTokenSource` is nil.
 - [ ] **Step 3: Run** `cd managed && go test -race -p 1 -run 'TestResolveRule|TestNextPrefix' ./services/grafana/` and `go test -race -p 1 ./services/scripts/ ./cmd/pmm-managed/` → FAIL. Other tests of `services/grafana` need a live Grafana; run only these two there.
 - [ ] **Step 4: Implement** the rules, `TokenSource`, `ScriptsToken`, the interceptors and the matcher. Then wire `main.go`:
   - next to the `ResolveExtensions` call (`:1162`), `scripts.NewTokenSource(func() (string, string) { return om.ResolveExtensions(*extensionsURLF, *extensionsTokenF, …) }, …)`;
@@ -1046,7 +1046,7 @@ func addScriptRunsCleaner(leader leaderServices, c *scripts.Cleaner)
 - Every run id is a new `uuid.NewString()`.
 
 - [ ] **Step 1: Write the tests.** Each cleans up after itself (`api-tests/AGENTS.md`, Do) [V]; runs need no cleanup, as retention removes them.
-  - `TestScriptsTokenRequired` (T12): `ListHosts` and `StartRun` as Admin with no token, with a wrong token, and with the internal token itself → 403; with the token → 200.
+  - `TestScriptsTokenRequired` (T12): `ListHosts` and `StartRun` as Admin with no token, with a wrong token, and with PMM Server's token itself → 403; with the token → 200.
   - `TestRunSucceeds`: `files: [run.sh]` printing 1,000 numbered lines to stdout and one to stderr, then writing `result.json` to `$PMM_RUN_OUTPUT_DIR`; `command: ["/bin/sh", "run.sh"]` → `succeeded`, `exit_code` 0; `GetRunLogs` read to `end` holds every line once, in order, on its stream; `ListRunFiles` lists `result.json`; `ReadRunFile` returns its content.
   - `TestStartRunSameID`: two `StartRun` calls with one `run_id` → the same record; the script, which appends a line to a file in `/tmp` named after the id, ran once.
   - `TestRunFileModes`: two files, `mode` 0 and `0700`, and a script that prints `stat -c %a` of each → `600` and `700`; a file with `mode` `0644` → 400.

@@ -214,7 +214,7 @@
 **Steps:**
 - Run it on the integration branch after [plans 05](05-switch-over.md) and [07](07-remove-nomad.md) are merged into it, so it covers the side-car wiring and the code that ships.
 - Cover at least the design review's list in [00](00-roadmap.md#plans-and-order), now against the code:
-  - who can start a run: nginx's `auth_request` rule for `/v1/scripts`, and the rule for `/scripts.v1beta1.` that nginx does not expose; the second token, its derivation from the internal token, its constant-time compare, the 403; the API with no internal token ([ADR-09](../adr/ADR-09-who-may-start-a-run.md));
+  - who can start a run: nginx's `auth_request` rule for `/v1/scripts`, and the rule for `/scripts.v1beta1.` that nginx does not expose; the second token, its derivation from PMM Server's token, its constant-time compare, the 403; the API with no token for PMM Extensions ([ADR-09](../adr/ADR-09-who-may-start-a-run.md));
   - which user a run gets: pmm-agent's own, with `HOME` from the host's user database, and no way for a request to name another ([ADR-07](../adr/ADR-07-run-as-user.md));
   - what a run may be told to do: the command list, the refused environment names (`PMM_RUN_*`, `LD_*`, `PATH`), file modes (owner bits only), and the limits and where each is enforced ([spec §6.2](../spec.md#62-what-a-run-is), [00](00-roadmap.md#limits));
   - where secrets travel and rest: `env` values and `files` content through pmm-managed's memory, the run directory's mode and the removal of its files at the end of a run, log redaction on both sides with whole messages logged at debug level, a run's output and file bytes hidden there too, and what `script_runs` stores ([spec §6.6](../spec.md#66-records-and-retention));
@@ -222,7 +222,7 @@
   - acceptance of a message only from the pmm-agent a run was sent to ([spec §6.3](../spec.md#63-delivery-of-output-and-results));
   - what a stop and the sweep reach: the unit's line, `oom_score_adj`, the end-of-run kill by the mark, the start-up sweep and its limit to this pmm-agent's own runs (only after a life that left run directories, by their run ids, older processes only, the pidfd, the time budget), and the documented limit for a child that leaves its session and clears its environment ([ADR-06](../adr/ADR-06-stop-and-containment.md));
   - the host switch `scripts.enabled`: off by default, read only from the host's own flags, environment and file, never set by the server; and how pmm-managed sets it for PMM Server's own pmm-agent ([spec §9.1](../spec.md#91-who-can-start-a-run));
-  - the side-car: where the service-account token and the internal token come from, and that neither reaches a supervised program's environment ([plan 05 Task 3](05-switch-over.md#task-3-side-car-wiring-pmm-endpoint-token-and-the-second-token)).
+  - the side-car: where the service-account token and PMM Server's token come from, and that neither reaches a supervised program's environment ([plan 05 Task 3](05-switch-over.md#task-3-side-car-wiring-pmm-endpoint-token-and-the-second-token)).
 - Close or accept every finding in writing before [Task 10](#task-10-release-gate). A code finding is fixed on its own branch from the integration branch, with a PR into it, and re-checked by the reviewer; a design finding first changes the spec or an ADR through a pmm-specs PR.
 
 ### Task 10: Release gate
