@@ -558,8 +558,8 @@ Deadlines: the platform fails a running operation at its deadline and keeps its 
 Every PBM step lives in a new PMM Extensions app, `om_backup` (D1): install, upgrade, repair and uninstall of PBM, configuration apply, backup, restore, delete, resync and the command-line reads. `om_bootstrap` stays about MongoDB.
 - It follows `om_dbops`: the step contract, dispatch and executor adapter come from `shared/om`.
 - The PBM output parser lives in `shared/om/pbm`, where the scans of PMM-16145 put it [I: draft pull requests]; `om_backup` extends it there.
-- The file-serving code that `om_bootstrap` and `om_dbops` each keep moves to `shared/om`, with backup as its third user.
-- The package repository setup per OS that `pbm.install` needs, now in `om_bootstrap`, moves to `shared/om` too: one app importing another's code would cross a boundary.
+- Backup adds the file serving to `shared/om` as new code, with backup as its first user: it writes a step's script, serves it to the executor, submits it through `exec-artifact` and removes it when the step ends. `om_bootstrap` and `om_dbops` keep their own copies for now, and move onto the shared code later.
+- The package repository setup per OS that `pbm.install` needs goes into `shared/om` the same way. `om_bootstrap` keeps its copy until it moves onto the shared one, so that no app imports another's code.
 - It has its own scratch folder and artifact type, so its secrets are cleaned up by its own rules.
 - It is not named `om_pbm`, which is the MongoDB user.
 
