@@ -8,7 +8,7 @@
 
 | Ticket | Role here | Pull requests |
 |---|---|---|
-| [PMM-15383](https://perconadev.atlassian.net/browse/PMM-15383) | This design | - |
+| [PMM-15383](https://perconadev.atlassian.net/browse/PMM-15383) | This design. Implementation starts on branch `PMM-15383-mongodb-backup` in percona/pmm and percona/pmm-extensions, cut from the top of the managed-clusters stack ([O11](spec.md#20-open-points-to-resolve)). No backup ticket is filed yet ([O12](spec.md#20-open-points-to-resolve)) | - |
 | [PMM-16145](https://perconadev.atlassian.net/browse/PMM-16145) | B0: PBM state in managed-cluster scans, the import report and Fleet. A child of PMM-15859 | [percona/pmm#6529](https://github.com/percona/pmm/pull/6529), [percona/pmm#6533](https://github.com/percona/pmm/pull/6533), [percona/pmm-extensions#1858](https://github.com/percona/pmm-extensions/pull/1858), drafts |
 | [PMM-15859](https://perconadev.atlassian.net/browse/PMM-15859) | Managed clusters: the platform backup runs on (spec §6) | drafts |
 | [PMM-15960](https://perconadev.atlassian.net/browse/PMM-15960) | Data model, projects and the settings registry | drafts |
@@ -18,9 +18,10 @@
 | [PMM-15956](https://perconadev.atlassian.net/browse/PMM-15956) | The lock seam for writers outside the operation model; backup's kinds take a `pbm_op` lock of their own instead (spec §10.3) | drafts |
 | [PMM-15957](https://perconadev.atlassian.net/browse/PMM-15957) | Install as a managed cluster; records the automation user | drafts |
 | [PMM-16016](https://perconadev.atlassian.net/browse/PMM-16016), [PMM-16017](https://perconadev.atlassian.net/browse/PMM-16017), [PMM-16004](https://perconadev.atlassian.net/browse/PMM-16004) | Import, release, uninstall, where backup adds its part (spec §13) | drafts |
-| [PMM-16079](https://perconadev.atlassian.net/browse/PMM-16079) | pmm-agent privilege eligibility; installing PBM needs it | drafts |
+| [PMM-16079](https://perconadev.atlassian.net/browse/PMM-16079) | pmm-agent privilege eligibility and the check-only `fix_elevation` kind; installing PBM needs root, dropping users does not | drafts |
 | [PMM-16065](https://perconadev.atlassian.net/browse/PMM-16065) | Arbiters without a service; PBM skips them | drafts |
 | [PMM-16130](https://perconadev.atlassian.net/browse/PMM-16130) | Deadlines per operation kind | drafts |
+| [PMM-16142](https://perconadev.atlassian.net/browse/PMM-16142) | Resume and Abandon of a failed import or release in the UI; backup's resumable kinds need the same | [percona/pmm#6528](https://github.com/percona/pmm/pull/6528) draft |
 | [PMM-15976](https://perconadev.atlassian.net/browse/PMM-15976) | Script runs in pmm-agent, the executor of every PBM step from PMM 3.14.0 | - |
 | [PMM-15814](https://perconadev.atlassian.net/browse/PMM-15814) | Point-in-time recovery on a physical base; linked from PMM-15383, covered by phase 2 (spec §17) | - |
 | [PMM-15871](https://perconadev.atlassian.net/browse/PMM-15871) to [PMM-15877](https://perconadev.atlassian.net/browse/PMM-15877) | An earlier phase plan for PBM in PMM. Its fate is part of open point O12 | - |
