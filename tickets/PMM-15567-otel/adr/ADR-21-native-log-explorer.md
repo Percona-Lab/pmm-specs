@@ -1,7 +1,7 @@
 # ADR-21: Native log explorer in the PMM UI
 
 - Status: Proposed
-- Date: 2026-10-11, revised 2026-12-13 (D43)
+- Date: 2026-10-11, revised 2026-12-13 (D43) and 2026-12-14
 - Tickets: PMM-15567, PMM-15576, PMM-15722
 
 ## Context
@@ -39,4 +39,4 @@ Option 3:
 
 - One read path that PMM controls: the place where LBAC (ADR-18) is enforced later, with no SQL from clients.
 - **The histogram uses `@mui/x-charts`**, which the app already depends on (version 9, PMM-15878). peak-ui has no stacked bar chart, so the page draws one with `@mui/x-charts` directly (D51), and the trace view reuses it.
-- It ships with the first OTEL release, 3.13.0 (D36), and is the only log UI, so it is on the release's critical path.
+- It ships with the first OTEL release, 3.14.0 (D36), and is the only log UI, so it is on the release's critical path.

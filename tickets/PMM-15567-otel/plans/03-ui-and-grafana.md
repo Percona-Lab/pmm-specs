@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Admins turn OTEL on and manage its settings, parser presets and log sources in Settings → OTEL. They see collector health and get alerts when records are dropped. It ships in 3.13.0 (D36). Logs are read in the native explorer (plan 08); there is no Grafana OTEL datasource or Logs dashboard (ADR-23), so this plan has no Task 5 or 6.
+**Goal:** Admins turn OTEL on and manage its settings, parser presets and log sources in Settings → OTEL. They see collector health and get alerts when records are dropped. It ships in 3.14.0 (D36). Logs are read in the native explorer (plan 08); there is no Grafana OTEL datasource or Logs dashboard (ADR-23), so this plan has no Task 5 or 6.
 
 **Architecture:**
 - **PMM UI** (`ui/apps/pmm`): a new Settings tab built on TanStack Query hooks over `/v1/otel/*` and `/v1/server/settings`.
@@ -11,7 +11,7 @@
 **Tech Stack:** React, MUI, `@percona/peak-ui`, react-hook-form with zod, TanStack Query, Vitest; Grafana dashboards JSON; Go (pmm-managed alert templates).
 
 **Spec:**
-- [analysis](../spec.md): §6.4, decisions D7, D26 and D36;
+- [analysis](../spec.md): §6.4, decisions D7, D26, D36, D69 and D70;
 - ADR-23 and ADR-25;
 - PMM-15574 (UI), PMM-15593 (dashboard, alerts);
 - the [roadmap](00-roadmap.md) for the shared names.
@@ -19,7 +19,7 @@
 **Depends on:**
 - plan 01 (settings, status, purge);
 - plan 02 (preset and source API, statuses, self-metrics);
-- Task 4b only: plan 04, Task 3 (`collection_requests` in `ListLogSourcesResponse`).
+- Tasks 4b and 4c only: plan 04, Task 3 (`collection_requests` in `ListLogSourcesResponse`, `CollectDefaultLogs` and `DiscoverLogSources`).
 
 **Code base:** re-checked against percona/pmm `main` at `5be40ed6d3`. Line numbers in references this check did not touch may still be off.
 
@@ -65,7 +65,7 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
 - [ ] **Step 1: Write the failing tests.**
   - In `useOtel.test.tsx`, following `useUpdates.test.tsx`: `useLogParserPresets` returns the mocked list, and `useRemoveLogParserPreset` calls `removeLogParserPreset('id1')` and invalidates `['otel:presets']` and `['otel:sources']`.
   - In `otel.wire.test.tsx`, following `pages/rta/overview/export/exportRtaQueriesToCsv.wire.test.tsx:64-73`: it sets `api.defaults.adapter` to return what the gateway puts on the wire, and reads through the hooks.
-    - `reads status as sent`: `{"collector_enabled": true, "disk_bytes": "10737418240", "disk_used_percent": 41.5, "ingest_paused_reason": ""}` gives `collectorEnabled === true` and `diskBytes === '10737418240'`, a string.
+    - `reads status as sent`: `{"collector_enabled": true, "disk_bytes": "10737418240", "last_error": ""}` gives `collectorEnabled === true` and `diskBytes === '10737418240'`, a string.
     - `reads source states by name`: `"state": "LOG_SOURCE_STATE_NOT_ALLOWED"` and `"state_reason"` arrive as `state` and `stateReason`.
     - `lists sources without collection requests`: a response with `log_sources` and no `collection_requests` gives `logSources`, and `collectionRequests` equal to `[]`.
     - `sends a source as the API names it`: `addLogSource({ nodeId: 'n1', kind: 'LOG_SOURCE_KIND_FILE', path: '/var/log/my app/журнал.log', presetName: 'json' })` puts `node_id`, `preset_name` and the path, character for character, in the body the adapter receives; `removeLogSources({ logSourceIds: ['id1'] })` sends `log_source_ids`; and `addLogParserPreset` reaches the adapter with `disableNotifications: true`.
@@ -89,12 +89,12 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
   - peak-ui `SwitchInput` with `name="collectorEnabled"`, the label "Collect logs with OpenTelemetry", and a caption that says it starts a collector on PMM Server and on every node that has log sources;
   - it is a form field like the others: it is saved with the form's Apply button (`SettingsSubmitButton`), as `AdvancedSettingsForm.tsx` saves its switches (`onSubmit` at :88-123);
   - on success the form resets to the saved values and `['otel:status']` is invalidated, so the status card shows the collector starting;
-  - on an error the form adds no toast: the axios interceptor already shows the response body's `message` (`api/api.interceptors.ts:49-68`). The form resets to the stored settings (`reset(toFormValues(settings))`), which puts the switch back;
+  - on an error the form adds no toast: the axios interceptor already shows the response body's `message` (`api/api.interceptors.ts:49-68`). That is also how a setting locked by its environment variable reads (`PMM_ENABLE_OTEL` and the two `PMM_OTEL_*` of D67), for example in pmm-ha, where the chart sets them. The form resets to the stored settings (`reset(toFormValues(settings))`), which puts the switch back;
   - the other fields stay editable while the switch is off.
-- The zod schema: `collectorEnabled` is a boolean, `logsRetentionDays` and `tracesRetentionDays` are integers 1–365, `maxDiskGb` is an integer ≥ 1, and `diskWatermarkPercent` an integer 50–95.
+- The zod schema: `collectorEnabled` is a boolean, `logsRetentionDays` and `tracesRetentionDays` are integers 1–365, and `maxDiskGb` is an integer ≥ 1.
 
   Submit sends only the changed fields under `otel`, so the partial update keeps everything else. `toFormValues` and `toPayload` live in `OtelSettingsForm.utils.ts`.
-- The status card reads `useOtelStatus` with a 10 s `refetchInterval` and shows whether OTEL is on (`collectorEnabled`) and whether the server collector runs (`collectorRunning`), `diskBytes` formatted from `Number(diskBytes)`, `diskUsedPercent`, a warning `Alert` with `ingestPausedReason` when paused, and an error `Alert` with `lastError` when it is set.
+- The status card reads `useOtelStatus` with a 10 s `refetchInterval` and shows whether OTEL is on (`collectorEnabled`) and whether the server collector runs (`collectorRunning`), `diskBytes` formatted from `Number(diskBytes)` against `maxDiskGb`, an error `Alert` with `lastError` when it is set, and the top senders of the last hour (`topSenders`: node name and record count), so an Admin sees which node fills the cap (D63). When `datasourceReadsLogs` is true, a warning `Alert` says that the Grafana ClickHouse datasource can read the logs and links to the grant list in the external ClickHouse docs (D64).
 
   Purge asks for confirmation (copy `ServiceNowDisconnect.tsx:71-97`) before calling `usePurgeOtel`.
 
@@ -104,7 +104,6 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
   - `submits only changed retention`: change logs retention to 3 and assert that `updateSettings` was called with `{ otel: { logsRetentionDays: 3 } }`.
   - `rejects retention 0`.
   - `shows env lock error and reverts`, in `OtelSettingsForm.wire.test.tsx`, which doesn't mock `api/settings`. As in `contexts/updates/updates.provider.test.tsx:14-19,66-72`, it imports `api/api.interceptors`, mocks `notistack`, and its adapter throws an `AxiosError` for the `PUT` (status 400, message "OTEL is configured via PMM_ENABLE_OTEL environment variable."). Switching the stored `true` off and applying calls `enqueueSnackbar` once, with that message, and the switch is on again.
-  - `shows paused reason`.
   - `formats disk bytes from a string`: `diskBytes: '10737418240'` shows as 10 GiB.
   - `purge requires confirmation`.
 - [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/settings/components/otel`. Expected: FAIL.
@@ -153,10 +152,11 @@ The UI adds and removes sources, and changes a source's preset through `AddLogSo
   - for a file: the path, with help text "Must be under an allowed path in pmm-agent.yaml on that node. By default those are the database packages' log directories; add other directories there first" (D38);
   - for journald: the units, as a comma list;
   - preset: only selectable presets, and only for files;
-  - owner: node, service or app. The service list is filtered to the chosen node, and the app name is free text.
+  - owner: node, service or app. The service list is filtered to the chosen node, and the app name is free text;
+  - time zone: optional, for file sources, an IANA name from `Intl.supportedValuesOf('timeZone')`; empty reads a time with no zone in the collector's zone (D62).
 
   Submit calls `addLogSource({ nodeId, … })`.
-- **Change preset** opens the same dialog with node, kind, path and owner shown read-only and only the preset editable. Submit calls `addLogSource` with the row's `pmmAgentId`, `kind`, `path`, owner and the new `presetName`.
+- **Change preset** opens the same dialog with node, kind, path and owner shown read-only and the preset and time zone editable. Submit calls `addLogSource` with the row's `pmmAgentId`, `kind`, `path`, owner, the new `presetName` and `timeZone`, which is sent even when empty, so clearing the field clears the zone.
 
 - [ ] **Step 1: Write the failing tests.**
   - `renders source state reason`: a row with state `LOG_SOURCE_STATE_NOT_ALLOWED` and the reason "path /opt/x is not under an allowed path" shows both.
@@ -197,12 +197,38 @@ Only this task needs plan 04, Task 3 (`collection_requests`).
 - [ ] **Step 4: Run them again.** Same command, then `cd ui && make format-check lint check-types test`. Expected: PASS. Then on a Feature Build: add a MySQL service while its database is stopped, and see the request in the table with its reason; start the database, and within one retry interval the row becomes a source.
 - [ ] **Step 5: Commit.** `git add ui/apps/pmm/src/pages/settings/components/otel/sources ui/apps/pmm/src/hooks/api`, then `git commit -s -m "PMM-15574 Show pending log discovery in the UI"`.
 
+### Task 4c: Offer log collection to existing services (D2)
+
+Needs plan 04, Task 3 (`CollectDefaultLogs`, `DiscoverLogSources`).
+
+**Files:**
+- Create: `ui/apps/pmm/src/pages/settings/components/otel/CollectDefaultLogsDialog.tsx` and its test
+- Modify:
+  - `ui/apps/pmm/src/api/otel.ts`, `ui/apps/pmm/src/hooks/api/useOtel.ts` and `useOtel.test.tsx`: `collectDefaultLogs({ dryRun, decline })` and `useCollectDefaultLogs`, and `discoverLogSources({ serviceId, kinds })` and `useDiscoverLogSources`
+  - `ui/apps/pmm/src/pages/settings/components/otel/OtelSettingsForm.tsx` (Task 2) and its test
+  - `ui/apps/pmm/src/pages/inventory/services/Services.tsx` (`renderRowActionMenuItems`) and its test
+
+**Interfaces:**
+- **The offer.** Whenever the tab loads with OTEL on, and after an Apply that turns `collectorEnabled` on succeeds, the form calls `collectDefaultLogs({ dryRun: true })`, so the offer also appears when OTEL was turned on with `PMM_ENABLE_OTEL` or the Helm value `otel.enabled`. When `answered` is false and `serviceIds` isn't empty, `CollectDefaultLogsDialog` asks "Collect the error logs of N existing database services?", lists their names (from the inventory hook), and says that slow and general logs stay off and that `pmm-admin update … --collect-logs=none` stops a service later. When `skippedServiceIds` isn't empty, it names those services too, and says that their pmm-agent is older than 3.14.0 and that the Inventory action collects their logs once it is upgraded. "Collect" calls `collectDefaultLogs({})`, "Not now" calls `collectDefaultLogs({ decline: true })`; either way the dialog doesn't come back. Closing it without a choice asks again the next time the tab loads.
+- **The per-service action.** For a MySQL, PostgreSQL or MongoDB service, the Inventory row menu has "Collect logs", which calls `discoverLogSources({ serviceId, kinds })` with D2's default kinds (MySQL `error`, the others `log`) and shows the returned request's state and reason in a toast. It is hidden while OTEL is off.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `offers default logs once`: turning OTEL on with a dry run that returns two services and `answered: false` shows the dialog with both names; "Collect" sends `{}`; with `answered: true` no dialog opens.
+  - `declines the offer`: "Not now" sends `{ decline: true }` and closes the dialog.
+  - `offers when OTEL was turned on elsewhere`: loading the tab with `collectorEnabled` already true and `answered: false` opens the dialog with no Apply.
+  - `names skipped services`: a dry run with one skipped service shows its name and the pmm-agent message.
+  - `collects one service's logs` (`Services.test.tsx`): the action on a MySQL row sends `kinds: ['error']`, on a PostgreSQL row `['log']`; it isn't offered on a ProxySQL row, nor while OTEL is off.
+- [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/settings/components/otel src/pages/inventory src/hooks/api/useOtel.test.tsx`. Expected: FAIL.
+- [ ] **Step 3: Implement** the dialog, the hooks and the row action.
+- [ ] **Step 4: Run them again.** Same command, then `cd ui && make format-check lint check-types test`. Expected: PASS. Then plan 04, Task 4's upgrade check on a Feature Build.
+- [ ] **Step 5: Commit.** `git add ui/apps/pmm/src`, then `git commit -s -m "PMM-15574 Offer log collection to existing services"`.
+
 ### Task 7: Collector health dashboard and alert templates
 
 **Files:**
 - Create:
   - `dashboards/dashboards/OTel/OTel_Collectors.json` (uid `pmm-otel-collectors`, Metrics datasource)
-  - in `managed/data/alerting-templates/`: `otel_collector_dropping_records.yml`, `otel_collector_queue_full.yml`, `otel_ingest_paused.yml` and `otel_logs_dropped_for_disk.yml`
+  - in `managed/data/alerting-templates/`: `otel_collector_dropping_records.yml`, `otel_collector_queue_full.yml`, `otel_logs_over_cap.yml` and `otel_logs_dropped_for_cap.yml`
 - Modify:
   - `dashboards/pmm-app/src/plugin.json` (the dashboard in its `includes` array)
   - `managed/services/alerting/provisioning_render_test.go`: its test of the shipped templates loads `managed/data/alerting-templates` with `loadBuiltinTemplatesFromDir` (:53; the loader is at `managed/services/alerting/service.go:196-254`)
@@ -211,22 +237,22 @@ Only this task needs plan 04, Task 3 (`collection_requests`).
 - **Panels**, per `node_name`:
   - accepted log records: `rate(otelcol_receiver_accepted_log_records_total[$__rate_interval])`;
   - refused records: `otelcol_receiver_refused_log_records_total`;
-  - failed sends: `otelcol_exporter_send_failed_log_records_total`;
+  - failed sends: `otelcol_exporter_send_failed_log_records_total`, the batches a node dropped (see the dropping-records template below);
   - queue size against capacity: `otelcol_exporter_queue_size / otelcol_exporter_queue_capacity`;
   - memory limiter refusals: `otelcol_processor_refused_log_records_total`;
-  - the server collector's ClickHouse insert errors: the `job="otel-collector-server"` series of the same failed-send metric;
-  - `pmm_managed_otel_ingest_paused`.
+  - the server collector's queue: the `job="otel-collector-server"` series of the queue size against its capacity, on a panel of its own, because a batch ClickHouse refuses shows only as this queue growing (D70);
+  - `pmm_managed_otel_over_cap`, and `pmm_managed_otel_dropped_partitions_total` by `reason`.
 
-  Check each metric name against the pinned collector's `/metrics` on a Feature Build before you commit. The server collector's job carries `instance` and no `node_name`, like Nomad's (`managed/services/victoriametrics/scrape_configs.go:110-121`): the panels and the first two templates copy `instance` into `node_name` for it with `label_replace`, like `clickhouse_down.yml`.
+  Check each metric name against the pinned collector's `/metrics` on a Feature Build before you commit. The server collector's job, `otel-collector-server`, carries `node_name`: PMM Server's node name, which in pmm-ha is the pod's (plan 02, Task 9). So the panels and the templates group it `by (node_name)` like every node's collector, with no `label_replace`, and each pmm-ha pod's server collector is a series of its own.
 - **Templates**, each named `pmm_<file name without .yml>`, with exactly the annotations `summary` and `description` (the loader's rule, `service.go:233-241`):
-  - dropping records: `sum by (node_name)(increase(otelcol_exporter_send_failed_log_records_total[10m])) > 0`, severity warning;
+  - dropping records: `sum by (node_name)(increase(otelcol_exporter_send_failed_log_records_total{job!="otel-collector-server"}[10m])) > 0`, severity warning. The metric counts only batches the exporter gave up on (plan 01, Task 1, Step 1, point 7). A node's `otlp_http` retries 429, 502, 503 and 504 without a time limit and drops a batch on any other answer, so this fires when the server refused a node's batch for good: a definitive 401 or 403 for its credential, or 400 or 413 for its size (plan 01, Task 7). The server collector never gives up a batch (D70), so its series is left out; a batch ClickHouse refuses shows in the queue-full alert and `GetStatus`'s refused inserts, and the description says so;
   - queue full: `max by (node_name)(otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.9 for 5m`, severity warning;
-  - ingest paused: `max(pmm_managed_otel_ingest_paused) == 1 for 1m`, severity critical;
-  - logs dropped early for disk space (D49): `sum(increase(pmm_managed_otel_dropped_partitions_total{reason=~"cap|watermark"}[1h])) > 0` (plan 01, Task 10), severity warning.
+  - logs over the cap (D69): `max(pmm_managed_otel_over_cap) == 1 for 10m`, severity warning; its description says that today's logs alone exceed `max_disk_gb`, that ingest goes on and nothing stops it before the disk fills, and to raise `max_disk_gb` within the volume or find the noisy node in the status card's top senders;
+  - logs dropped before their retention for the cap (D69): `sum(increase(pmm_managed_otel_dropped_partitions_total{reason="cap"}[1h])) > 0` (plan 01, Task 10), severity warning.
 
 - [ ] **Step 1: Write the failing test.** Extend the shipped-templates test so it asserts that the four new template names load and that each expression parses (`parser.ParseExpr`, from `github.com/prometheus/prometheus/promql/parser`). Run `cd managed && go test ./services/alerting/`. Expected: FAIL.
 - [ ] **Step 2: Implement** the templates and the dashboard. Run `cleanup-dash.py` on the dashboard.
-- [ ] **Step 3: Run the checks.** The same Go test, and `cleanup-dash.py --check-only`. Expected: PASS. Then, on a Feature Build, stop `otel-collector` on the server; within 1 minute the queue panel grows on the clients, and it drains after a restart (PMM-15593 AC).
+- [ ] **Step 3: Run the checks.** The same Go test, and `cleanup-dash.py --check-only`. Expected: PASS. Then, on a Feature Build, stop ClickHouse on the server (`supervisorctl stop clickhouse`) while clients send logs; within 1 minute the server queue's panel grows, and it drains after ClickHouse is started again (PMM-15593 AC). Don't stop `otel-collector` for this: pmm-managed restarts a stopped program within 30 s (plan 01, Task 6b).
 - [ ] **Step 4: Commit.** `git add dashboards managed/data/alerting-templates managed/services/alerting`, then `git commit -s -m "PMM-15593 Add collector health dashboard and alerts"`.
 
 ### Task 8: Documentation and release notes
@@ -240,7 +266,7 @@ These land in the same PRs as the code they describe (D36): the PR of Tasks 2–
 **Interfaces:**
 - The page covers, following `documentation/AGENTS.md`:
   - turning OTEL on in Settings → OTEL: off after an upgrade (ADR-25), and what the switch does when `PMM_ENABLE_OTEL` is set;
-  - the retention, size-cap and watermark fields, the status card and Purge;
+  - the retention and size-cap fields, the status card and Purge; nothing pauses log ingest when the disk fills, so `max_disk_gb` is sized to the volume (D69);
   - parser presets: cloning a built-in, the validation errors;
   - log sources: adding and removing one, changing its preset, the states and their reasons, the node's allow-list and its default (D38), and what removing a discovered source does;
   - the collector health dashboard and the four alert templates.

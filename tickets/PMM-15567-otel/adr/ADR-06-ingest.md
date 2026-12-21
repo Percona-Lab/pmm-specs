@@ -26,5 +26,5 @@ Option 3:
 
 - No OTLP port listens on a non-loopback address unless an admin sets one.
 - An instrumented application sends to its node's collector, never to the server.
-- Shared credentials mean the server can't tell which node sent a record. Node identity is asserted by the node collector. ADR-18 adds verification for per-node tokens.
+- A shared credential doesn't tell the server which node sent a record, so node identity is asserted by the node collector. PMM-15320's node tokens (3.13.0) are per node, and ADR-18 verifies records sent with them (D79).
 - While the server collector is stopped, `/otlp/` answers 502, and node collectors retry from their disk queues.

@@ -12,14 +12,14 @@
 - pmm-agent's supervisor compares the rendered config, not only the server's parameters. A node-local change (a file that appears) restarts the collector only when the config it produces differs (D40).
 - Built-in presets ship as embedded YAML and are upserted at startup.
 
-**Tech Stack:** Go (pmm-managed, pmm-agent, pmm-admin), protobuf, reform/PostgreSQL, OpenTelemetry Collector (filelog, journald, transform, otlphttp, file_storage), the stanza library (preset tests only, in a separate Go module).
+**Tech Stack:** Go (pmm-managed, pmm-agent, pmm-admin), protobuf, reform/PostgreSQL, OpenTelemetry Collector (file_log, journald, otlp_http, file_storage), the stanza library (preset tests only, in a separate Go module).
 
 **Spec:**
-- [analysis](../spec.md): §3, §5 F1–F7, F9, F12, F14, §6.1, §6.2, §6.6, §6.7, decisions D10, D11, D13, D35, D36–D41, D43, D47, D52, D54;
+- [analysis](../spec.md): §3, §5 F1–F7, F9, F12, F14, §6.1, §6.2, §6.6, §6.7, decisions D10, D11, D13, D35, D36, D38–D41, D43, D47, D52, D54, D58, D71, D72, D73 and D77;
 - PMM-15572, PMM-15574 (backend), PMM-15575, PMM-15577 (client), PMM-15593 (scrape);
 - the [roadmap](00-roadmap.md) for the shared names.
 
-**Depends on:** plan 01, Tasks 1–4 (binary, users, schema, settings) and Task 9 (the `api/otel/v1` domain exists). From Task 1 this plan uses the OCB manifest, built with the `file` confmap provider only (D39), and the `.github/workflows/otelcol.yml` workflow that builds the binary.
+**Depends on:** plan 01, Tasks 1–4 (binary, users, schema, settings) and Task 9 (the `api/otel/v1` domain exists). Tasks 8, 9 and 10b verify against `/otlp/`, so they also need plan 01, Tasks 5–7: the server collector, its supervisord program and the nginx location. From Task 1 this plan uses the OCB manifest, built with the `file` confmap provider only (D73), and the `.github/workflows/otelcol.yml` workflow that builds the binary.
 
 ## Global Constraints
 
@@ -30,15 +30,15 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 - No OTLP port is open in this plan; the node traces receiver comes in plan 05.
 - Every record carries `pmm.node_id`, `pmm.agent_id` and `pmm.log_source_id` (D43). Service-bound sources add `pmm.service_id` and `pmm.service_name`. App sources add `service.name`.
 - A source bound to a service on another node is rejected.
-- Checkpoints live in a persistent state dir, never in `paths.tempdir`.
+- Checkpoints live in a persistent state dir, never in `paths.tempdir`. The collector's config, which holds the Basic credential, lives in `paths.tempdir`, which pmm-agent wipes at every start, never in the state dir (D77).
 - The disk-backed sending queue is 1024 MiB by default.
 - Config is deterministic, and is pushed only to agents whose params changed.
 - Files that contain credentials are 0600.
-- An older pmm-agent gets `FailedPrecondition` on add, and is never sent the type. The gate is `3.13.0-0` (D36): a 3.12.0 pmm-agent has no collector code and would ignore the type without a word (F4).
+- An older pmm-agent gets `FailedPrecondition` on add, and is never sent the type. The gate is `3.14.0-0` (D36): a 3.13.0 pmm-agent has no collector code and would ignore the type without a word (F4).
 
 **From PMM-15574:**
 - Built-ins are read-only. One can be cloned unless it uses `filter` or `router` (D54).
-- Custom presets allow only known operator types. `EXPR(`, `env(` and environment expansion (`${`) are rejected.
+- Custom presets allow only known operator types. `EXPR(`, a call to `env` or `os_env_func`, and environment expansion (`${`) are rejected.
 - Operators write only to `body` and `attributes`. No operator names a `resource` field or an `attributes["log.file.*"]` key, and there are no output operators (D39). Parsed content stays in the body and the log attributes.
 - Every preset is validated with the bundled `otelcol validate`.
 - Deleting a preset that is in use fails.
@@ -48,7 +48,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 **Node-side enforcement (D38–D40, D47):**
 - The default allow-lists hold the database packages' log locations and units, not all of `/var/log`: the reader is root (ADR-26). The node's admin adds anything else in `pmm-agent.yaml`. A discovered path or unit gets no bypass (D47).
 - pmm-agent re-checks every `operators_yaml` it receives. A source whose operators fail, or that the node's collector refuses, is dropped with a state and a reason, and the collector keeps running for the rest.
-- A record from a file that resolves outside the allowed directories keeps only a fixed "blocked" body. The guard that does this reads a value no preset can touch.
+- A line from a file that resolves outside its source's own directories or the allow-list is dropped on the node (D71). The guard is pmm-agent's own `filter` operator, first in every file source, so no preset can change what it reads.
 - No filesystem check runs while the supervisor's lock is held.
 - With no accepted source the collector process doesn't run, and that is not a failed start. `COLLECTING` is reported only while the process is running.
 
@@ -62,7 +62,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
 1. A symlink under an allowed prefix that points outside it (`/var/log/mysql/x -> /etc/shadow`): Task 6, `TestRenderRejectsSymlinkEscape`.
 2. Globs, `..`, and a file that a glob or a rotation pattern matches after the check, such as a symlink created later: Task 6, `TestAllowListGlobsAndDotDot`, `TestRenderGuardRoots`, `TestContractGuardBlocksSymlinkEscape`.
-3. Log lines of 64 KiB or more, or binary content, against nginx's 10 MB limit: Task 6, `TestContractRequestsStayUnder10MB`.
+3. Log lines of 64 KiB or more, or binary content, against `/otlp/`'s 4 MiB limit (D58): Task 6, `TestContractRequestsStayUnder4MiB`.
 4. Two collectors created at once for one pmm-agent (two `pmm-admin add <db>` on a fresh node): Task 3b, `TestAddLogSourceConcurrentCreatesOneCollector`.
 5. A log file rotated while the collector is down, which is best-effort and documented so: Task 6, `TestContractRotationWhileStopped`.
 6. Operators from a server the node doesn't trust, or that only the node's collector refuses: Task 2, `TestCheckRejects`; Task 6, `TestRenderDropsSourceWithForbiddenOperators`, `TestRenderDropsSourceTheCollectorRejects`.
@@ -104,8 +104,8 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `admin/commands/list_test.go`
 
 **Interfaces:**
-- Produces the version constants, both for `3.13.0-0` (D36):
-  - `models.PMMAgentMinVersionForOtelCollector = version.Must(version.NewVersion("3.13.0-0"))`, a hashicorp `*version.Version` next to the other `PMMAgentMinVersionFor…` values, because `models.PMMAgentSupported` (`managed/models/agentversion.go:48`) takes that type (Task 3b);
+- Produces the version constants, both for `3.14.0-0` (D36):
+  - `models.PMMAgentMinVersionForOtelCollector = version.Must(version.NewVersion("3.14.0-0"))`, a hashicorp `*version.Version` next to the other `PMMAgentMinVersionFor…` values, because `models.PMMAgentSupported` (`managed/models/agentversion.go:48`) takes that type (Task 3b);
   - `version.OtelCollectorSupportVersion`, the shared-contract `FeatureVersion`, for `state.go` (Task 4).
 - Produces the shared-contract enum, message and model constant, and `func (s *AgentsService) ChangeOtelCollector(ctx context.Context, agentID string, p *inventoryv1.ChangeOtelCollectorParams) (*inventoryv1.ChangeAgentResponse, error)`.
 - Produces `AgentFilters.IgnoreOtelCollector bool`. While OTEL is off, collector rows are hidden from inventory, the management lists, the inventory metrics and `SetStateRequest`, as Nomad agents are while Nomad is off: PMM Server's own collector row exists on every install (Task 8), and an upgraded install starts with OTEL off (ADR-25).
@@ -136,11 +136,11 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `managed/services/otel/presets/validate_test.go`
   - `managed/services/otel/presets/testdata/<name>/input.log`
   - `managed/services/otel/presets/testdata/<name>/expected.json`
-  - `build/otelcol/presettest/go.mod`: a **separate module** that requires `github.com/open-telemetry/opentelemetry-collector-contrib/pkg/stanza` at the version pinned in `build/otelcol/manifest.yaml` (plan 01, Task 1)
+  - `build/otelcol/presettest/go.mod`: a **separate module** that requires `github.com/open-telemetry/opentelemetry-collector-contrib/pkg/stanza` at the version in `build/otelcol/go.mod`, the module generated from the manifest (plan 01, Task 1)
   - `build/otelcol/presettest/main_test.go`
 - Modify: `.github/workflows/otelcol.yml` (plan 01, Task 1):
   - add `utils/logoperators/**` to its path triggers (`managed/services/otel/**` is there already);
-  - run `go test ./...` in `build/otelcol/presettest`, and check that its stanza version equals the one in `build/otelcol/manifest.yaml`;
+  - run `go test ./...` in `build/otelcol/presettest`, and check that its stanza version equals the one in `build/otelcol/go.mod`;
   - after the binary is built, run `go test -count=1 -v -run '^TestContract' ./managed/services/otel/presets/` with `PMM_OTEL_CONTRACT_BINARY` set to it, and fail on a `--- SKIP` line.
 
 **Interfaces:**
@@ -149,7 +149,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     ```yaml
     name: mysql_error
     description: …
-    min_agent_version: 3.13.0
+    min_agent_version: 3.14.0
     selectable: true
     operators: [ … ]
     ```
@@ -159,16 +159,16 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `type Level int`, with `Custom` (what an admin may save) and `Node` (what pmm-agent accepts from the server).
     - `func Check(operatorsYAML string, level Level) error`:
       - the YAML parses as a non-empty list of maps, each with a `type`. An anchor, an alias, a merge key (`<<`) or an explicit tag is rejected, so `Check` and the collector can't read two different documents;
-      - at `Custom`, `type` is one of `regex_parser`, `json_parser`, `csv_parser`, `key_value_parser`, `syslog_parser`, `time_parser`, `severity_parser`, `trace_parser`, `scope_name_parser`, `move`, `copy`, `remove`, `retain`, `flatten`, `add`, `recombine`, `noop`. `Node` adds `filter` and `router`, which only built-ins use. No output operator (`file`, `stdout`) is in either list;
-      - a table in the package lists, for each allowed type, the keys it may carry, and marks which hold a field and which hold an expression. A key that isn't in the table is rejected, so a field-typed key that a newer collector adds can't slip through. It has `location` on a `timestamp` block (pmm-managed sets it; plan 04, Task 5), `on_error` and `force_flush_period` (plan 04's presets), and no `source_identifier` for `recombine`: pmm-agent sets that (Task 6);
+      - at `Custom`, `type` is one of `regex_parser`, `json_parser`, `csv_parser`, `key_value_parser`, `syslog_parser`, `time_parser`, `severity_parser`, `trace_parser`, `scope_name_parser`, `move`, `copy`, `remove`, `retain`, `flatten`, `add`, `recombine`, `noop`. `Node` adds `filter` and `router`, which only built-ins use. No output operator (`file_output`, `stdout`) is in either list, and neither is `container`: it writes resource attributes by default (`add_metadata_from_filepath`) and has its own `recombine` keyed on `log.file.path` (D61);
+      - a table in the package lists, for each allowed type, the keys it may carry, and marks which hold a field and which hold an expression. A key that isn't in the table is rejected, so a field-typed key that a newer collector adds can't slip through. It has `location` on a `timestamp` block (pmm-managed sets it; plan 04, Task 5), `on_error` and `force_flush_period` (plan 04's presets), and no `source_identifier`, `max_log_size` or `max_batch_size` for `recombine`: the default identifier, `attributes["log.file.path"]`, keeps each file's lines apart, and pmm-agent sets the two caps (Task 6);
       - a field is `body`, `body.<key>`, `attributes.<key>` or `attributes["<key>"]`. Anything rooted elsewhere is rejected, which covers `resource` in every spelling (`resource.x`, `$resource.x`, `$$resource.x`), for reading as well as writing;
-      - a field under `attributes["log.file.…"]` or `attributes.log.file.…` is rejected: filelog owns those keys;
-      - any string containing `EXPR(`, `${` or `env(` is rejected, at both levels. An expression-typed key (`is_first_entry`, `if`, a `filter` or `router` `expr`) holds a bare expression and needs none of them;
+      - a field under `attributes["log.file.…"]` or `attributes.log.file.…` is rejected: `file_log` owns those keys;
+      - any string containing `EXPR(` or `${`, or matching `\b(env|os_env_func)\s*\(`, is rejected, at both levels, and the error quotes the matched text. stanza exposes `os_env_func` in expressions as well as `env`, and `env ("X")` with a space calls it too. An expression-typed key (`is_first_entry`, `if`, a `filter` or `router` `expr`) holds a bare expression and needs none of them;
       - errors name the operator index and the offending value.
     - `func EscapeDollars(s string) string`, which replaces every `$` with `$$`. Task 6 applies it to every user string in the node config, and the validator below to its temp config.
   - `func CheckCustom(operatorsYAML string) error` in `presets`: `logoperators.Check(operatorsYAML, logoperators.Custom)`.
   - `type Validator interface { Validate(ctx context.Context, operatorsYAML string) error }`
-  - `func NewValidator(otelcolPath string) Validator`. It writes a temp config, mode 0600, with one filelog receiver carrying the operators and an `otlphttp` exporter to `http://127.0.0.1:1`. Every scalar goes through `EscapeDollars` first. It runs `otelcol validate --config=<tmp>` with an empty environment and a 10 s timeout, and returns the collector's message on failure.
+  - `func NewValidator(otelcolPath string) Validator`. It writes a temp config, mode 0600, with one `file_log` receiver carrying the operators and an `otlp_http` exporter to `http://127.0.0.1:1`. Every scalar goes through `EscapeDollars` first. It runs `otelcol validate --config=<tmp>` with an empty environment and a 10 s timeout, and returns the collector's message on failure.
 - Built-in fixes from PMM-15574 (applied in Task 2b):
   - `mysql_error` parses `log_timestamps=SYSTEM` offsets (`2026-10-10T12:00:00.123456+02:00`) as well as `Z`, and the MySQL 5.7 line format as well as the 8.x one.
   - `postgres` cuts the timestamp without its zone abbreviation and parses it with a layout that has no zone. An abbreviation is ambiguous, so the preset never parses one. The zone comes from a `location` that pmm-managed sets on the operators it sends (plan 04, Task 5); until a source has one, a line's time is read in the collector's own zone, which is UTC on PMM Server.
@@ -178,7 +178,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
 - [ ] **Step 0: Spike [I].** Nothing below about stanza or `otelcol validate` has been checked against the pinned version. Check it with the binary from plan 01, Task 1, and with stanza at the manifest's version, and record the results in the PR description:
   - the body of a record from the journald receiver, which the `journald` preset turns into a text body and a severity (Task 4 puts a database preset after it);
-  - the operator types the pinned filelog receiver registers, and which of them write somewhere other than the record (`file`, `stdout`, any other output). Each one gets a row in `TestCheckRejects`;
+  - the operator types the pinned `file_log` receiver registers, and which of them write somewhere other than the record (`file`, `stdout`, any other output). Each one gets a row in `TestCheckRejects`;
   - the config keys of each allowed operator type, to fill the key table;
   - every spelling stanza accepts for a field (`resource`, `$resource`, `$$resource`, `$body`, `$attributes`, bracket and dot forms). Each spelling that isn't plain `body…` or `attributes…` gets a row in `TestCheckRejects`;
   - whether `retain`, `flatten` or `remove` can delete resource fields without naming them. If one can, drop it from both lists and say so in the PR;
@@ -194,6 +194,8 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
           "unknown key":    {"- type: add\n  field: body.x\n  value: y\n  write_to: z\n", "operator 0: key 'write_to' is not allowed for type 'add'"},
           "expr add":       {"- type: add\n  field: body.x\n  value: EXPR(body.y)\n", "operator 0: 'EXPR(' is not allowed in 'EXPR(body.y)'"},
           "env in expr":    {"- type: recombine\n  combine_field: body\n  is_first_entry: env(\"HOME\") == \"\"\n", "operator 0: 'env(' is not allowed in 'env(\"HOME\") == \"\"'"},
+          "env with space": {"- type: recombine\n  combine_field: body\n  is_first_entry: env (\"HOME\") == \"\"\n", "operator 0: 'env (' is not allowed in 'env (\"HOME\") == \"\"'"},
+          "os_env_func":    {"- type: recombine\n  combine_field: body\n  is_first_entry: os_env_func(\"HOME\") == \"\"\n", "operator 0: 'os_env_func(' is not allowed in 'os_env_func(\"HOME\") == \"\"'"},
           "env expansion":  {"- type: add\n  field: body.x\n  value: ${env:PMM_AGENT_SERVER_PASSWORD}\n", "operator 0: '${' is not allowed in '${env:PMM_AGENT_SERVER_PASSWORD}'"},
           "to resource":    {"- type: move\n  from: body.x\n  to: resource.x\n", "operator 0: field 'resource.x' must be under body or attributes"},
           "to $resource":   {"- type: move\n  from: body.x\n  to: $resource.x\n", "operator 0: field '$resource.x' must be under body or attributes"},
@@ -213,6 +215,8 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
       require.NoError(t, Check(filter, Node))
       require.EqualError(t, Check(filter, Custom), "operator 0: type 'filter' is not allowed")
       require.EqualError(t, Check("- type: filter\n  expr: 'env(\"HOME\") != \"\"'\n", Node), "operator 0: 'env(' is not allowed in 'env(\"HOME\") != \"\"'")
+      require.EqualError(t, Check("- type: filter\n  expr: 'os_env_func (\"HOME\") != \"\"'\n", Node), "operator 0: 'os_env_func (' is not allowed in 'os_env_func (\"HOME\") != \"\"'")
+      require.NoError(t, Check("- type: filter\n  expr: 'body contains \"getenv(\"'\n", Node))
       require.EqualError(t, Check("- type: file\n  path: /tmp/x\n", Node), "operator 0: type 'file' is not allowed")
   }
 
@@ -337,7 +341,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `units` and `custom_labels` are stored like `agents.custom_labels`.
     - `state` holds the proto enum name (`LOG_SOURCE_STATE_COLLECTING`, …), and `state_reason` the agent's text.
     - `discovery` is `""`, `mysql_error`, `mysql_slow`, `mysql_general`, `postgresql`, `mongodb` or `valkey`.
-    - `time_zone VARCHAR NOT NULL` holds an IANA zone name, and is empty unless the source is a discovered PostgreSQL log. Nothing in this plan reads it; plan 04, Task 5 does, and so needs no `ALTER`.
+    - `time_zone VARCHAR NOT NULL` holds an IANA zone name: a discovered PostgreSQL log's, or the one an Admin set on any source (D62); empty otherwise. `time_zone_set_by_admin BOOLEAN NOT NULL` is true while an Admin's zone is in it, so rediscovery doesn't overwrite it (plan 04, Task 3). `AddLogSource` writes it; plan 04, Task 5 reads it, and so needs no `ALTER`.
   - `api/otel/v1/otel.proto`: the log source RPCs and messages from the roadmap's Public API section.
 
 **Interfaces:**
@@ -346,21 +350,21 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `func EnsureOtelCollector(q *reform.Querier, pmmAgentID string) (*Agent, error)`, the only code that creates a collector row.
     - It locks the pmm-agent's row with `FindAgentByIDForUpdate` (`managed/models/agent_helpers.go:425-443`), then looks for that pmm-agent's `otel-collector` and returns it, or creates it with `CreateAgent`. A second transaction waits on the lock and then finds the first one's row, so both succeed. The partial unique index (Task 1) stays as the backstop.
     - The row has `pmm_agent_id`, `node_id` set to the pmm-agent's `runs_on_node_id`, and no `service_id` or `runs_on_node_id`: the check `node_id_or_service_id_for_non_pmm_agent` (`managed/models/database.go:314-315`) needs exactly one of node and service, and `MergeLabels` needs the node for the scrape labels (Task 9).
-    - `ExporterOptions.PushMetrics` is true when the pmm-agent has a `vmagent` row, as every client node has, so the node's own vmagent scrapes the collector on loopback (Task 9). It is false on a PMM Server node with the internal VictoriaMetrics, which has no vmagent (`managed/services/agents/registry.go:532-535`).
-  - `func UpsertLogSource(q *reform.Querier, p UpsertLogSourceParams) (*LogSource, bool, error)` (the bool means "created"), with `UpsertLogSourceParams{ PMMAgentID string; Kind string; Path string; Units []string; PresetName string; ServiceID string; AppName string; Discovery string; TimeZone string; CustomLabels *map[string]string }`. A nil `CustomLabels` keeps the stored labels.
+    - `ExporterOptions.PushMetrics` is false on every PMM Server node (`models.PMMServerNodeID`, or `Node.IsPMMServerNode` for an HA pod), and true on every other node, whose own vmagent scrapes the collector on loopback (Task 9). A server node's scrape config is `buildVMConfig`, which takes only agents without `push_metrics` (`managed/services/victoriametrics/victoriametrics.go:436`), as the node's own `node_exporter` is. So the rule can't follow whether the pmm-agent has a `vmagent` row: with an external VictoriaMetrics, as in pmm-ha (`PMM_VM_URL`), every server pod's pmm-agent has one (`managed/services/agents/registry.go:532-535`), and a collector with `push_metrics` there would be scraped by nothing.
+  - `func UpsertLogSource(q *reform.Querier, p UpsertLogSourceParams) (*LogSource, bool, error)` (the bool means "created"), with `UpsertLogSourceParams{ PMMAgentID string; Kind string; Path string; Units []string; PresetName string; ServiceID string; AppName string; Discovery string; TimeZone *string; CustomLabels *map[string]string }`. A nil `CustomLabels` keeps the stored labels, and a nil `TimeZone` the stored zone.
     - It calls `EnsureOtelCollector`.
     - It rejects a `ServiceID` whose `node_id` differs from the pmm-agent's `runs_on_node_id` with `InvalidArgument` "service %s runs on node %s, not on this node".
     - It rejects an unknown preset with `NotFound` naming it.
-    - It rejects `ServiceID` and `AppName` together with `InvalidArgument`.
+    - It rejects `ServiceID` and `AppName` together with `InvalidArgument`, and a `TimeZone` that `time.LoadLocation` refuses with `InvalidArgument` naming it.
     - Adding the same `(collector, kind, path, units)` again updates the row, so the last preset wins.
-    - On an existing row that has a `discovery`, a call with an empty `Discovery` changes only the preset and, when given, the custom labels; `discovery`, `service_id` and `time_zone` stay, so an Admin's preset change doesn't turn a discovered source into a hand-added one. With a different owner such a call returns `AlreadyExists`.
+    - On an existing row that has a `discovery`, a call with an empty `Discovery` changes only the preset and, when given, the custom labels and the time zone; `discovery` and `service_id` stay, and so does `time_zone` when the request leaves it unset; a zone sets it with `time_zone_set_by_admin` true, and an empty one clears it with the flag false, which lets discovery set it again, so an Admin's preset change doesn't turn a discovered source into a hand-added one. With a different owner such a call returns `AlreadyExists`.
   - `func RemoveLogSources(q *reform.Querier, f LogSourceFilters) (int, error)` and `func FindLogSources(q *reform.Querier, f LogSourceFilters) ([]*LogSource, error)`, with `LogSourceFilters{ID, NodeID, PMMAgentID, ServiceID, Path string}`. Plan 04, Task 3 makes the `RemoveLogSources` handler also delete a removed discovered source's collection request.
   - Removing a service deletes its sources through the foreign key.
   - `FindLogParserPresets` gains `UsageCount`, a `COUNT` over `log_sources`; removing a preset in use returns `FailedPrecondition` with the count.
   - **Preset changes** call `RequestStateUpdate` for each pmm-agent whose collector uses the preset (`SELECT DISTINCT pmm_agent_id …`), and for no other agent.
   - **gRPC:**
     - `LogSource.discovered` is true when the row's `discovery` is set; plan 03's UI reads it. On the wire enums are names (`LOG_SOURCE_KIND_FILE`).
-    - `AddLogSource` is an upsert on `(collector, kind, path, units)`, as `UpsertLogSource` is. An absent `custom_labels` keeps the stored labels. The UI changes a preset by sending the row's `pmm_agent_id`, kind, path, units, owner and the new `preset_name`.
+    - `AddLogSource` is an upsert on `(collector, kind, path, units)`, as `UpsertLogSource` is. An absent `custom_labels` keeps the stored labels. The UI changes a preset by sending the row's `pmm_agent_id`, kind, path, units, owner and the new `preset_name`. An empty `preset_name` means `journald` for a journald source and `raw` for a file (roadmap, Default preset).
     - `AddLogSourceRequest` takes exactly one of `pmm_agent_id` and `node_id`. A `node_id` resolves through `FindPMMAgentsRunningOnNode` (`agent_helpers.go:548`), which returns a slice. With none, the request fails with `FailedPrecondition` "node %s has no pmm-agent". With more than one, it fails with `FailedPrecondition` "node %s has %d pmm-agents; pass pmm_agent_id": the collector belongs to a pmm-agent, not to a node.
     - The handlers call `models.PMMAgentSupported(q, pmmAgentID, "OpenTelemetry log collection", models.PMMAgentMinVersionForOtelCollector)` before any write, and map the result to `FailedPrecondition`.
     - After the transaction they call `state.RequestStateUpdate(ctx, pmmAgentID)` for that pmm-agent only.
@@ -368,7 +372,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 - [ ] **Step 1: Write the failing tests.**
   - `log_source_helpers_test.go` (`testdb.Open`, because the tests cover foreign keys, unique and check constraints):
     - `TestUpsertLogSourceOwners`: a file source, a journald source, an app source and a service-bound source on one node give one collector agent, with 4 rows and the right owner columns. The collector row has the pmm-agent's node as `node_id`, a nil `service_id` and a nil `runs_on_node_id`.
-    - `TestEnsureOtelCollectorPushMetrics`: true for a pmm-agent with a `vmagent` row, false for one without.
+    - `TestEnsureOtelCollectorPushMetrics`: true for a client node's pmm-agent; false for a PMM Server node's, with and without a `vmagent` row (an HA pod has one).
     - `TestUpsertLogSourceLastPresetWins`: the second call changes the preset; with nil `CustomLabels` the stored labels stay, and with an empty map they are cleared.
     - `TestUpsertLogSourceKeepsDiscovery`: a row with `discovery: "postgresql"`, a service and `time_zone: "Europe/Prague"` is upserted again with another preset and an empty `Discovery`, `ServiceID` and `TimeZone`. The preset changes; `discovery`, `service_id` and `time_zone` don't. The same call with an `AppName` returns `AlreadyExists`.
     - `TestUpsertLogSourceRejectsForeignService`, asserting that the error contains both node ids.
@@ -377,7 +381,9 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `TestAddLogSourceConcurrentCreatesOneCollector`: two goroutines with `sync.WaitGroup.Go`, each in its own transaction, add different paths for one pmm-agent that has no collector. Both return nil, there is one collector row, and both sources carry its id. The test fails if either transaction returns an error.
     - `TestRemovePresetInUseFails` (in `log_parser_preset_helpers_test.go`).
   - `log_sources_grpc_test.go`:
-    - `TestAddLogSourceRejectsOldAgent`: a pmm-agent at 3.12.0, the newest version that must be refused, gets `FailedPrecondition` with `AgentNotSupportedError`'s exact message, and no row is written. One at 3.13.0 is accepted.
+    - `TestAddLogSourceTimeZone`: `time_zone: "Europe/Prague"` is stored and listed; `Mars/Base` is `InvalidArgument` naming it; on the same source, an unset one keeps the zone and an empty one clears it, discovered or not; `time_zone_set_by_admin` is true after a zone is set and false after it is cleared.
+    - `TestAddLogSourceDefaultPreset`: an empty `preset_name` stores `journald` for a journald source and `raw` for a file; `no_such_preset` is `NotFound` naming it.
+    - `TestAddLogSourceRejectsOldAgent`: a pmm-agent at 3.13.0, the newest version that must be refused, gets `FailedPrecondition` with `AgentNotSupportedError`'s exact message, and no row is written. One at 3.14.0 is accepted.
     - `TestAddLogSourceNodeWithTwoAgents`: `node_id` of a node with two pmm-agents gets the `FailedPrecondition` above, with the count.
   - `presets_grpc_test.go`, with mocks for `Validator` and the state updater: `TestChangePresetPushesOnlyUsers` asserts that `RequestStateUpdate` is called once for agent A, which uses the preset, and never for agent B.
 - [ ] **Step 2: Run them.** `cd managed && go test ./models/ ./services/otel/ -run 'LogSource|Preset|OtelCollector'`. Expected: FAIL.
@@ -405,15 +411,15 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
 **Interfaces:**
 - Consumes `models.FindLogSources` (Task 3b), `FindLogParserPresets` (Task 3), `version.OtelCollectorSupportVersion` and `AgentFilters.IgnoreOtelCollector` (Task 1), and `models.MergeLabels`.
-- Produces `func otelCollectorConfig(agent *models.Agent, node *models.Node, sources []*models.LogSource, presetsByID map[string]*models.LogParserPreset, services map[string]*models.Service, isServerNode bool, pmmAgentVersion *version.Parsed) (*agentv1.SetStateRequest_AgentProcess, []string)`. The process has:
+- Produces `func otelCollectorConfig(agent *models.Agent, node *models.Node, sources []*models.LogSource, presetsByID map[string]*models.LogParserPreset, services map[string]*models.Service, pmmAgentVersion *version.Parsed) (*agentv1.SetStateRequest_AgentProcess, []string)`. The process has:
   - `Type: AGENT_TYPE_OTEL_COLLECTOR`;
   - `OtelCollector.ResourceAttributes = {"pmm.node_id", "pmm.agent_id"}`;
   - for each source:
     - `Id = log_sources.id`, `Kind`, `Path`, `Units`;
     - `OperatorsYaml` = the preset's operators. For a journald source they follow the hidden `journald` preset's, which make a text body and a severity of a journal entry [I, Task 2's spike], so a discovered journald entry keeps its database's preset (plan 04); the preset `journald` gives those alone. Plan 04, Task 5 adds a `location` to the `timestamp` blocks of a source that has a `time_zone`; without one the operators are sent as they are.
-    - `ResourceAttributes`: the identity keys only (D52); a source's custom labels stay in inventory. `pmm.log_source_id` = `log_sources.id` on every source (D43, ADR-27); for a service source, `pmm.service_id` and `pmm.service_name`, plus `service.name` set to the program (`mysqld`, `postgres`, `mongod`, by service type; D4); for an app source, `service.name = app_name`.
+    - `ResourceAttributes`: the identity keys only (D52); a source's custom labels stay in inventory. `pmm.log_source_id` = `log_sources.id` on every source (D43, ADR-27); for a service source, `pmm.service_id` and `pmm.service_name`, plus `service.name` set to the program (`mysqld`, `postgres`, `mongod`, by service type; D56); for an app source, `service.name = app_name`.
     - `Discovered = discovery != ""`. It is a label for pmm-agent's log and decides nothing (D47).
-  - `SendToLocalReceiver = isServerNode`, `SendingQueueMib = 1024`. `isServerNode` is true for a pmm-agent whose node is a PMM Server node: `models.PMMServerNodeID`, or `Node.IsPMMServerNode` for an HA pod.
+  - `SendingQueueMib = 1024`. Nothing says where the collector sends: pmm-agent decides that from its own flag (Task 5, D77), so a server can't point a node's credentials or logs at another endpoint.
   - Sources are sorted by id, and map keys are sorted on marshal, so equal input always gives an equal message.
   - `Args` and `TextFiles` are empty: pmm-agent renders the config itself (D11).
 - The second result holds the ids of the sources left out because their preset's `MinAgentVersion` is above the pmm-agent's version. `sendSetStateRequest` stores `LOG_SOURCE_STATE_AGENT_TOO_OLD` for them with `models.UpdateLogSourceStates`.
@@ -424,7 +430,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 - [ ] **Step 1: Write the failing tests.**
   ```go
   func TestOtelCollectorConfigIdentity(t *testing.T) {
-      p, tooOld := otelCollectorConfig(collector, node, []*models.LogSource{svcSource, appSource, osSource}, presets, services, false, v3_13)
+      p, tooOld := otelCollectorConfig(collector, node, []*models.LogSource{svcSource, appSource, osSource}, presets, services, v3_14)
       require.Empty(t, tooOld)
       require.Len(t, p.OtelCollector.LogSources, 3)
       assert.Equal(t, map[string]string{"pmm.node_id": node.NodeID, "pmm.agent_id": collector.AgentID}, p.OtelCollector.ResourceAttributes)
@@ -439,9 +445,9 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `TestOtelCollectorConfigDeterministic`: the sources in shuffled order give a message that is `proto.Equal` to the one for the sorted order.
   - `TestOtelCollectorConfigSendsNoCustomLabels`: a source with the custom label `team=dba` has only its identity keys in `ResourceAttributes`.
   - `TestOtelCollectorConfigJournaldOperators`: a journald source with the preset `valkey` gets the `journald` operators, then `valkey`'s; one with the preset `journald` gets them once.
-  - `TestOtelCollectorConfigLeavesOutTooOldPreset`: a preset with `min_agent_version: 3.14.0` and a pmm-agent at 3.13.0 give a process without that source, and its id in the second result.
+  - `TestOtelCollectorConfigLeavesOutTooOldPreset`: a preset with `min_agent_version: 3.15.0` and a pmm-agent at 3.14.0 give a process without that source, and its id in the second result.
   - `TestSendSetStateStoresOtelAgentTooOld` (sqlmock, exact SQL and arguments, once): the same case through `sendSetStateRequest` gives one UPDATE on `log_sources` that sets `LOG_SOURCE_STATE_AGENT_TOO_OLD` for that id and collector.
-  - `TestSendSetStateWithholdsOtelFromOldAgent`: with a pmm-agent at 3.12.0, the newest version that must be refused (D36), the request has no `otel-collector` process. With one at 3.13.0 it has.
+  - `TestSendSetStateWithholdsOtelFromOldAgent`: with a pmm-agent at 3.13.0, the newest version that must be refused (D36), the request has no `otel-collector` process. With one at 3.14.0 it has.
   - `TestSendSetStateIgnoresOtelWhenDisabled`.
 - [ ] **Step 2: Run them.** `make gen && cd managed && go test ./services/agents/ -run Otel`. Expected: FAIL.
 - [ ] **Step 3: Implement** `otelCollectorConfig` and the `state.go` changes.
@@ -462,13 +468,14 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `clearDerivedPaths` (:434-467);
     - Kingpin flags with `PMM_AGENT_*` env vars (:511-548). Each list's flag takes one comma-separated value that replaces the list: a repeatable flag would append to the file's list at every start, because `get()` parses the flags again onto the config loaded from the file (:384-391) and the result is saved;
     - new `type LogSources struct { AllowedPaths []string \`yaml:"allowed-paths"\`; AllowedJournaldUnits []string \`yaml:"allowed-journald-units"\` }`, added to `Config` (:173-205) as `LogSources LogSources \`yaml:"log-sources"\``. When a key is absent, its list is the default below; an explicit empty list stays empty.
+    - `OtelLocalReceiver bool \`yaml:"otel-local-receiver"\``, with the flag `--otel-local-receiver` and `PMM_AGENT_OTEL_LOCAL_RECEIVER`, default false (D77).
   - `agent/config/config_test.go`
-  - `managed/services/supervisord/pmm_config.go` (:180-192): add `--paths-otelcol-data-dir=/srv/otelcol/data --log-sources-allowed-paths=/srv/logs` to the server's `[program:pmm-agent]` command, and update both goldens, `managed/testdata/supervisord.d/pmm-db_enabled.ini` and `pmm-db_disabled.ini`.
+  - `managed/services/supervisord/pmm_config.go` (:180-192): add `--paths-otelcol-data-dir=/srv/otelcol/data --log-sources-allowed-paths=/srv/logs --otel-local-receiver` to the server's `[program:pmm-agent]` command, and update both goldens, `managed/testdata/supervisord.d/pmm-db_enabled.ini` and `pmm-db_disabled.ini`.
   - `documentation/`: the allow-list page of the OTEL section (the roadmap's docs list): the default, and how to add a directory for OS or application logs.
 
 **Interfaces:**
-- Produces `cfg.Paths.OtelCollector`, `cfg.Paths.OtelCollectorDataDir` and `cfg.LogSources`. Task 6 reads them.
-- **Default allow-lists (D38, D47):** the two lists in the roadmap's pmm-agent config section, for `log-sources.allowed-paths` and `log-sources.allowed-journald-units` [I: distro defaults; plan 04, Task 2's spike confirms them on the D32 matrix].
+- Produces `cfg.Paths.OtelCollector`, `cfg.Paths.OtelCollectorDataDir`, `cfg.LogSources` and `cfg.OtelLocalReceiver`. Task 6 reads them.
+- **Default allow-lists (D38):** the two lists in the roadmap's pmm-agent config section, for `log-sources.allowed-paths` and `log-sources.allowed-journald-units` [I: distro defaults; plan 04, Task 2's spike confirms them on the D32 matrix].
   - A discovered path or unit gets no bypass (D47). Both lists are stored in `pmm-agent.yaml` at the first start, as every path is, so a later change of a default doesn't reach existing nodes.
   - It is not all of `/var/log`, which holds `auth.log`, `secure` and `audit/`: the collector reads as root (ADR-26). The node's admin adds other directories in `pmm-agent.yaml`; the server can't. PMM Server's own node gets `/srv/logs` from the supervisord flag above.
   - An entry is a directory or a file; Task 6's `CheckAllowed` defines what it admits.
@@ -478,6 +485,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `TestLoadEmptyAllowListStaysEmpty`: `allowed-paths: []` in the file gives an empty list, not the default.
   - `TestLoadKeepsAllowListAcrossSave`: load a file with `allowed-paths: [/var/log/mysql, /opt/app/logs]`, call `SaveToFile`, reload, and get the same list. This is the upgrade-survival AC from PMM-15577.
   - `TestEnvAllowListReplacesFile`: with `allowed-paths: [/a]` in the file, `PMM_AGENT_LOG_SOURCES_ALLOWED_PATHS=/srv/logs,/b` gives `[/srv/logs /b]`, also after `SaveToFile` and a second load.
+  - `TestLoadOtelLocalReceiver`: false by default; `--otel-local-receiver` or `PMM_AGENT_OTEL_LOCAL_RECEIVER=true` gives true.
 - [ ] **Step 2: Run them.** `cd agent && go test ./config/ -run 'Otel|AllowList'`. Expected: FAIL.
 - [ ] **Step 3: Implement** the fields, defaults and flags, then the server program flags and the docs page. pmm-agent creates `/srv/otelcol/data` itself (Task 7).
 - [ ] **Step 4: Run them again.** Same command, plus `cd managed && go test ./services/supervisord/`. Expected: PASS.
@@ -502,43 +510,46 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 **Interfaces:**
 - Consumes `agentv1.OtelCollectorParams` (Task 4), `config.LogSources` (Task 5), and `logoperators.Check` and `EscapeDollars` (Task 2).
 - Produces:
-  - `type RenderInput struct { ServerAddress string; WithoutTLS, InsecureTLS bool; Username, Password string; DataDir string; TelemetryPort uint16; AllowedPaths, AllowedUnits []string; Readable func(path string) error; Validate func(yaml []byte) error; JournalctlAvailable bool }`.
+  - `type RenderInput struct { ServerAddress string; WithoutTLS, InsecureTLS, LocalReceiver bool; Username, Password string; DataDir string; TelemetryPort uint16; AllowedPaths, AllowedUnits []string; Readable func(path string) error; Validate func(yaml []byte) error; JournalctlAvailable bool }`.
     - The endpoint is built from `ServerAddress` and `WithoutTLS`, as the vmagent case does (`agent/agents/supervisor/supervisor.go:1139-1148`). `config.Server.URL()` (`agent/config/config.go:76-93`) is not used: it embeds `user:password` and always says `https`.
   - `func Render(p *agentv1.OtelCollectorParams, in RenderInput) (yaml []byte, statuses []*agentv1.LogSourceStatus, err error)`. `yaml` is nil when no source is accepted; every status is still returned, and the caller (Task 7) starts no process.
   - `func UnitAllowed(unit string, allowed []string) bool`: the unit matches an entry, in which `*` stands for any run of characters. `Render` and plan 04's discovery both use it.
   - `func CheckAllowed(path string, allowed []string) (resolved string, err error)`.
     - It rejects a path that is not absolute or has a `..` element, then cleans it.
     - It resolves symlinks with `filepath.EvalSymlinks` on the longest part of the path that exists, and keeps the rest as written. For a glob it does so for the static directory prefix, so a pattern with a glob in the file name only, as plan 04's `PostgresLogGlob` builds, is accepted in a directory an entry covers. It resolves an entry the same way, up to its first `*`.
-    - The resolved path must be admitted by an entry. An entry admits the path itself, anything below it, and its rotated siblings: the entry followed by `.` or `-` and no further `/`. So `/var/log/mysqld.log` admits `/var/log/mysqld.log-20261109`, and `/var/log/mysql` admits `/var/log/mysql/error.log` and `/var/log/mysql.err`, but not `/var/log/mysql-x/y` or `/var/log/mysqlx`. In an entry `*` matches exactly one path segment, and nothing else is a wildcard (D47).
+    - The resolved path must be admitted by an entry. An entry admits the path itself, anything below it, and its rotated siblings: the entry followed by `.` or `-` and no further `/`. So `/var/log/mysqld.log` admits `/var/log/mysqld.log-20261109`, and `/var/log/mysql` admits `/var/log/mysql/error.log` and `/var/log/mysql.err`, but not `/var/log/mysql-x/y` or `/var/log/mysqlx`. In an entry `*` matches exactly one path segment, and nothing else is a wildcard (D38).
 - Rendering rules (D11):
-  - **One pipeline per accepted source,** `logs/<id>`: receivers `[filelog/<id>]` or `[journald/<id>]`, processors `[memory_limiter, resource/pmm, resource/<id>]`, with `transform/guard-<id>` after `memory_limiter` for a file source, exporters `[otlphttp]`. There is no `batch` processor: batching happens in the exporter, after the disk queue (D41).
+  - **One pipeline per accepted source,** `logs/<id>`: receivers `[file_log/<id>]` or `[journald/<id>]`, processors `[memory_limiter, resource/pmm, resource/<id>]`, exporters `[otlp_http]`. There is no `batch` processor: batching happens in the exporter, after the disk queue (D41).
   - **Ids:** a source whose id is not a canonical UUID (`uuid.Parse` gives the same string back) is left out and logged at Error, with no status: the id goes into component names.
   - **Operator check (D39):** each source's `OperatorsYaml` goes through `logoperators.Check(…, logoperators.Node)`, whatever the server validated. A source that fails, or whose YAML doesn't parse, is left out with `PRESET_REJECTED` and the check's message as its reason.
   - **The node's collector decides last:** when `Validate` (nil skips this) refuses the config, `Render` validates each accepted source alone, drops those that fail with `PRESET_REJECTED` and the collector's message, and validates the rest. If that fails too, it returns the error and no YAML.
-  - **`filelog/<id>`:** `include: [path, path + ".*", path + "-*"]`, which match rotated names such as `error.log.1`, `mysqld.log-20261109` and `mongod.log.2026-11-09T00-00-00`; `exclude: [path + "*.gz", path + "*.xz", path + "*.bz2", path + "*.zst"]` (a renamed file keeps being read from its checkpoint; compressed rotations are skipped), `include_file_path: true`, `include_file_path_resolved: true`, `include_file_record_number: true` (D43), `start_at: end` for every source, so lines already in a file are not collected; the explorer's empty state says when a source collects but has no lines yet (plan 08). Showing a file's existing lines can be added after the collector spike settles how filelog treats `start_at` and old timestamps; `storage: file_storage`, `max_log_size: 65536`. These patterns are the only rotation handling: every file source gets them, PMM Server's own included (Task 8).
-    - `operators` starts with one operator that pmm-agent writes itself: `copy` from `attributes["log.file.path_resolved"]` to `resource["pmm.guard.path"]`. The source's checked operators follow; on each `recombine` among them pmm-agent sets `source_identifier: resource["pmm.guard.path"]`, a key no preset may carry (Task 2), so a merged record holds lines of one resolved file and the guard judges it by that file [I, Step 0].
-  - **`journald/<id>`:** `units`, `start_at: end`, `storage: file_storage`, `operators`.
-  - **`transform/guard-<id>`** (file sources only): `log_statements` with context `log` and `error_mode: propagate`.
-    - Every statement has the same condition: `resource.attributes["pmm.guard.path"]` is nil, or it doesn't match `<roots>`. A missing value blocks: the guard fails closed.
-    - It reads a value no preset can touch (D39): pmm-agent's own first operator writes it before any preset operator runs, and `Check` refuses every operator that names `resource`. The condition reads only the resource, so no statement changes its own condition.
-    - A blocked record keeps only the fixed body `[blocked by pmm-agent: the file resolves outside the allowed directories]`. The statements set that body, remove every attribute, set the timestamp to the observed time, clear the severity number and text, the trace ID, the span ID and the flags, and clear the scope name, version and attributes. Records of one file share a resource of their own, so clearing the scope touches no other file's records.
-    - `resource/<id>` deletes `pmm.guard.path` after the guard, so it isn't stored.
-    - It stops content leaving the node; it doesn't stop the read. While pmm-agent runs as root, so does the collector (ADR-26), and the allow-list and this guard are the only limits on what it reads and ships. The threat model (PMM-15591) records the guard as an egress control with two limits: filelog resolves the name after opening the file [I], so a local user who can write an allowed directory can race it; and a hard link from a root to a file outside it passes unless the host sets `fs.protected_hardlinks=1`.
-    - `<roots>` is one regular expression, `^(…)$`, with one alternative per resolved allow-list entry: `regexp.QuoteMeta(entry)`, with each `*` of the entry as `[^/]+`, followed by `(/.*|[.-][^/]*)?`, the same rule as `CheckAllowed`. The expression then goes through `ottlString`, which escapes it for an OTTL string literal.
+  - **`file_log/<id>`:** `include: [path, path + ".*", path + "-*"]`, which match rotated names such as `error.log.1`, `mysqld.log-20261109` and `mongod.log.2026-11-09T00-00-00`; `exclude: [path + "*.gz", path + "*.xz", path + "*.bz2", path + "*.zst"]` (a renamed file keeps being read from its checkpoint; compressed rotations are skipped), `include_file_path: true`, `include_file_path_resolved: true`, `include_file_record_number: true` (D43), `start_at: end` for every source. Each source is its own receiver with its own checkpoints, so `start_at` applies to that receiver's first poll: a new source starts at the end of its file. A file that appears later under an existing source, a rotation or one created while the collector was stopped, is read from its start, and lines in it older than the retention are dropped on the server (D55) [I: `fileconsumer` at v0.167.0 sets `FromBeginning` only when the receiver's own storage holds offsets; Step 0 confirms]; `retry_on_failure: {enabled: true, initial_interval: 1s, max_interval: 30s, max_elapsed_time: 0}`, because without it the stanza adapter only logs a refused hand-off and the line is lost past its checkpoint (D41); the explorer's empty state says when a source collects but has no lines yet (plan 08). Showing a file's existing lines can be added after the collector spike settles how `file_log` treats `start_at` and old timestamps; `storage: file_storage`, `max_log_size: 65536`. These patterns are the only rotation handling: every file source gets them, PMM Server's own included (Task 8).
+    - `operators` starts with the read-time guard, one `filter` operator that pmm-agent writes itself (D71). The source's checked operators follow. On each `recombine` among them pmm-agent sets `max_log_size: 1048576` and `max_batch_size: 1000`, keys no preset may carry (Task 2), so a record stays under a node's 2 MiB request even when another session's lines join it (D61) [I, Step 0]. `source_identifier` keeps its default, `attributes["log.file.path"]`, which `file_log` sets: the guard has already dropped every line of a file outside the roots, so grouping needs no stronger key.
+  - **`journald/<id>`:** `units`, `start_at: end`, `storage: file_storage`, the same `retry_on_failure` as `file_log`, `operators`.
+  - **The read-time guard** (file sources only, D71):
+    - The operator is `{type: filter, expr: 'not (attributes["log.file.path_resolved"] matches <source roots> and attributes["log.file.path_resolved"] matches <roots>)'}`. `filter` drops an entry when its expression is true.
+    - It fails closed. A missing `log.file.path_resolved` matches nothing, so its entry is dropped, and an entry whose expression fails to evaluate is dropped too: at v0.167.0 `filter` passes an entry on only when the expression returns `false` (`operator/transformer/filter/transformer.go`).
+    - It runs before any preset operator, so no preset can change what it reads. `Check` still refuses any field under `log.file.*` and any field rooted at `resource` (Task 2).
+    - A dropped line isn't stored and isn't shown in the explorer. At v0.167.0 `filter` keeps no counter, and `otelcol_receiver_accepted_log_records` counts the entries left after the operators, so no collector metric counts the drop [I, Step 0].
+    - It stops content leaving the node; it doesn't stop the read. While pmm-agent runs as root, so does the collector (ADR-26), and the allow-list and this guard are the only limits on what it reads and ships. The threat model (PMM-15591) records the guard as an egress filter with two limits: `file_log` resolves the name after opening the file [I], so a local user who can write an allowed directory can race it; and a hard link from a root to a file outside it passes unless the host sets `fs.protected_hardlinks=1`.
+    - A parser that writes to the bare `attributes`, as `json_parser` does by default, merges keys from the line, so a line can overwrite a `log.file.*` key after the guard has read it. That changes only what the explorer shows, the file path and the reading order (`log.file.record_number`), and how `recombine` groups lines. It can't bring back a line the guard dropped.
+    - `<source roots>` is the source's own directories (D71), one regular expression, `^(…)$`, with one alternative for files directly in the directory of its path and, when the path exists, one for the directory it resolves to at render, each `regexp.QuoteMeta(dir) + "/[^/]+"`, with each `*` as `[^/]+`. Without it a symlink in one source's directory to another allowed file, say from the PostgreSQL log directory to `/var/log/mysqld.log`, would ship that file under the PostgreSQL service. It doesn't separate two files in one directory; a stricter rule, the file and its rotations only, would block a log symlink that is re-pointed on rotation to a new file, and nothing re-renders a source that is collecting.
+    - `<roots>` is one regular expression, `^(…)$`, with one alternative per resolved allow-list entry: `regexp.QuoteMeta(entry)`, with each `*` of the entry as `[^/]+`, followed by `(/.*|[.-][^/]*)?`, the same rule as `CheckAllowed`.
+    - pmm-agent writes each regular expression into the expression with `strconv.Quote`; `expr` reads Go's string escapes [I, Step 0]. Then, like every operator scalar, the expression goes through `EscapeDollars`. Both regular expressions are constants, so `Validate` refuses one that doesn't compile.
     - It covers files that the collector opens after `CheckAllowed` ran: a glob or a rotation pattern can match a symlink created later (ADR-08 resolves symlinks before the check).
   - **`resource/pmm` and `resource/<id>`:** `actions` with `upsert` for each attribute.
   - **`memory_limiter`:** `check_interval: 1s`, `limit_mib: 128`.
-  - **`otlphttp`:**
-    - `endpoint`: `http://127.0.0.1:4318` when `SendToLocalReceiver`, otherwise `https://<ServerAddress>/otlp` (`http://` with `WithoutTLS`);
+  - **`otlp_http`:**
+    - `endpoint`: `http://127.0.0.1:4318` when `LocalReceiver`, which is pmm-agent's own `OtelLocalReceiver` (Task 5, D77), otherwise `https://<ServerAddress>/otlp` (`http://` with `WithoutTLS`);
     - `headers.Authorization`: `Basic base64(user:pass)`, and only when not local;
     - `tls.insecure_skip_verify: InsecureTLS`, `compression: gzip`;
     - `retry_on_failure: {enabled: true, initial_interval: 5s, max_interval: 30s, max_elapsed_time: 0}`: a batch is never dropped for age (D41);
-    - `sending_queue: {enabled: true, storage: file_storage, sizer: bytes, queue_size: SendingQueueMib·2²⁰}`;
-    - **Request size:** the exporter's own batcher, after the queue, bounded by bytes: 8 MiB a request and a 5 s flush (D41). Nothing is acknowledged to filelog before it is on disk, and every request stays under nginx's 10 MB limit before compression. pmm-agent sends SIGKILL 5 s after SIGTERM (`agent/agents/process/process.go:40,274-281`), so the collector can't count on a clean shutdown to flush.
-  - **`extensions.file_storage`:** `directory: <DataDir>/storage`, `create_directory: true`, `compaction.on_start: true`, `compaction.directory: <DataDir>/storage`.
+    - `sending_queue: {enabled: true, storage: file_storage, sizer: bytes, queue_size: SendingQueueMib·2²⁰, num_consumers: 2}` (D58): with the default 10 consumers, a fleet draining its queues after an outage sends ten requests per node at once;
+    - **Request size:** the exporter's own batcher, after the queue, bounded by bytes: `sending_queue.batch: {sizer: bytes, min_size: 1 MiB, max_size: 2 MiB, flush_timeout: 5s}` (D41, D58). Without `min_size` the batcher flushes at its default of 8 KiB, so a busy node would send hundreds of small requests a second. `otlp_http` batches only when `sending_queue.batch` is set. A line leaves `file_log` or journald only once the queue holds it: the receivers retry a refused hand-off (a `memory_limiter` refusal, a full queue), and the collector runs with `--feature-gates=stanza.synchronousLogEmitter`, so a line isn't held in the emitter's buffer past the checkpoint that covers it. A multi-line preset is the exception: `recombine` holds a partial entry in memory until it is complete or its `force_flush_period` passes, and the checkpoint moves past it meanwhile, so a SIGKILL or an OOM kill loses at most that entry; on SIGTERM `recombine` flushes within 1 s, inside pmm-agent's 5 s, and the entry is lost too if the queue refuses the hand-off for that whole second (D41). Every request stays under `/otlp/`'s 4 MiB limit before compression, which nginx and the server's receiver enforce (D58). pmm-agent sends SIGKILL 5 s after SIGTERM (`agent/agents/process/process.go:40,274-281`), so the collector can't count on a clean shutdown to flush.
+  - **`extensions.file_storage`:** `directory: <DataDir>/storage`, `create_directory: true`, `compaction.on_start: true`, `compaction.directory: <DataDir>/storage`, `recreate: true` and `fsync: false` (D60). A torn database is renamed aside and the collector starts with an empty one, instead of failing on every start. Without `fsync`, a power loss of the node can lose the queue's last writes; a node writes once per batch the receivers emit, and an fsync each time would cost a busy node more than those seconds are worth. Compaction at start writes a second copy of the queue, so the volume needs as much free space again.
   - **`service.telemetry.metrics`:** a pull reader on `127.0.0.1:<TelemetryPort>`.
   - **No `receivers.otlp`.**
-  - **Escaping:** every string that comes from params, from local config or from credentials goes through `logoperators.EscapeDollars` before marshalling: paths, units, resource attribute keys and values, the server address, and each scalar in the operators. The binary has only the `file` confmap provider (plan 01, Task 1; D39), and `${file:…}` in a root collector's config would be a file read outside the allow-list.
+  - **Escaping:** every string that comes from params, from local config or from credentials goes through `logoperators.EscapeDollars` before marshalling: paths, units, resource attribute keys and values, the server address, and each scalar in the operators. The binary has only the `file` confmap provider (plan 01, Task 1; D73), and `${file:…}` or `${/path}` in a root collector's config would be a file read outside the allow-list (D73).
   - **Statuses:**
     - A file source that `CheckAllowed` refuses gives `NOT_ALLOWED`, with a reason that names the directory and the key to add it to, `log-sources.allowed-paths` (D47).
     - `Readable(resolved path)` failing gives `NOT_FOUND` when the error wraps `fs.ErrNotExist`, otherwise `NOT_READABLE`.
@@ -547,14 +558,15 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - An accepted source gives `COLLECTING`. It means "accepted"; the supervisor reports it as `COLLECTING` only while the process runs (Task 7b).
 
 - [ ] **Step 0: Spike [I].** None of the collector behaviour below has been checked against the pinned version. Check each point with the binary from plan 01, Task 1, record the result in the PR description, and adjust the rule above where the pinned version differs:
-  - **confmap:** `$$` in a value arrives as one `$`; `${env:PATH}` and `${http://…}` fail to resolve, because the binary has only the `file` provider.
-  - **filelog:** `include_file_path_resolved` and `include_file_record_number` exist, and name their attributes `log.file.path_resolved` and `log.file.record_number`.
-  - **The guard's key:** a stanza `copy` to `resource["pmm.guard.path"]` works as the first operator, and filelog emits the records of each file under their own resource. If it doesn't, the guard reads `attributes["log.file.path_resolved"]` instead, and `logoperators.Check` also refuses the bare `attributes` root as a `parse_to`, `to` or `field` target, so no parser can write that key from log content.
-  - **`recombine`:** with a resource field as `source_identifier`, lines of two files are never merged, nor lines that lack the field with lines that have it. Otherwise the identifier is `attributes["log.file.path_resolved"]`, with the `Check` rule of the fallback above; if two files' lines can still share a record, `recombine` leaves both lists and multi-line entries stay separate records.
+  - **confmap:** `$$` in a value arrives as one `$`; `${env:PATH}` and `${http://…}` fail to resolve, because the binary has only the `file` provider; `${/etc/hostname}` resolves to that file's content, because `file` is the default scheme (D73).
+  - **file_log:** `include_file_path_resolved` and `include_file_record_number` exist, and name their attributes `log.file.path_resolved` and `log.file.record_number`.
+  - **The guard:** a `filter` as the first operator sees `log.file.path_resolved` on every entry, before any preset operator; an entry without it, or outside either set of roots, is dropped; a root holding `\` and `"`, written with `strconv.Quote`, matches its own files. Check whether any collector metric counts a dropped entry; the source shows none at v0.167.0. If none does, the docs say a dropped line leaves no trace on the server.
+  - **`start_at`:** with a checkpoint for file A, a new file B under the same source's pattern is read from its start; a new source's existing file C is read from its end, also while other sources have checkpoints.
+  - **`recombine`:** with the default `source_identifier`, lines of two files under one source are never merged, and `max_log_size` and `max_batch_size` flush an entry at 1 MiB and at 1,000 lines.
   - **`otelcol validate`:** it refuses what only the node can know, such as a `location` zone the host can't load. What it misses makes the collector exit at start, and every source reports that it isn't running (Task 7b).
-  - **OTTL:** the exact statements for the guard (setting the body, removing every attribute, the timestamp, severity, trace, span, flags and scope paths); that a nil value in the condition blocks the record under `error_mode: propagate`; and how a string literal escapes `\` and `"`, which `ottlString` implements. If the pinned version has a prefix function, use it instead of the regular expression.
   - **`file_storage`:** the `compaction.directory` key, and where compaction writes when it is unset.
-  - **Delivery (D41):** the exporter batches after the persistent queue, with a byte limit on a request, and `sending_queue.sizer: bytes` exists. If the exporter can't batch after the queue at the pinned version, use the `batch` processor with `timeout: 5s`, `send_batch_size: 128`, `send_batch_max_size: 128` (128 × 64 KiB is 8 MiB of bodies) and `sizer: requests` with `queue_size: SendingQueueMib / 8`, and tell the plan's owner: D31's wording then gains "up to 5 s of acknowledged records can be lost on a hard kill", and the docs say so.
+  - **Hand-off to the queue (D41):** with `retry_on_failure` on the receiver and the `stanza.synchronousLogEmitter` feature gate, a `ConsumeLogs` error is retried and the checkpoint never passes a line the queue doesn't hold, except the entry a `recombine` is still joining; record how long that window is with the presets' `force_flush_period`. If the gate has another name or doesn't exist at the pinned version, record what the emitter does instead and add the loss window to D31.
+  - **Delivery (D41):** the exporter batches after the persistent queue, with a byte limit on a request, and `sending_queue.sizer: bytes` exists. If the exporter can't batch after the queue at the pinned version, use the `batch` processor with `timeout: 5s`, `send_batch_size: 32`, `send_batch_max_size: 32` (32 × 64 KiB is 2 MiB of bodies) and `sizer: requests` with `queue_size: SendingQueueMib / 2`, and tell the plan's owner: D31's wording then gains "up to 5 s of acknowledged records can be lost on a hard kill", and the docs say so.
   - **Telemetry:** the config keys for a pull reader on a loopback port.
 - [ ] **Step 1: Write the failing tests.**
   ```go
@@ -581,27 +593,28 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
   func TestRenderEscapesEveryUserString(t *testing.T) { /* "${file:/etc/hostname}" is in the path, a unit, an app name (service.name), a resource attribute's key and, through the unexported renderer that runs after Check, an operator value next to '{{ .server_auth_b64 }}'. The YAML holds "$${file:/etc/hostname}" in each place, keeps the braces, and with every "$$" taken out has no "$" left */ }
   func TestRenderDropsSourceWithForbiddenOperators(t *testing.T) { /* A's operators remove attributes["log.file.path_resolved"], B is plain: A is PRESET_REJECTED with Check's message, B is COLLECTING, the YAML has logs/B and no logs/A. Repeat with a `file` output operator and with `to: resource.x` */ }
-  func TestRenderGuardIsFirst(t *testing.T) { /* operators[0] of every filelog receiver is pmm-agent's copy to resource["pmm.guard.path"]; every recombine of a file source has source_identifier resource["pmm.guard.path"]; transform/guard-<id> comes right after memory_limiter; resource/<id> deletes pmm.guard.path */ }
+  func TestRenderGuardIsFirst(t *testing.T) { /* operators[0] of every file_log receiver is pmm-agent's filter on attributes["log.file.path_resolved"]; every recombine of a file source has max_log_size 1048576, max_batch_size 1000 and no source_identifier; the processors are exactly memory_limiter, resource/pmm and resource/<id> */ }
   func TestRenderIgnoresDiscoveredFlag(t *testing.T) { /* outside the allow-lists a path and a unit are NOT_ALLOWED with Discovered true and false; each reason names the directory or the unit and its pmm-agent.yaml key; the entry "postgresql@*.service" admits postgresql@16-main.service */ }
-  func TestRenderGuardRoots(t *testing.T) { /* a file source's guard has the resolved allow-list, with the sibling rule and [^/]+ for an entry's *; a journald source has no guard; a root named `a.b+c (d)"e` is quoted for the regular expression and for the OTTL literal (golden) */ }
+  func TestRenderGuardRoots(t *testing.T) { /* a file source's filter has its own source roots (the directory of its path and of its resolved path) and the resolved allow-list, with the sibling rule and [^/]+ for an entry's *; a journald source has no filter; a root named `a.b+c (d)"e` is quoted for the regular expression and for the expr string (golden) */ }
   func TestRenderRejectsNonUUIDSourceID(t *testing.T) { /* a source with the id "../x" is in neither the YAML nor the statuses; the one next to it is COLLECTING */ }
   func TestRenderDropsSourceTheCollectorRejects(t *testing.T) { /* Validate fails for any YAML that holds source A's path: A is PRESET_REJECTED with Validate's message, B is COLLECTING, the YAML has logs/B only. With a Validate that always fails, Render returns that error and a nil YAML */ }
-  func TestRenderedFilelogUsesStorageAndStartAtEnd(t *testing.T) { /* assert storage, start_at, include_file_path, include_file_path_resolved, include_file_record_number, the .* and -* rotation patterns and the compressed excludes */ }
+  func TestRenderedFileLogUsesStorageAndStartAtEnd(t *testing.T) { /* assert storage, start_at, include_file_path, include_file_path_resolved, include_file_record_number, the .* and -* rotation patterns and the compressed excludes */ }
   func TestRenderNoAcceptedSources(t *testing.T) { /* two sources outside the allow-list: yaml is nil, err is nil, both statuses are NOT_ALLOWED */ }
   func TestRenderEndpoint(t *testing.T) { /* ServerAddress "pmm.example:8443": https://pmm.example:8443/otlp; with WithoutTLS: http://; neither holds the username or the password outside the Authorization header */ }
-  func TestRenderLocalReceiverHasNoAuth(t *testing.T) { /* SendToLocalReceiver: endpoint 127.0.0.1:4318, no Authorization header */ }
+  func TestRenderLocalReceiverHasNoAuth(t *testing.T) { /* LocalReceiver: endpoint 127.0.0.1:4318, no Authorization header */ }
   func TestRenderHasNoOTLPReceiver(t *testing.T) { /* receivers has no key "otlp" */ }
 
   // The tests below run the real collector; each is skipped when PMM_OTEL_CONTRACT_BINARY is unset.
-  func TestContractRequestsStayUnder10MB(t *testing.T) { /* render a config for one file source, point otlphttp at an httptest server that records each request's body size and answers 413 above 10,000,000 bytes; write 2,000 lines, each 64 KiB of base64 text from random bytes (no newline inside a line, hardly compressible); assert every request < 10,000,000 bytes, no 413, and all 2,000 lines received */ }
-  func TestContractProviderSyntaxIsText(t *testing.T) { /* a file named `$5.log` (braces would be a glob alternation); an app name and (through the unexported renderer) an `add` operator value, each `${file:/etc/hostname} ${env:PATH} $5`; assert the collector starts and the httptest server receives exactly those strings in log.file.path, service.name and the added attribute */ }
-  func TestContractGuardBlocksSymlinkEscape(t *testing.T) { /* dir A is named `a.b+c (d)` and holds x.log; dir B holds secret.log; the source is A/x.log with A as its only root. The preset is the strongest one Check accepts: json_parser to attributes, a recombine that joins every line not starting with `{"first"` to the entry before it, time, severity, trace and scope_name parsers. Start the collector; create A/x.log.1 -> B/secret.log; append a `{"first"` line to A/x.log and, at once, JSON lines to secret.log, some not starting with `{"first"`, that carry their own "log.file.path", "log.file.path_resolved" and "pmm.guard.path" keys pointing into A. Assert for every record from secret.log: the body is exactly the blocked text; it has no attributes; its timestamp is not the line's; severity number is 0 and text is empty; trace ID, span ID and flags are empty; the scope has no name; the resource holds only the PMM attributes. Assert no byte of a secret line reaches the server, and that lines appended to A/x.log arrive parsed. */ }
+  func TestContractRequestsStayUnder4MiB(t *testing.T) { /* render a config for one file source, point otlp_http at an httptest server that records each request's body size after decompression and answers 400 above 4,194,304 bytes, as the server's receiver does; write 2,000 lines, each 64 KiB of base64 text from random bytes (no newline inside a line, hardly compressible); assert every decompressed request < 4,194,304 bytes, no 400, and all 2,000 lines received */ }
+  func TestContractProviderSyntaxIsText(t *testing.T) { /* a file named `$5.log` (braces would be a glob alternation); an app name and (through the unexported renderer) an `add` operator value, each `${file:/etc/hostname} ${/etc/hostname} ${env:PATH} $5`; assert the collector starts and the httptest server receives exactly those strings in log.file.path, service.name and the added attribute */ }
+  func TestContractGuardBlocksSymlinkEscape(t *testing.T) { /* dir A is named `a.b+c (d)` and holds x.log; dir B holds secret.log; the source is A/x.log, and A and B are both allowed, so only the source roots can drop B's lines. The preset is json_parser to attributes and a recombine that joins every line not starting with `{"first"` to the entry before it. Start the collector; create A/x.log.1 -> B/secret.log; append a `{"first"` line to A/x.log and, at once, JSON lines to secret.log, some not starting with `{"first"`, that carry their own "log.file.path" and "log.file.path_resolved" keys pointing into A. Assert that no byte of a secret line reaches the server, alone or joined to a line of A/x.log, and that lines appended to A/x.log arrive parsed. If Step 0 found a metric that counts a dropped entry, assert that it rose by the number of secret lines. */ }
   func TestContractRotationWhileStopped(t *testing.T) { /* subtests rename-create and copy-truncate: write lines A, stop the collector, write lines B, rotate, write lines C, start it; assert A and B arrive once each for rename-create, C is skipped, nothing arrives twice; for copy-truncate assert no duplicates and record what is lost */ }
+  func TestContractNoLossAtHandOff(t *testing.T) { /* subtests: memory_limiter refusing (limit_mib tiny) while 1,000 lines are written, then lifted; the queue full and SIGTERM sent under back pressure, then a restart; where the job has journald, a journald source restarted while it retries; and the MySQL error preset, whose recombine joins multi-line entries, sent SIGTERM in the middle of an entry. Every line arrives at least once. A last subtest sends that one SIGKILL instead and asserts that only lines of the unfinished entry may be missing */ }
   func TestContractQueuedRecordsSurviveKill(t *testing.T) { /* the httptest server answers 503; write 500 lines; SIGKILL the collector once its queue holds them; start it again with the server answering 200; assert all 500 lines arrive (D41) */ }
   ```
 - [ ] **Step 2: Run them.** `cd agent && go test ./agents/otelcollector/`. Expected: FAIL.
 - [ ] **Step 3: Implement `Render` and `CheckAllowed`.** Model each config section as a struct; parse operators into `[]yaml.Node`, so they are embedded without re-serialising through `map[string]any`. Add the workflow step.
-- [ ] **Step 4: Run them again.** Same command, then with `PMM_OTEL_CONTRACT_BINARY` set to a locally built binary. Expected: PASS, and the `otelcol.yml` job is green with the five real-collector tests run, not skipped.
+- [ ] **Step 4: Run them again.** Same command, then with `PMM_OTEL_CONTRACT_BINARY` set to a locally built binary. Expected: PASS, and the `otelcol.yml` job is green with the six real-collector tests run, not skipped.
 - [ ] **Step 5: Commit.**
   ```bash
   git add agent/agents/otelcollector .github/workflows/otelcol.yml
@@ -632,13 +645,13 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - It never runs under the supervisor's lock: only the render worker calls it.
 - **Supervisor contract (D40).** The collector doesn't go through `filter` (:697-730), which compares only the server's parameters, or through `tryStartProcess` (:745-780), which treats "nothing to run" as a failed start and retries it.
   - **State.** `Supervisor.otel`, guarded by `s.rw`, nil while the server sends no collector: `{ agentID string; params *agentv1.SetStateRequest_AgentProcess; port uint16; config []byte }`. `config` is the YAML last written; `port` is the telemetry port, reserved from the ports registry once and kept across restarts, so the rendered config is stable. The last render's statuses are kept apart (Task 7b).
-  - **`setAgentProcesses`.** An entry of type `AGENT_TYPE_OTEL_COLLECTOR` is taken out of the server's map before `filter` runs, and out of the existing one when the id is the same, so `filter` neither starts nor restarts it. An id that is not a canonical UUID, by Task 6's rule, is ignored with an Error log: it becomes a directory name.
+  - **`setAgentProcesses`.** An entry of type `AGENT_TYPE_OTEL_COLLECTOR` is taken out of the server's map before `filter` runs, and out of the existing one when the id is the same, so `filter` neither starts nor restarts it. An id that is not a canonical UUID, by Task 6's rule, is ignored with an Error log.
     - Present: the supervisor stores a clone of it in `otel.params` and wakes the render worker. It renders nothing itself, so `SetState` (:279-307) never waits on a render.
-    - Absent, or present under another id: a running collector process is in `toStop` like any other agent. Afterwards the supervisor removes `config.yaml`, which holds the Basic credential in plain text even when `pmm-agent.yaml` is encrypted, releases the port and clears `otel`. The `<agentID>` directory stays, so checkpoints and the queue survive OTEL being turned off and on (D15); under another id it is removed, with its queue of up to 1 GiB.
+    - Absent, or present under another id: a running collector process is in `toStop` like any other agent. Afterwards the supervisor removes the collector's temp directory, whose `config.yaml` holds the Basic credential in plain text even when `pmm-agent.yaml` is encrypted, with `releaseAgentResources` as for any agent (:423-462), and clears `otel`. The data directory stays, so checkpoints and the queue survive OTEL being turned off and on (D15), and the queue survives a new collector id after the node is registered again (D60). The checkpoints of a source don't survive a new source id: each receiver's storage file is named after it.
   - **Render worker.** One goroutine, started by `Run` and ended by its context. It holds one count in `s.forwarders` (:113) for as long as it lives, and `Run` waits for it, `agentsStopTimeout` at most, before `stopAll`. So `stopAll` closes `s.changes` only when the worker can no longer send, and leaves it open for a worker stuck on a hung mount (:1290-1297). It wakes on a signal (a channel of size 1, so signals coalesce) and, while the last render failed or left any source unaccepted, on a one-minute ticker. One pass:
     1. Under `s.rw` for writing: reserve the port if there is none; copy `agentID`, `params` and `port`. No collector: done.
     2. Off the lock: build `RenderInput` in one function, `otelRenderInput()`, from `s.cfg.Get()` and `exec.LookPath("journalctl")` with the collector's `PATH`, and call `otelcollector.Render`. `CheckAllowed`, `Readable` and `Validate` touch the filesystem here, so a hung mount blocks this goroutine and nothing else: `SetState`, `AgentsList` (:174) and `pmm-admin status` keep working.
-       - `Validate` runs `otelcol validate --config=` on the YAML, written to a 0600 file in the collector's directory, with the collector's `Env` and a 10 s timeout. It remembers the last YAML that passed, so an unchanged config runs nothing.
+       - `Validate` runs `otelcol validate --config=` on the YAML, written to a 0600 file in the collector's temp directory, with the collector's `Env` and a 10 s timeout. It remembers the last YAML that passed, so an unchanged config runs nothing.
        - A `Render` error ends the pass: it is logged, and the process, `config.yaml` and the reported statuses stay.
     3. Under `s.rw` for writing: if `otel` is nil or holds other params, drop the result and run another pass. Otherwise compare the rendered YAML with `otel.config`:
        - **equal:** nothing is restarted;
@@ -648,17 +661,17 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
        Then store `config`.
     4. Off the lock: Task 7b stores the statuses, and reports them if they differ from the last render's.
   - **`func (s *Supervisor) RerenderOtelCollector()`** wakes the worker and returns at once. It never blocks and takes no lock, so any goroutine may call it; `setAgentProcesses`, `RestartAgents` and the ticker do. Before the first `SetState`, and whenever the server sends no collector, it does nothing: the pass finds no parameters and ends.
-  - **`processParams`.** The collector's case returns before the template code (:1162-1201), which would overwrite `Args`. It returns `Path = cfg.Paths.OtelCollector`, `Args = ["--config=<OtelCollectorDataDir>/<agentID>/config.yaml"]` and `Env = ["PATH=/usr/bin:/bin"]`, and an error when the file is missing. It renders nothing.
+  - **`processParams`.** The collector's case returns before the template code (:1162-1201), which would overwrite `Args`. It returns `Path = cfg.Paths.OtelCollector`, `Args = ["--config=<paths.tempdir>/otel_collector/<agent id>/config.yaml", "--feature-gates=stanza.synchronousLogEmitter"]` and `Env = ["PATH=/usr/bin:/bin", "GOMEMLIMIT=160MiB"]`, and an error when the file is missing. After it starts, the supervisor writes 500 to `/proc/<pid>/oom_score_adj`, so under memory pressure the kernel kills the collector, which resumes from its checkpoints, before the database on the same host (D61) [I: allowed for a child of the same user]. `GOMEMLIMIT` sits above `memory_limiter`'s 128 MiB. It renders nothing.
   - **`RestartAgents`** (:310-359) stops the collector with the other agents, but `tryStartProcess` (:745-780) could move it off the port in `config.yaml`. So it clears `otel.config` and wakes the worker, whose pass starts it.
   - **`AgentsList`** (:174-204) adds the collector with `AGENT_STATUS_DONE` when `otel` is set and no process is tracked, for `pmm-admin status` and `SendActualStatuses` (Task 7b).
-  - **Files.** `<OtelCollectorDataDir>/<agentID>` has mode 0700 and `config.yaml` mode 0600. The process runs under pmm-agent's own user, as the exporters do (D35, ADR-26): no credential switch.
+  - **Files.** `config.yaml` has mode 0600 and lives in the collector's temp directory, `<paths.tempdir>/otel_collector/<agent id>`, mode 0700, the path every agent's temp directory has (`supervisor.go:1166`). pmm-agent wipes `paths.tempdir` at every start (`agent/commands/run.go:109`), so the credential doesn't outlive the process that wrote it; the first pass after a start writes the file again, because `otel.config` starts empty. `<OtelCollectorDataDir>` has mode 0700 and holds `storage` only; it is the render's `DataDir` (D77). There is one collector per pmm-agent, so the directory is not keyed by the collector's id, which changes when the node is registered again (D60). Like `NomadDataDir` it is per `paths_base`: two pmm-agents with one `paths_base` would share it, as they already share Nomad's. The process runs under pmm-agent's own user, as the exporters do (D35, ADR-26): no credential switch.
   - The telemetry port is reported as the agent's `listen_port` (Task 9 scrapes it).
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestReadable`: a readable file gives nil; a missing file wraps `fs.ErrNotExist`; a file with mode 0000 gives an error (skipped when the test runs as root); a pattern whose directory exists gives nil; a symlink and a directory at a file path give "not a regular file"; a FIFO with no writer gives "not a regular file" within one second, so the test fails if the open blocks.
   - In `otel_collector_test.go`, with the worker's pass called directly. A helper, `stubCollector(t) string`, writes a shell script that sleeps into `t.TempDir()` and returns its path for `Paths.OtelCollector`.
     - `TestRerenderOtelCollectorBeforeSetState`: on a new supervisor, `RerenderOtelCollector()` and one pass start nothing, send nothing and write no file.
-    - `TestOtelCollectorStartsFromRenderedConfig`: a `SetState` with one accepted source, then one pass: the `<agentID>` directory has mode 0700, `config.yaml` has mode 0600, the process runs with `--config=` pointing at it and `Env` `["PATH=/usr/bin:/bin"]`, and the config's telemetry endpoint uses the reserved port.
+    - `TestOtelCollectorStartsFromRenderedConfig`: a `SetState` with one accepted source, then one pass: `config.yaml` is in `<paths.tempdir>/otel_collector/<agent id>`, mode 0700, with mode 0600; `<OtelCollectorDataDir>` has mode 0700 and holds nothing but `storage`; the process runs with `--config=` pointing at the file, `Env` `["PATH=/usr/bin:/bin", "GOMEMLIMIT=160MiB"]` and `oom_score_adj` 500, and the config's telemetry endpoint uses the reserved port.
     - `TestOtelCollectorRestartsOnlyWhenConfigChanges`: a second pass with the same inputs keeps the same process (same PID). After `Readable` starts to fail for one of two sources, the next pass restarts it once, and the config has one pipeline. A `SetState` whose params differ only in a rejected source's preset restarts nothing.
     - `TestOtelCollectorNoAcceptedSource`: every source is outside the allow-list. No process is started, `config.yaml` doesn't exist, a second pass starts nothing either, `AgentsList()` holds the collector with `AGENT_STATUS_DONE`, and a logrus test hook sees no entry at Warn or above. When a source becomes accepted, the next pass starts the process.
     - `TestOtelCollectorKeepsConfigTheCollectorRejects`: with the collector running, `Validate` starts to fail for every config and a `SetState` changes a preset. After the pass the PID and `config.yaml` are unchanged.
@@ -667,14 +680,15 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     - `TestOtelCollectorRenderRunsOffTheLock`: `Readable` blocks on a channel; while the pass waits there, `AgentsList()` and a `SetState` for another agent both return within a second.
     - `TestRerenderOtelCollectorWakesWorker`: with the worker running, `RerenderOtelCollector()` leads to one pass; ten calls in a row lead to at most two.
     - `TestOtelCollectorTicker`: with the interval set to 10 ms (a field for tests, like `agentsStopTimeout`) and one source `NOT_FOUND`, passes keep coming; once every source is accepted they stop.
-    - `TestOtelCollectorRemovedFromState`: a `SetState` without the collector stops the process, removes `config.yaml`, keeps `<agentID>/storage`, and releases the port. A `SetState` that replaces a running collector with one under a new id removes the old id's directory, and no other.
+    - `TestOtelCollectorRemovedFromState`: a `SetState` without the collector stops the process, removes its temp directory with `config.yaml`, keeps `storage`, and releases the port. After a supervisor restart on the same `paths.tempdir`, wiped as `cleanupTmp` does, one pass writes `config.yaml` again. A `SetState` that replaces a running collector with one under a new id keeps `storage`, and the new process reads the same queue.
     - `TestProcessParamsOtelCollector`: the case returns the path, args and env above, and an error naming the file when `config.yaml` is missing.
+    - `TestOtelRenderInputLocalReceiver`: `otelRenderInput()` sets `LocalReceiver` to true with `cfg.OtelLocalReceiver` true and to false with it false, so a node never sends to its own `127.0.0.1:4318` unless its own flag says so (D77).
 - [ ] **Step 2: Run them.** `cd agent && go test ./agents/otelcollector/ ./agents/supervisor/`. Expected: FAIL.
 - [ ] **Step 3: Implement** everything listed above, and the docs page.
 - [ ] **Step 4: Run them again.** Same command with `-race`, then `make prepare-pr`. Expected: PASS. Then on a CHAOS VM with a Feature Build (`pmm-qa:chaos-docker-provisioning`):
   - `ps -o user= -C otelcol` prints the same user as `ps -o user= -C pmm-agent` (`root` on a packaged install).
   - `ss -ltnp | grep otelcol` shows only `127.0.0.1:<listen_port>`.
-  - `stat -c '%a' <data dir>/<agentID> <data dir>/<agentID>/config.yaml` prints `700` and `600`.
+  - `stat -c '%a' <data dir> <tempdir>/otel_collector/<agent id>/config.yaml` prints `700` and `600`, and `ls <data dir>` prints `storage` only.
 - [ ] **Step 5: Commit.**
   ```bash
   git add agent documentation
@@ -751,7 +765,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `managed/services/agents/registry.go`: in `authenticate` (:378-429), after `addNomadAgentToPMMAgent` (:412), call `ensureServerOtelCollector` for a pmm-agent whose node is a PMM Server node (`models.PMMServerNodeID`, or `Node.IsPMMServerNode` for an HA pod) on every connect, whatever the OTEL setting, as `addNomadAgentToPMMAgent` (:555-573) does for Nomad. Task 4's `IgnoreOtelCollector` withholds the collector while OTEL is off, so turning OTEL on at runtime only needs a state push, not a reconnect (ADR-25).
 
 **Interfaces:**
-- Consumes `models.EnsureOtelCollector`, `UpsertLogSource` and `RemoveLogSources` (Task 3b) and `SendToLocalReceiver` (Task 4).
+- Consumes `models.EnsureOtelCollector`, `UpsertLogSource` and `RemoveLogSources` (Task 3b), and the `--otel-local-receiver` flag on the server's pmm-agent (Task 5).
 - Produces:
   - `type ServerSource struct { File, Preset, App, ServiceID string; When func(ServerEnv) bool }`
   - `type ServerEnv struct { BuiltinPostgres, BuiltinClickHouse, InternalVictoriaMetrics, NomadEnabled bool }`. It is read from `PMM_DISABLE_BUILTIN_POSTGRES` (`managed/cmd/pmm-managed-init/main.go:93`), `PMM_DISABLE_BUILTIN_CLICKHOUSE` (:64), `VMParams.ExternalVM()` and `settings.IsNomadEnabled()`.
@@ -775,13 +789,13 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
     | `nomad-server.log` | `hclog` (new) | `nomad` | Nomad enabled |
 
     The real file is `postgresql.log`. PostgreSQL 18 writes to stdout and supervisord stores it there (`pmm_config.go:106-128`), so PMM-15575's `postgresql14.log` is stale.
-  - Each source's path is the plain file, `/srv/logs/<file>`. Task 6's filelog patterns own rotation for every file source: supervisord rotates by renaming `x.log` to `x.log.1`, which `path.*` matches, so the collector finishes lines written just before a rotation, and `file_storage` fingerprints stop it from reading a rotated copy twice.
+  - Each source's path is the plain file, `/srv/logs/<file>`. Task 6's `file_log` patterns own rotation for every file source: supervisord rotates by renaming `x.log` to `x.log.1`, which `path.*` matches, so the collector finishes lines written just before a rotation, and `file_storage` fingerprints stop it from reading a rotated copy twice.
   - New built-in presets in Task 2b:
     - `victoriametrics`: tab-separated, `2026-10-11T10:00:00.000Z<TAB>info<TAB>caller<TAB>message`;
     - `hclog`: `2026-10-11T10:00:00.000Z [INFO]  nomad: message`;
     - `ansible`: `recombine` on `PLAY [`, `TASK [` and `PLAY RECAP`; severity from `fatal:` / `failed:` (error), `changed:` / `ok:` (info).
   - `func (r *Registry) ensureServerOtelCollector(q *reform.Querier, pmmAgentID string, v *version.Parsed) error`. It seeds each default once, and leaves it alone for as long as its component runs, so an admin's changes stay:
-    - It calls `EnsureOtelCollector`, and keeps the row's `push_metrics` in line with whether the pmm-agent has a `vmagent` row (Task 3b).
+    - It calls `EnsureOtelCollector`, and keeps the row's `push_metrics` in line with Task 3b's rule.
     - `server_log_source_seeds.files` records the defaults this collector was given.
     - A default whose `When` holds and whose file is not recorded is created, unless a source with that path already exists, and its file is recorded. This also gives an upgraded install a default that a new release adds.
     - A recorded default whose `When` holds is neither created nor changed. An admin who changed its preset keeps the change, and an admin who removed the source doesn't get it back.
@@ -819,21 +833,21 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 - Modify:
   - `managed/services/victoriametrics/scrape_configs.go`: `scrapeConfigsForOtelCollector`, following `scrapeConfigsForNomadAgent` (:131-156): scheme `http`, path `/metrics`, target `net.JoinHostPort(s.host, <listen_port>)`, with `node_id`, `agent_id` and `agent_type` labels from `mergeLabels`. It returns nothing when the row's `listen_port` is 0, as pmm-agent reports it while no process runs (Task 7b). It does not look at the status: pmm-agent keeps the port across restarts (Task 7), so a restart or a crash loop leaves the scrape config, and so the node's vmagent, untouched.
   - `managed/services/victoriametrics/prometheus.go`: a `case models.OtelCollectorType` in the agent switch of `AddScrapeConfigs`, next to the Nomad case (:285-292), which skips the row while `!settings.IsOtelCollectorEnabled()`; `AddScrapeConfigs` reads the settings once with `models.GetSettings(q)`. With OTEL off pmm-agent no longer reports the collector, so the row keeps its last port, and pmm-agent may hand that port to an exporter. Turning OTEL on or off already re-sends state to every pmm-agent, which rebuilds its vmagent config
-  - `managed/services/victoriametrics/victoriametrics.go`: a server scrape of `127.0.0.1:4319`, job `otel-collector-server`, added next to the Nomad server scrape (:431-433) when `settings.IsOtelCollectorEnabled()`
+  - `managed/services/victoriametrics/victoriametrics.go`: a server scrape of `127.0.0.1:4319`, job `otel-collector-server`, added next to the Nomad server scrape (:431-433) when `settings.IsOtelCollectorEnabled()`, built by `scrapeConfigForOtelCollectorServer(interval, pmmServerNodeName)` in `scrape_configs.go`. Its static labels are `instance` and `node_name`, both PMM Server's node name, `pmmServerNodeName` (`victoriametrics.go:411-414`), which is the pod's node id in pmm-ha; the other internal jobs set `instance` the same way (`scrape_configs.go:89,120`). So each pmm-ha pod's series stay apart, and plan 03's panels and alerts, grouped `by (node_name)`, name the pod
   - `managed/services/victoriametrics/scrape_configs_test.go` and `victoriametrics_test.go`
 
 **Interfaces:**
 - Consumes `OtelCollector.listen_port`, which pmm-agent reserves from its port range in Task 7, and the collector row's `push_metrics` and `node_id` (Task 3b).
 - **Who scrapes the collector.** Its telemetry endpoint listens on loopback only, so the scraper must be on the same host:
-  - **`push_metrics` true** (every client node): the row lands in that node's own vmagent config (`FindAgentsForScrapeConfig`, `managed/models/agent_helpers.go:656-684`), where the host is `127.0.0.1` (`prometheus.go:131-132`).
-  - **`push_metrics` false** (a PMM Server node with the internal VictoriaMetrics): PMM Server scrapes the pmm-agent's node address (:133-138), which is `127.0.0.1` for its own node. In HA the existing rule skips agents on other server pods (:152-159).
+  - **`push_metrics` true** (every node that isn't a PMM Server node): the row lands in that node's own vmagent config (`FindAgentsForScrapeConfig`, `managed/models/agent_helpers.go:656-684`), where the host is `127.0.0.1` (`prometheus.go:131-132`).
+  - **`push_metrics` false** (every PMM Server node, also in HA with an external VictoriaMetrics): PMM Server scrapes the pmm-agent's node address (:133-138), which is `127.0.0.1` for its own node. In HA the existing rule skips agents on other server pods (:152-159).
   - The target's host always comes from `s.host`; nothing hard-codes `127.0.0.1`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestScrapeConfigOtelCollector`: a collector row with `push_metrics` and port 42001 appears in the vmagent config built for its pmm-agent, with target `127.0.0.1:42001`, path `/metrics` and the three labels, and not in PMM Server's own config.
-  - `TestScrapeConfigOtelCollectorOnServerNode`: a collector row without `push_metrics`, on the PMM Server node, appears in PMM Server's own config with target `127.0.0.1:<port>`.
+  - `TestScrapeConfigOtelCollectorOnServerNode`: a collector row without `push_metrics`, on the PMM Server node, appears in PMM Server's own config with target `127.0.0.1:<port>`; the same with an HA pod's pmm-agent that has a `vmagent` row.
   - `TestScrapeConfigOtelCollectorWithoutProcess`: a row with port 0 gives no scrape config, and a row with port 42001 gives none while OTEL is off. A row with port 42001 gives the same scrape config with status `RUNNING`, `STARTING` and `WAITING`, so a status change never changes vmagent's config.
-  - `TestInternalScrapeOtelServer` asserts `127.0.0.1:4319` when OTEL is enabled and no such job when it is disabled.
+  - `TestInternalScrapeOtelServer` asserts `127.0.0.1:4319`, with `instance` and `node_name` both `pmm-server`, when OTEL is enabled, and no such job when it is disabled. With HA on, two services whose HA node ids are `pmm-ha-0` and `pmm-ha-1` give that job with `instance` and `node_name` equal to their own id, so the two pods' series differ.
 - [ ] **Step 2: Run them.** `cd managed && go test ./services/victoriametrics/ -run Otel`. Expected: FAIL.
 - [ ] **Step 3: Implement** both scrape configs.
 - [ ] **Step 4: Run them again.** Same command. Expected: PASS. On a Feature Build, `otelcol_receiver_accepted_log_records_total` is queryable in VictoriaMetrics for a client node's collector and for the server collector.
@@ -866,22 +880,25 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   git commit -s -m "PMM-15571 Report OTEL usage in telemetry"
   ```
 
-### Task 10b: journald in the pmm-client Docker image
+### Task 10b: A data volume in the pmm-client Docker image
 
 **Files:**
 - Modify:
-  - `build/docker/client/Dockerfile.el9`. The `builder` stage (`FROM redhat/ubi9`, :1) installs `systemd`. Copy `/usr/bin/journalctl` and the shared libraries `ldd` lists for it into the `micro` stage (:31), the same way the image already copies the CA trust store (:81-82). Create `/usr/local/percona/pmm/data`, owned by the image's user (uid 1002), so a new named volume mounted there takes that owner.
-  - `documentation/`, in this PR (D36): the `docker run` flags, which are `-v /var/log/journal:/var/log/journal:ro -v /run/log/journal:/run/log/journal:ro -v /etc/machine-id:/etc/machine-id:ro --group-add <host systemd-journal gid>`, plus a read-only mount of each database log directory, and a named volume for the collector's checkpoints and disk queue, `-v pmm-client-data:/usr/local/percona/pmm/data`, next to the existing `pmm-client-config` volume (`documentation/docs/install-pmm/install-pmm-client/docker.md:81`, `:112`, `:204`). Without it, recreating the container, an image upgrade included, loses up to 1 GiB of queued records and every checkpoint: file sources then skip what was written while the container was down, and small discovered files are read again (D31). Also list what each Percona operator's pmm-client sidecar must mount, this volume included (PMM-15577).
+  - `build/docker/client/Dockerfile.el9`. After the copy of `/usr/local/percona/pmm` (:85-86), create `/usr/local/percona/pmm/data` owned by the image's user (uid 1002) and group 0, mode 0775: `install -d -o pmm-agent -g 0 -m 0775 /usr/local/percona/pmm/data`. A new named volume mounted there takes that owner and mode, and an arbitrary UID in group 0, as OpenShift runs it, can write it. The image ships no `journalctl` (D72): files copied from the builder stage carry no RPM metadata, so Trivy can't see their CVEs.
+  - `documentation/`, in this PR (D36): the `docker run` flags, which are a read-only mount of each database log directory and a named volume for the collector's checkpoints and disk queue, `-v pmm-client-data:/usr/local/percona/pmm/data`, next to the existing `pmm-client-config` volume (`documentation/docs/install-pmm/install-pmm-client/docker.md:81`, `:112`, `:204`). Without it, recreating the container, an image upgrade included, loses up to 1 GiB of queued records and every checkpoint: file sources then skip what was written while the container was down (D31). The page also says that journald collection needs the packaged pmm-client (RPM or DEB) on the host: in a pmm-client container a journald source reports that `journalctl` isn't available. Also list what each Percona operator's pmm-client sidecar must mount, this volume included (PMM-15577).
 
 **Interfaces:**
-- Consumes `JournalctlAvailable` in `RenderInput` (Task 6), which the supervisor sets in `otelRenderInput()` (Task 7), and `AddLogSource` (Task 3b).
+- Consumes `AddLogSource` (Task 3b). In the container, a journald source takes Task 6's `JOURNALD_UNAVAILABLE` path, because `otelRenderInput()` (Task 7) finds no `journalctl`.
 
-- [ ] **Step 1: Write the failing check.** Run `docker run --rm --entrypoint /usr/bin/journalctl percona/pmm-client:<fb-tag> --version`. Expected: FAIL, the file is missing.
+- [ ] **Step 1: Write the failing check.** Run `docker run --rm --entrypoint stat percona/pmm-client:<fb-tag> -c '%u %g %a' /usr/local/percona/pmm/data`. Expected: FAIL, the directory is missing.
 - [ ] **Step 2: Implement** the Dockerfile change.
-- [ ] **Step 3: Run the check again.** Expected: a version is printed. Then on a CHAOS VM, run the container with the documented mounts and with `sshd.service` in `log-sources.allowed-journald-units`. Add a journald source through the API, because `pmm-admin add logs` belongs to plan 04, Task 1 and comes later: `POST /v1/otel/log-sources` with that pmm-agent's id, the journald kind and `units: ["sshd.service"]`. Expect `LOG_SOURCE_STATE_COLLECTING`, and rows in `otel.logs`, within 1 minute (PMM-15577 AC). Then recreate the container with the same volumes while ClickHouse is stopped: after ClickHouse starts, the lines written before the recreate are in `otel.logs` once each.
-- [ ] **Step 4: Record** the image size change in the PR description.
-- [ ] **Step 5: Commit.**
+- [ ] **Step 3: Run the check again.** Expected: `1002 0 775`. Then:
+  - `docker run --rm --user 12345:0 -v pmm-client-data-test:/usr/local/percona/pmm/data --entrypoint touch percona/pmm-client:<fb-tag> /usr/local/percona/pmm/data/x` on a new volume succeeds.
+  - On a CHAOS VM, run the container with the documented mounts: a database's log directory, read-only, in `log-sources.allowed-paths`, and the `pmm-client-data` volume. Add a file source for that log through the API, because `pmm-admin add logs` belongs to plan 04, Task 1 and comes later: `POST /v1/otel/log-sources` with that pmm-agent's id, the file kind and the log's path. Expect `LOG_SOURCE_STATE_COLLECTING`, and rows in `otel.logs`, within 1 minute (PMM-15577 AC).
+  - A journald source added the same way reports `LOG_SOURCE_STATE_JOURNALD_UNAVAILABLE`.
+  - Stop ClickHouse, append lines to the log, and recreate the container with the same volumes: after ClickHouse starts, those lines are in `otel.logs` once each.
+- [ ] **Step 4: Commit.**
   ```bash
   git add build/docker/client/Dockerfile.el9 documentation
-  git commit -s -m "PMM-15577 Add journalctl to the pmm-client image"
+  git commit -s -m "PMM-15577 Add a data dir to the pmm-client image"
   ```

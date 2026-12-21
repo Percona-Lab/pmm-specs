@@ -1,7 +1,7 @@
 # ADR-27: A log-source id on every record
 
 - Status: Proposed. Extends ADR-02's attribute table; ADR-02's rule that log-source configuration is never copied onto records stays.
-- Date: 2026-12-13
+- Date: 2026-12-13, revised 2026-12-14
 - Tickets: PMM-15567, PMM-15572, PMM-15722
 
 ## Context

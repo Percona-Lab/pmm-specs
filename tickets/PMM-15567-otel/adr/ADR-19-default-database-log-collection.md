@@ -1,7 +1,7 @@
 # ADR-19: Database logs collected by default
 
 - Status: Proposed. This changes PMM-15584, PMM-15585 and PMM-15586, which make collection opt-in, and adds Valkey, which PMM-15587 left out.
-- Date: 2026-10-11, revised 2026-12-13 (D33) and 2026-12-14 (D47)
+- Date: 2026-10-11, revised 2026-12-13 (D33), 2026-12-14 (D47) and 2026-12-18 (D2's offer for existing services)
 - Tickets: PMM-15567, PMM-15573, PMM-15584, PMM-15585, PMM-15586, PMM-15724 (Valkey)
 
 ## Context
@@ -37,11 +37,12 @@ The epic adds `--collect-logs` to `pmm-admin add mysql|postgresql|mongodb` and l
   - Valkey: `CONFIG GET` of `logfile`, `dir`, `daemonize` and `syslog-enabled`. PMM's documented Valkey user already has `+config|get`. A relative `logfile` is joined with `dir`, which Valkey reports as its working directory. Valkey has no marker file in a data directory, so pmm-agent confirms the instance from its process (`INFO server` and `/proc`) [I], and its log path always goes through the allow-list. An empty `logfile` means stdout (a journald source) with `daemonize no`, and no log at all with `daemonize yes`.
 - One path is derived, not read: Debian and Ubuntu run PostgreSQL with `logging_collector=off`, and pmm-agent derives `/var/log/postgresql/postgresql-<version>-<cluster>.log` from `cluster_name` (D30).
 - pmm-agent discovers them, because it connects to the database and can see the files.
-- A discovered path is checked against the node's allow-list like any other; its default covers the packages' log locations (D47, ADR-26). A database that logs elsewhere gets no source until the node's admin allows the directory, and the request's reason says which.
-- Discovery runs again on every pmm-agent reconnect, and on a schedule for services whose log isn't collected yet (plan 04, Task 3).
+- A discovered path is checked against the node's allow-list like any other; its default covers the packages' log locations (D38, D47, ADR-26). A database that logs elsewhere gets no source until the node's admin allows the directory, and the request's reason says which.
+- Services that exist when the first OTEL release is installed get the same default only if an Admin accepts the offer made once when OTEL is turned on, or uses the per-service action in Inventory (D2; plan 04, Task 3; plan 03, Task 4c).
+- Discovery runs again on every pmm-agent reconnect, with a capped backoff while a request has failed, and every hour for every requested kind, collected or not (plan 04, Task 3).
 
 **When nothing can be collected:**
-- The service is still added, and pmm-admin prints why: remote host, missing file, unreadable file, logs going only to syslog, Valkey writing no log, or Valkey's `CONFIG` not permitted.
+- The service is still added. The API and the UI show why: remote host, missing file, unreadable file, logs going only to syslog, Valkey writing no log, or Valkey's `CONFIG` not permitted. pmm-admin prints it only when `--collect-logs` was typed; on the default it prints nothing about logs (plan 04, Task 4).
 - A new pmm-admin doesn't send the field to a PMM Server older than this feature.
 
 ## Consequences
@@ -49,6 +50,6 @@ The epic adds `--collect-logs` to `pmm-admin add mysql|postgresql|mongodb` and l
 - Most local database installs get error logs with no extra steps.
 - No default path is guessed, apart from the Debian PostgreSQL path, which is derived from the instance's own `cluster_name`. Guessing would attribute the wrong file whenever two instances share a host, or the layout is custom.
 - A database whose instance can't be confirmed gets no source, and pmm-admin says how to add the log by hand.
-- MariaDB gets no log collection in 3.13.0: it has no instance marker that pmm-agent can read [I; plan 04, Task 2's spike].
+- MariaDB gets no log collection in 3.14.0: it has no instance marker that pmm-agent can read [I; plan 04, Task 2's spike].
 - Remote and RDS services get no source.
 - The epic owner must agree, because this changes the tickets' acceptance criteria.
