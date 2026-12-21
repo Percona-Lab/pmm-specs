@@ -14,6 +14,7 @@
 | Fleet | [PMM-15712](https://perconadev.atlassian.net/browse/PMM-15712), [PMM-15767](https://perconadev.atlassian.net/browse/PMM-15767), [PMM-15801](https://perconadev.atlassian.net/browse/PMM-15801), [PMM-15805](https://perconadev.atlassian.net/browse/PMM-15805), [PMM-15806](https://perconadev.atlassian.net/browse/PMM-15806) |
 | Access and the connection to PMM Extensions | [PMM-15698](https://perconadev.atlassian.net/browse/PMM-15698), [PMM-15699](https://perconadev.atlassian.net/browse/PMM-15699), [PMM-15825](https://perconadev.atlassian.net/browse/PMM-15825), [PMM-15861](https://perconadev.atlassian.net/browse/PMM-15861), [PMM-15772](https://perconadev.atlassian.net/browse/PMM-15772), [PMM-15671](https://perconadev.atlassian.net/browse/PMM-15671) |
 | Texts | [PMM-15776](https://perconadev.atlassian.net/browse/PMM-15776) |
+| Bugs found in the review of this folder, open | [PMM-16228](https://perconadev.atlassian.net/browse/PMM-16228) (pmm-extensions: a `..` segment in the data or log path), [PMM-16229](https://perconadev.atlassian.net/browse/PMM-16229) (pmm: registration picks an old inventory row) |
 
 | Path | Content |
 |---|---|
