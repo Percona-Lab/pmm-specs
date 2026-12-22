@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-17
 - **Epic:** [PMM-15299](https://perconadev.atlassian.net/browse/PMM-15299), "MongoDB Clusters Overview [Phase 1, MongoDB Operations MVP]". Phase 2 is [PMM-15350](https://perconadev.atlassian.net/browse/PMM-15350). The PMM Extensions side belongs with [PMM-15254](https://perconadev.atlassian.net/browse/PMM-15254).
-- **Code base:** percona/pmm `main` at `22e4425987` (2026-12-17) and percona/pmm-extensions `main` at `32ba6094df` (2026-12-17). Line numbers refer to those commits; re-check them before you edit, because both move. Paths that start with `api/`, `managed/`, `ui/`, `build/` or `documentation/` are in percona/pmm. Paths that start with `app/`, `tests/`, `sidecar/`, `settings.yaml` or `CHANGELOG.md` are in percona/pmm-extensions.
+- **Code base:** percona/pmm `main` at `22e4425987` (2026-12-17) and percona/pmm-extensions `main` at `32ba6094df` (2026-12-17). Line numbers refer to those commits; re-check them before you edit, because both move. Paths that start with `api/`, `managed/`, `ui/`, `build/` or `documentation/` are in percona/pmm. Paths that start with `app/`, `tests/`, `sidecar/`, `settings.yaml` or `CHANGELOG.md` are in percona/pmm-extensions. Text that [PMM-16154](https://perconadev.atlassian.net/browse/PMM-16154) changed describes percona/pmm-extensions pull request 1860 at `3cca1fb259`.
 - **Implemented by:** the tickets listed in [README.md](README.md). This document records what they built. It proposes nothing.
 
 Marks used below:
@@ -345,7 +345,7 @@ A host is not eligible when any of these holds (`managed/services/om/inventory.g
 6. The supported releases are read from `om_bootstrap` (`managed/services/om/install_support.go:55-77`).
 7. Each host must have an executor host that is not reported unreachable or unhealthy, and a reported and supported OS release. All hosts must run the same distribution (`os_id`); their releases may differ (`inventory.go:505-579`).
 8. The MongoDB version must be supported on every host. Only its major and minor count, here and in what is installed: a patch version is accepted and shown, but the host gets the newest package of that series (`install_support.go:136-163`, `app/extensions/apps/om_bootstrap/strategies/packages.py:213-231,966-978`).
-9. pmm-managed creates the run in `om_bootstrap` with install method `packages` (`inventory.go:686-702`). `om_bootstrap` checks the request again and refuses more: a data or log path that is not absolute with at least two segments or that holds whitespace, a bind address with whitespace or control characters, an executor host name outside `^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$`, and a non-voting member whose priority is not 0 (`app/extensions/apps/om_bootstrap/api_routes.py:124-126,135,178-183`, `app/extensions/apps/om_bootstrap/strategy.py:99,133,135-156`).
+9. pmm-managed creates the run in `om_bootstrap` with install method `packages` (`inventory.go:686-702`). `om_bootstrap` checks the request again and refuses more: a data or log path that is not absolute with at least two segments, that has a `.` or `..` segment, or that holds whitespace, a bind address with whitespace or control characters, an executor host name outside `^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$`, and a non-voting member whose priority is not 0 (`app/extensions/apps/om_bootstrap/api_routes.py:125-126,171-176`, `app/extensions/apps/om_bootstrap/strategy.py:99,107-109,143,145-166`).
 10. If `om_bootstrap` did not apply a requested setting, the run is cancelled and the request fails (`inventory.go:704-711`). The cancel is best effort: when it fails, only a log line says so, and the run goes on (`inventory.go:464-470`).
 11. When an administrator is asked for, the run's credentials are stored, and a failure cancels the run. Otherwise the monitoring password and the keyFile are generated when the first step needs them (`managed/services/om/stepper.go:273-329`). When `environment` or `cluster` is set, the labels are stored; a failure there is only logged ([§6.1](#61-pmm-managed)) (`inventory.go:713-730`).
 
@@ -361,27 +361,29 @@ The response carries the run id, and the generated administrator password, which
 | `replica_set_name` | 1 to 64 characters, `^[A-Za-z0-9_-]+$` |
 | `mongodb_version` | required; a version the hosts support, of which only major and minor count |
 | `environment`, `cluster` | optional labels for PMM |
-| `data_path`, `log_path`, `port` (1 to 65535), `bind_ip` | required; the strings must not be empty. `om_bootstrap` also requires an absolute path of at least two segments, and accepts `..` segments (`app/extensions/apps/om_bootstrap/api_routes.py:135`) |
+| `data_path`, `log_path`, `port` (1 to 65535), `bind_ip` | required; the strings must not be empty. `om_bootstrap` also requires an absolute path of at least two segments, none of them `.` or `..`, and answers 422 otherwise. A step of a run stored with such a path before this rule is not dispatched: the dispatch answers 409 (`app/extensions/apps/om_bootstrap/strategy.py:107-109,216-217`, `app/extensions/apps/om_bootstrap/api_routes.py:171-174,669-687`) |
 | `member_configs` | per node, keyed by node id: priority (up to 1000), votes, hidden, delay in seconds, bind IP |
 | `admin_username` | at most 64 characters, `^[A-Za-z0-9._@-]*$` |
 | `admin_password` | 8 to 128 characters, marked sensitive |
 
-**Steps.** `om_bootstrap` plans every step when the run is created, and marks every step but `pre_check` as one that may be retried (`app/extensions/apps/om_bootstrap/api_routes.py:529-544`) [V]. The packages strategy plans (`app/extensions/apps/om_bootstrap/strategies/packages.py:742-760,1134-1148,1294-1300,1369-1391`) [V]:
+**Steps.** `om_bootstrap` plans every step when the run is created, and marks every step but `pre_check` as one that may be retried (`app/extensions/apps/om_bootstrap/api_routes.py:529-544`) [V]. The packages strategy plans (`app/extensions/apps/om_bootstrap/strategies/packages.py:1212-1230,1629-1643,1789-1795,1864-1887`) [V]:
 
 | Phase | Steps, in order | Where |
 |---|---|---|
 | Host steps | `pre_check`, `configure_repository`, `install_package`, `distribute_keyfile`, `configure_mongod`, `start_service`, `verify` | each host |
 | Run steps | `rs_initiate`, `create_admin_user` (when an administrator is asked for), `create_pmm_monitoring_user` | once, on the run's first host, after every host succeeded (`app/extensions/apps/om_bootstrap/api_routes.py:859-877`) |
 | Finalize steps | `enable_auth` | each host, after every run step succeeded |
-| Rollback steps | `stop_service`, `remove_config`, `remove_keyfile`, `purge_package`, `remove_data` | each host; recorded `skipped` without being dispatched on a host where a step before `install_package` has not succeeded (`app/extensions/apps/om_bootstrap/api_routes.py:934-944`, `strategies/packages.py:1438-1461`) |
+| Rollback steps | `stop_service`, `remove_config`, `remove_keyfile`, `purge_package`, `restore_repository`, `remove_data` | each host; recorded `skipped` without being dispatched on a host where a step before `configure_repository` has not succeeded (`app/extensions/apps/om_bootstrap/api_routes.py:950-959`, `strategies/packages.py:1935-1956`) |
 
 pmm-managed adds one more finalize step of its own, `confirm_monitoring`, shown per host. It is computed on each read and never stored: pending until the install has succeeded, then running until the host's `om_inventory` row has a service, then succeeded. It stays pending on an install that did not succeed, and reads running again if the service leaves `om_inventory`, or whenever PMM cannot read `om_inventory` (`managed/services/om/inventory.go:994-1020`) [V].
 
-**`pre_check`** refuses a host when (`strategies/packages.py:838-915`) [V]:
+**`pre_check`** refuses a host when (`strategies/packages.py:1308-1389`) [V]:
 - its OS release is not supported for the version;
 - the package manager is missing, or `curl` on Ubuntu;
 - a `mongod` is on `PATH`, in `/usr/local/bin` or in `/opt/*/bin`;
-- `/etc/mongod.conf` exists, or the data directory is not empty;
+- `/etc/mongod.conf` or `/etc/mongod.key` exists, also as a link, a dangling one included (`:1363-1367`);
+- anything but an empty directory that `ls` can list is at the data path: a file, a dangling link, a directory with anything in it, or one `ls` cannot list. A link to an empty directory, such as one on another volume, passes (`:996-1012`);
+- the data path, the log path or the log's directory is `/var/lib/om-bootstrap` or `/etc/mongod.om-bootstrap`, or lies below either, where the install keeps its own record (`:1015-1036`);
 - less than 5 GiB is free where the data directory will be;
 - something listens on the port;
 - the host cannot resolve the name of every member.
@@ -394,12 +396,14 @@ pmm-managed adds one more finalize step of its own, `confirm_monitoring`, shown 
 - That window has no end while the stepper does not advance the install: when the switch is off ([§7.1](#71-the-switch)), when the install is outside the newest 100 running ones, or when a rollback step has used up its attempts (Driving it, below). The PMM documentation describes this window and how to reduce exposure (`documentation/docs/use/mongodb-operations.md:170-178`) [I].
 - PMM's monitoring user is `pmm`, with `clusterMonitor` and `read` on `local`. The administrator gets `root` (`strategies/packages.py:177-189`, `managed/services/om/stepper.go:43-46`).
 - No TLS and no encryption at rest: `mongod.conf` holds only network, storage, security, replication, process and log settings (`strategies/packages.py:548-562`).
-- Rollback leaves Percona's repository in place, and does not remove the log directory (`strategies/packages.py:1385-1391,1463-1543`).
-- `install_package` writes the run's id to `/etc/mongod.om-bootstrap`. Every rollback step first checks that the marker holds this run's id, and does nothing when it does not, or when the marker is missing (`strategies/packages.py:726-736,977-978`).
-- The marker is the only guard, and it does not cover every case:
-  - Two installs on one host that both pass `pre_check` before either has installed anything write the marker in turn, the last one winning, and share `/etc/mongod.conf`, the keyFile, the data directory and the service. If the install whose id the marker holds rolls back, it can stop and remove the other install's member too, even after PMM has added it as a service (`strategies/packages.py:977-978`).
-  - `pre_check` accepts an existing empty data directory, and `remove_data` deletes it (`strategies/packages.py:892-895,1542`).
-  - The data path may contain `..` segments (see **The request**). `configure_mongod` creates the path and sets its owner to `mongod`, and `remove_data` deletes it, both as the operating system resolves it, which can be an existing directory elsewhere on the host (`strategies/packages.py:892-895,1063-1065,1542`).
+- Rollback puts the host back as `configure_repository` recorded it (`strategies/packages.py:878-993,1864-1887,1987-2257`):
+  - Before it changes anything, `configure_repository` records in `/var/lib/om-bootstrap` what the host lacks (`percona-release`, the highest missing directory on the data path, the log's directory and the service output directory, the log file when its directory is there, the `mongod` user and group), every package the host has, its own `mongod` group, where an existing data directory resolves, with its device and inode, and a copy of each Percona repository file. A retry keeps the first record. Each package install adds what it will install to the record before it starts.
+  - `purge_package` purges, with their configuration files, the packages the run planned that are installed now and that the record does not list, keeping those that a recorded package still needs, and removes the `mongod` user and group when the run created them. On Rocky every key imported since the record goes too.
+  - `restore_repository` replaces the Percona repository files with the recorded copies, undoing what `percona-release setup` changed.
+  - `remove_data` removes the directories and the log file the run created, while the directory each was made in is still the recorded one and no file system is mounted on it or below it. A data directory the host already had is emptied and kept while it is still the recorded directory and no file system is mounted below it, and left as it is otherwise. It removes nothing under these paths unless the record holds `install-started`, and deletes the record and the marker last. What it keeps, it names on stderr.
+  - A package the host had that the install upgraded keeps its new version.
+- `configure_repository` writes the run's id to `/etc/mongod.om-bootstrap` once it has recorded the host. Every rollback step first checks that the marker holds this run's id, and does nothing when it does not, or when the marker is missing (`strategies/packages.py:852-875,990`). The first attempt of `install_package` refuses the data path again as `pre_check` does, then writes `install-started` to the record (`strategies/packages.py:1436-1476`).
+- The marker is the only guard, and it does not cover two installs on one host that both pass `pre_check` before either has installed anything. Their `configure_repository` steps record the host and write the marker in turn, the last one replacing the record and winning, and the installs share `/etc/mongod.conf`, the keyFile, the data directory and the service. If the install whose id the marker holds rolls back, it can stop and remove the other install's member too, even after PMM has added it as a service (`strategies/packages.py:878-993`).
 
 **Driving it.** Every 15 s the stepper lists the newest 100 running and the newest 100 succeeded installs, skips those already registered, and advances each. An install outside those 100 is not advanced (`managed/services/om/stepper.go:29,82-126`, `managed/services/om/bootstrap_client.go:138-150`, `app/extensions/apps/om_bootstrap/api_routes.py:580-588`) [V]:
 - It dispatches the next host step of each host, the next run step once every host has succeeded, and the finalize steps once every run step has succeeded (`stepper.go:128-160`, `managed/services/om/bootstrap_decision.go:42-116`). So each step takes at least one tick.
@@ -410,7 +414,7 @@ pmm-managed adds one more finalize step of its own, `confirm_monitoring`, shown 
 - A rollback step that has used up its attempts is not dispatched again, and the later rollback steps of that host, `remove_data` included, never run. The run then stays `running`, and nothing in the API resumes or finishes it (`bootstrap_decision.go:76-93`, `stepper.go:129-142`).
 - A dispatch that PMM Extensions cannot hand to the executor counts as a failed attempt (`app/extensions/apps/om_bootstrap/api_routes.py:431-447`). So two refused dispatches, one tick apart, use up a step's attempts in about 15 s, a forward step's as well as a rollback step's.
 - The stepper logs that an operator must intervene on every tick while a host's rollback has started and is not done, also while a rollback step is simply running (`stepper.go:137-140`).
-- The rollback does not wait for forward steps that are still running on other hosts. When it starts because a step used up its attempts, nothing tries to stop them either; only an abort asks PMM Extensions to stop the steps in flight (`managed/services/om/bootstrap_decision.go:205-213`, `managed/services/om/inventory.go:933`). On both distributions, `purge_package` ignores a failed removal (`|| true`), so a removal that fails while `install_package` still runs is not reported. `remove_data` then removes the marker, and the run can end `rolled_back` with Percona Server for MongoDB installed (`strategies/packages.py:1517-1533`).
+- The rollback does not wait for forward steps that are still running on other hosts. When it starts because a step used up its attempts, nothing tries to stop them either; only an abort asks PMM Extensions to stop the steps in flight (`managed/services/om/bootstrap_decision.go:205-213`, `managed/services/om/inventory.go:933`). A package removal that fails, as on the package manager's lock while `install_package` still runs, fails `purge_package`; once its retry fails too, the host's rollback stops as above, with the record and the marker still there (`strategies/packages.py:2040-2160`).
 - When the run is read, `om_bootstrap` marks it `succeeded` once every host, run and finalize step has succeeded or been skipped, unless an abort was requested (`app/extensions/apps/om_bootstrap/reconcile.py:284-291,353-387`).
 
 **After success** (`managed/services/om/stepper.go:219-271`, `managed/services/om/bootstrap_register.go:36-109`) [V]:
@@ -554,7 +558,7 @@ Counted at the pinned commits [V].
 | UI | `ui/packages/plugins/om/tests/`: pages, Fleet tabs, the install form, the election plan, scan progress, run summaries, the API client, accessibility of tabs | 38 files, 485 `it` and `it.each` calls |
 | API tests | `api-tests/` in percona/pmm | none for `/v1/om` |
 | `om_inventory` | `tests/app/extensions/apps/om_inventory/`: config and config API, dispatch, enumeration, estate API and upserts, host and database probe, install readiness, interrupted runs, mapping, release, repository reachability, scoped refresh, switch gate, unregistered mongods, a migration test, a contract test | 414 `test_` functions |
-| `om_bootstrap` | `tests/app/extensions/apps/om_bootstrap/`: API routes, contract, dispatch, persistence, reconcile, releases, strategy, the packages strategy | 252 `test_` functions |
+| `om_bootstrap` | `tests/app/extensions/apps/om_bootstrap/`: API routes, contract, dispatch, persistence, reconcile, releases, strategy, the packages strategy | 315 `test_` functions |
 | `shared/om` | `tests/app/extensions/apps/shared/test_om_task_failure.py`, which covers `app/extensions/apps/shared/om/` | 9 `test_` functions |
 | Role gate | `tests/app/api/test_role_gate.py`, whose table of routes includes those of `om_inventory` and `om_bootstrap` | - |
 | Snapshots | `tests/app/extensions/snapshots/openapi/om_*.json`, `tests/app/extensions/snapshots/schema/om_*.json` | 4 files |
@@ -571,7 +575,7 @@ As built. Each row records a choice the code makes and the ticket that made it.
 |---|---|---|
 | D1 | Off by default, behind one switch, which gates pmm-managed's API, the collection, the stepper and `om_inventory`'s scans; `om_bootstrap` does not read it. Settings turns it on only when `om_inventory` answers; `PMM_ENABLE_OM` sets it without that check | `managed/models/settings.go:39`, `managed/services/server/server.go:140-164,612-638`; [PMM-15299](https://perconadev.atlassian.net/browse/PMM-15299) |
 | D2 | pmm-managed builds the topology from its own inventory and metrics. Scans add on-host facts, and fill in the running version and the replication set, read from the database, when those sources have none | `managed/services/om/facts.go:92-117`; [PMM-15299](https://perconadev.atlassian.net/browse/PMM-15299), [PMM-15326](https://perconadev.atlassian.net/browse/PMM-15326) |
-| D3 | pmm-managed drives every install; `om_bootstrap` plans, dispatches and records step results, marks a run succeeded, and skips the rollback of a host its run did not install on; it decides no next step, retry or rollback | `app/extensions/apps/om_bootstrap/api_routes.py:529-544,934-944`, `reconcile.py:284-291`; [PMM-15347](https://perconadev.atlassian.net/browse/PMM-15347) |
+| D3 | pmm-managed drives every install; `om_bootstrap` plans, dispatches and records step results, marks a run succeeded, and skips the rollback of a host whose run stopped before `configure_repository`; it decides no next step, retry or rollback | `app/extensions/apps/om_bootstrap/api_routes.py:522-537,950-959`, `reconcile.py:284-291`; [PMM-15347](https://perconadev.atlassian.net/browse/PMM-15347) |
 | D4 | Replica sets of one or three members, from packages, on Ubuntu and Rocky Linux, keyFile between members from the finalize step on, no TLS | `managed/services/om/inventory.go:622-626`, `strategies/packages.py:548-562,1329-1367`; [PMM-15347](https://perconadev.atlassian.net/browse/PMM-15347) |
 | D5 | A failed step is retried once, except `pre_check`; then every host rolls back; rollback acts only on hosts whose marker holds the run's id, which does not cover every case ([§7.5](#75-install)) | `bootstrap_decision.go:24-32`, `strategies/packages.py:726-736,1427-1437`; [PMM-15347](https://perconadev.atlassian.net/browse/PMM-15347) |
 | D6 | Viewers, editors and admins may view and start a collection run; every other change needs admin | `auth_server.go:73-80,129,173-182`; [PMM-15825](https://perconadev.atlassian.net/browse/PMM-15825) |
@@ -596,7 +600,7 @@ Functional limits of what is on main.
 - **Database facts.** Scans read nothing from the database of a `mongod` that requires TLS ([§7.3](#73-scans)) [V]. They do not read the running version of MongoDB 8.1 or later with authorization ([§7.3](#73-scans)) [I].
 - **Member reachability.** Before `rs_initiate`, nothing checks that members reach each other on the MongoDB port. `pre_check` checks only that each host resolves every member's name to an IPv4 address, so a host that resolves a member only to IPv6 fails it (`strategies/packages.py:438-470,912`) [V]; the documentation says the rest (`documentation/docs/use/mongodb-operations.md:153-156`) [I].
 - **The `failed` install status** is never set by the stepper on main ([§7.5](#75-install)) [V].
-- **Rollback.** The host's marker is the only guard of a rollback, and it does not cover two installs on one host, an existing empty data directory, or a data path with `..` segments. A rollback step that uses up its attempts stops its host's rollback for good, and nothing resumes it ([§7.5](#75-install)) [V].
+- **Rollback.** The host's marker is the only guard of a rollback, and it does not cover two installs on one host. A package the host had that the install upgraded keeps its new version. A rollback step that uses up its attempts stops its host's rollback for good, and nothing resumes it ([§7.5](#75-install)) [V].
 - **Deployments.** The documentation says Operations for MongoDB is not supported on AMI, PMM HA, or with an external PostgreSQL (`documentation/docs/use/mongodb-operations.md:21`) [I]. The topology collection and the stepper run only on the HA leader ([§3](#3-components-and-how-they-connect)) [V].
 - **Hosts.** Work reaches hosts only through Nomad: Nomad must be enabled in PMM Server and port 4647 published (`documentation/docs/use/mongodb-operations.md:26-27`) [I].
 - **The install API** is labelled a proof of concept in the proto ([§5](#5-the-api)) [V].
@@ -610,6 +614,7 @@ Designs that will change what this document describes. They are not on main. [D]
 - **Managed clusters**, [PMM-15859](https://perconadev.atlassian.net/browse/PMM-15859): proposed in [Percona-Lab/pmm-specs pull request 33](https://github.com/Percona-Lab/pmm-specs/pull/33), folder `PMM-15859-managed-clusters/`.
 - **MongoDB backup**, [PMM-15383](https://perconadev.atlassian.net/browse/PMM-15383): proposed in [Percona-Lab/pmm-specs pull request 34](https://github.com/Percona-Lab/pmm-specs/pull/34), folder `PMM-15383-backup/`.
 - **Script runs in pmm-agent, and the removal of Nomad**, [PMM-15976](https://perconadev.atlassian.net/browse/PMM-15976): [`../PMM-15976-script-runs/`](../PMM-15976-script-runs/README.md). It replaces the Nomad path of [§8](#8-how-work-runs-on-hosts).
+- **Install rollback**, [PMM-16154](https://perconadev.atlassian.net/browse/PMM-16154): percona/pmm-extensions pull request 1860, not merged. [§7.5](#75-install), [§12](#12-tests), [§13](#13-decisions) and [§14](#14-known-limits) already describe it at its head, as the **Code base** line says, and the [README](README.md) maps it.
 
 When one of them merges, this folder is updated in the same window ([README.md](README.md)).
 
@@ -622,4 +627,4 @@ When one of them merges, this folder is updated in the same window ([README.md](
 - PMM's general authentication and role model, beyond the rules for `/v1/om`.
 - The MongoDB monitoring that PMM has without this feature: `mongodb_exporter`, its dashboards, Query Analytics.
 - End-to-end tests in percona/pmm-qa.
-- Branches other than `main`, including `PMM-15859-managed-clusters`.
+- Branches other than `main`, including `PMM-15859-managed-clusters`, apart from the pull request heads that the **Code base** line names.
