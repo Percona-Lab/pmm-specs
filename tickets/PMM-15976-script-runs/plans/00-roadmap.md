@@ -108,7 +108,7 @@ Set by pmm-agent for every run: `PMM_RUN_ID`, `PMM_RUN_AGENT_ID` (this pmm-agent
 | Auth rule | `/v1/scripts`: admin. `/scripts.v1beta1.` gets the same rule as a safeguard; nginx does not expose it |
 | The run's id | Chosen by the caller (a UUID). `StartRun` with an id that exists returns that record and starts nothing |
 | Reasons for `not_started`, in the order they are checked | "pmm-agent is not connected"; "pmm-agent is too old to run scripts"; "script runs are not enabled on this host"; then what pmm-agent itself answered |
-| Second token | Header `X-PMM-Scripts-Token`. Value: HMAC-SHA256, hex, keyed with the internal token the two already share, over the label `pmm-managed-scripts-token`. pmm-managed's internal token is what `ResolveExtensions` returns (`managed/services/om/extensions_connection.go:42-66`); PMM Extensions' is `settings.EXTENSIONS_INTERNAL_TOKEN`. One rule, in the bundle and outside it |
+| Second token | Header `X-PMM-Scripts-Token`. Value: HMAC-SHA256, hex, keyed with PMM Server's token, which the two already share, over the label `pmm-managed-scripts-token`. pmm-managed's side of it is what `ResolveExtensions` returns (`managed/services/om/extensions_connection.go:42-66`); PMM Extensions' is `settings.EXTENSIONS_PMM_SERVER_TOKEN`, which [PMM-15911](https://perconadev.atlassian.net/browse/PMM-15911) adds (percona/pmm-extensions `app/core/config.py:855-861` at `8fe6bd1153`), not `settings.EXTENSIONS_INTERNAL_TOKEN`. One rule, in the bundle and outside it |
 | Retention | 3 days after pmm-managed stored a run's final state (`final_at`), by a leader service |
 
 ### PMM Extensions, plan 04
