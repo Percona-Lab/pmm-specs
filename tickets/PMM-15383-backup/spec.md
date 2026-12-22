@@ -136,7 +136,7 @@ The MongoDB exporter in PMM Client reads PBM's control collections (`pbmConfig`,
 - **PBM 2.17.0** (2026-10-14) is the latest release. **2.18.0** is the next. **2.19.0** brings MongoDB 9.0. PBM supports MongoDB 7.0, 8.0 and 8.3 today.
 - Physical, incremental and external backups need Percona Server for MongoDB. On an imported MongoDB Community cluster, only logical backups and logical PITR are offered [D].
 - The agents and the command line must run the same version, and PBM does not enforce it (PBM-667). Operations reads the versions from facts and refuses backups and restores on a cluster with mixed versions [D].
-- **Minimum for Operations** [D]: 2.17.0 for backups, restores and configuration changes, with `backup.oplogSpanMin` set above the longest backup (the workaround for PBM-1871 [I: PBM's Jira]; how the value is chosen is [O29](#20-open-points-to-resolve)); 2.18.0 for logical restores once it ships. Scans and the import report show any version (D23).
+- **Minimum for Operations** [D]: 2.17.0 for backups, restores and configuration changes, with `backup.oplogSpanMin` set above the longest backup (the workaround for PBM-1871 [I: PBM's Jira]; how the value is chosen is [O29](#20-open-points-to-resolve)); 2.18.0 for logical restores once it ships. Scans and the import report show any version (D23). `pbm.install` installs 2.17.0 or newer only: install's verify reads PBM's agent records (§10.1), which are recorded on 2.17.0.
 
 ### 5.2 Correctness issues that shape the design
 
@@ -165,6 +165,7 @@ Actions need 2.17.0, but scans and adopt read whatever release they find. So the
 | Fields are only added, never removed: `describe-restore` `start`, `finish` (2.7.0); snapshot `printStatus`, uncompressed and per-replica-set sizes (2.10.0); `sel_user_and_roles`, `storage_type`, config `storage.s3.credentials` masked as `***` (2.13.0); `duration`, `describe-backup` `start`, `finish`, config `lifecycle.*` (2.16.0) | 2.6.0 to 2.17.0 | Every field added after 2.6.0 is optional in the parser; a fact that needs a newer field says "not reported by this release", not "not set" |
 | `pbm restore` asks for confirmation from 2.14.0 and, with no terminal on stdin, stops with `no tty` unless `--yes` is given; 2.13.0 and earlier neither ask nor have the flag | 2.14.0 on | The restore step always passes `--yes`, which every release from the 2.17.0 minimum accepts |
 | With the storage unreachable, `pbm status` still exits 0 and lists snapshots from PBM's metadata. Each node turns `ok: false` with a `storage: ...` error once its agent re-checks the storage, every 15 s on 2.17.0. `pbm backup` exits 1 with a text that varies by release | 2.6.0 to 2.17.0 | Reachability is read from each node's `ok` and `errors`, never from an exit code; a read right after a configuration change waits one check interval (15 s) or uses the plan's storage probe. PMM classifies only the failures it acts on, such as another operation running |
+| Before any storage configuration exists, `pbm status` (every section) and `pbm list` exit 1 with `get config: ... no documents in result` | 2.17.0; not recorded on older releases | Install's verify reads PBM's agent records instead (§10.1); configure and the kinds after it read `pbm status` as before |
 | Output size: about 190 bytes per snapshot in `status` and `list`; `pbm logs -t 100 -o json` is 24 to 33 KB; every other command stayed under 1.3 KB with two to four snapshots | 2.6.0 to 2.17.0 | Parsed output is read whole, not trimmed ([§10.6](#106-scripts-stay-thin-d)); observe steps use `describe-backup <name>` (about 800 bytes) instead of `status` or `list` |
 
 ### 5.4 Configuration and agents on PBM 2.17.0 [V: live]
@@ -176,7 +177,7 @@ Actions need 2.17.0, but scans and adopt read whatever release they find. So the
 - **An environment `PBM_MONGODB_URI` beats the agent's `-f` file.** `UnsetEnvironment=PBM_MONGODB_URI` in the unit fixes it. The packaged unit loads an environment file (`/etc/default/pbm-agent` or `/etc/sysconfig/pbm-agent`) that can set the variable.
 - **The packaged unit runs as `User=mongod`**: a root-only file passed with `-f` is unreadable to the agent.
 - **The command line with the agent's localhost string works on a secondary** of a three-member replica set, for status, backup and restore, after a change of primary too. It fails with `directConnection=true`, and when the host's own `mongod` is down.
-- **systemd credentials (`LoadCredentialEncrypted=`) do not work inside the Docker containers** used for local tests, so the connection file forms of [§9.3](#93-the-agents-connection-file-d) need virtual machines to test.
+- **systemd credentials (`LoadCredentialEncrypted=`) do not work inside the Docker containers** used for local tests, so the connection file forms of [§9.3](#93-the-agents-connection-file-d) need virtual machines to test. On such a host `pbm.install` is refused (§9.3).
 
 ---
 
@@ -238,6 +239,7 @@ Backup is the first feature that needs these. They are built generic, reviewed b
 | P17 | Install-, release- and uninstall-side contributor hooks: at install, backup queues `pbm.install` as a child of the install operation when the wizard asks for PBM (parent ids from P16); at release, backup removes PBM or leaves it running with owner `external`, and stops schedules; at uninstall, PITR goes off and PBM is removed. Every item `pbm.install` and `pbm.adopt` create (packages, the unit drop-in, the connection file, `om_pbm`, `pbmAnyAction`) is recorded as an owned item before its step, with a release policy. Release checks no elevation today, so removing PBM at release adds the elevation check to release's checks; dropping `om_pbm` needs none (§6.1) | The install kind has one bootstrap step and no hook [I: drafts, `managed/services/om/install_kind.go:85-107`]; release and uninstall settle what PMM created (§13; managed-clusters D9) | New; not prototyped | B2 |
 | P18 | Setting values only admins read: a registry flag that makes `GetSettings` return a key's value to admins only | `backup.storage` holds the endpoint, bucket and prefix, which managed-clusters D23 keeps out of viewer reads | New | B1 |
 | P19 | A cancel step: a kind declares steps that run when a running operation is cancelled or passes its deadline, before its locks are released. For `backup.run`: `pbm cancel-backup`, then observe that the backup stopped | Cancel moves a running operation to `cancelling` and dispatches no new step [I: drafts, `managed/services/om/operation_control.go:69-80`, `managed/services/om/operation_runner.go:312-330`], so nothing can tell PBM to stop | New | B6 |
+| P20 | Release and cluster uninstall refuse while PBM work is open on the cluster: a `pbm.install` or `pbm.uninstall` that has not finished, or an operation that holds `pbm_op`. They check when triggered and again when confirmed, under a row lock on the cluster that the PBM triggers take too, so a PBM operation triggered while either awaits confirmation stops that confirm. Cluster uninstall also refuses while PMM's PBM is installed ("uninstall PBM first"); a released cluster is not refused, since its PBM was handed over | PBM kinds take `pbm_op` and no cluster lock (D25), and release and uninstall check only the cluster lock [I: drafts, `managed/services/om/uninstall_trigger.go:212-224`], so either could start while PBM is being installed or a backup runs. Until uninstall's hook removes PBM (P17), an uninstall would mark PMM's PBM items removed and delete their secret while the agents still run. A failed PBM operation that keeps `pbm_op` holds both back until Resume or Abandon ([O20](#20-open-points-to-resolve)). A confirm held back can come after the operation's deadline, which starts when it is triggered (managed-clusters O18) | New; prototyped | B2 |
 
 "Accepted" means agreed with the owners of the managed-clusters work while this design was drafted; the managed-clusters spec does not record them as accepted. Whether to accept them is [O10](#20-open-points-to-resolve).
 
@@ -472,14 +474,15 @@ sequenceDiagram
 
 ### 9.3 The agent's connection file [D]
 
-PMM follows PBM's documented method of keeping credentials with systemd [I: PBM documentation]: a pbm-agent YAML file that holds only `mongodb-uri`, read with `-f` (PBM 2.9.0 and later). The unit runs as `mongod` (§5.4), so the file's form depends on the host's systemd:
+PMM follows PBM's documented method of keeping credentials with systemd [I: PBM documentation]: a pbm-agent YAML file that holds only `mongodb-uri`, read with `-f` (PBM 2.9.0 and later). The unit runs as `mongod` (§5.4). The file's form depends on the host's systemd, and on whether the host can load a unit's credentials at all:
 
 | systemd | Releases Operations installs onto [I] | Form | At rest |
 |---|---|---|---|
 | 250 or newer | Ubuntu 24.04 (255), Rocky 9 (252), Rocky 10 (257) | encrypted with `systemd-creds encrypt --name=pbm_connection.yaml` (host key, plus TPM2 where present); the drop-in sets `LoadCredentialEncrypted=`, `PrivateMounts=yes` and `ExecStart=/usr/bin/pbm-agent -f %d/pbm_connection.yaml` | encrypted; plaintext only in the service's private in-memory folder while it runs |
 | 247 to 249 | Ubuntu 22.04 (249) | a root file of mode 0600, handed to the agent with `LoadCredential=` | plaintext, root only |
-| older | Rocky 8 (239) | a file of mode 0640, owner root, group mongod, passed with `-f` | plaintext, readable by the mongod group, like mongod's own keyFile |
+| older | Rocky 8 (239) | a file of mode 0640, owner root, group of the user the agent's unit runs as (`mongod` in the packaged unit), passed with `-f` | plaintext, readable by that group, like mongod's own keyFile |
 
+- **Credentials must load**: where systemd supports credentials, the step first checks that this host can load them. A transient unit gets a fixed value that is not a secret with `SetCredential=`, and must read it back from `$CREDENTIALS_DIRECTORY`. systemd mounts credentials under `/run/credentials`, which fails where `/` is not a shared mount, as in Docker containers and some LXC setups (§5.4). After three failed tries the step ends blocked with `no_credentials`. It never falls back to the group file there, so a passing fault cannot leave a weaker form on a host that supports a stronger one; the group file is for systemd without credentials only.
 - On Ubuntu 22.04 and Rocky 8 the password cannot be encrypted at rest. Backup is supported there, with a warning in the UI (D24).
 - **No database in the path**: `mongodb://om_pbm:<password>@localhost:<port>/?authSource=admin`. The step refuses to write another form (§5.2).
 - **No `directConnection=true`**: the command line uses the same string and must find the primary (§5.4).
@@ -503,7 +506,7 @@ Backup uses the delivery path install uses, and moves with it when it is replace
 Rules for backup's steps:
 - A step gets a secret only through its own dispatch, filled from `om_secrets` by one named function per step kind, so moving to a new channel is one change per step.
 - Never in step arguments, a command line, URLs, step output, results, logs or error messages. Facts and results say "set", "changed" or "not set", never a value or a hash.
-- Host scripts use `set -euo pipefail`, never `set -x`, and keep temporary files in the run's directory only.
+- Host scripts use `set -euo pipefail`, never `set -x`. They keep temporary files in a private directory (0700, removed on exit) on a tmpfs: `/run` for root steps, `/dev/shm` for steps that run without root. Without a tmpfs a step fails closed (`no_tmpfs`), so no staged copy of a secret reaches a disk.
 - Typed storage keys go to one member only. Keyless storage (instance or workload roles) is offered first and needs no delivery. When typed keys ship is [O8](#20-open-points-to-resolve).
 - No value read on a host comes back to PMM.
 - At rest: `om_pbm` and typed storage keys stay in `om_secrets` while the cluster is managed, because every configuration render needs them.
@@ -516,18 +519,23 @@ Rules for backup's steps:
 
 | Kind | Steps (on database hosts unless noted) | Locks |
 |---|---|---|
-| `pbm.install` | privilege and script-run eligibility; install packages (target version); write the unit drop-in and the connection file; create `om_pbm` (once per cluster); start agents; wait for them in `pbm status` | `pbm_op` exclusive |
+| `pbm.install` | privilege and script-run eligibility; refused when one host runs two data-bearing members, since a host has one agent unit; create `om_pbm` on the primary through `om_dbops` (once per cluster), so that no agent starts before its user exists; per data-bearing member: install the package (target version, 2.17.0 or newer), write the unit drop-in and the connection file, start the agent; verify the agents (below). Run again after a failure, it converges what the failed run left; only a successful install (owner `operations`) or open PBM work refuses it | `pbm_op` exclusive |
 | `pbm.adopt` | read facts; create `om_pbm`; write connection files and drop-ins and restart agents member by member; optionally convert the found configuration (§8.4); resync; set owner `operations` | `pbm_op` exclusive |
 | `pbm.configure` | storage probe; `pbm config --file`; profiles; for a prefix move (§7.2), a full backup before PITR goes back on; PITR on or off; wait for the resync; record the applied version | `pbm_op` exclusive |
 | `pbm.upgrade` | per member: upgrade the package, restart the agent, wait; refused while a backup or restore runs. Versions are mixed until the last member ([O37](#20-open-points-to-resolve)) | `pbm_op` exclusive |
 | `pbm.repair` | reinstall or restart missing agents, rewrite connection files | `pbm_op` exclusive |
-| `pbm.uninstall` | PITR off; stop agents; remove packages and files; drop `om_pbm` if the cluster stays | `pbm_op` exclusive |
+| `pbm.uninstall` | refused, naming the member, while a member that holds PMM's PBM items can no longer run a host step (it has no service any more); PITR off; stop agents; remove packages and files, purging the package on Debian-family hosts, where a plain remove leaves it in a state scans still read as installed; drop `om_pbm` if the cluster stays. PBM's own collections in `admin` stay ([O39](#20-open-points-to-resolve)) | `pbm_op` exclusive |
 | `backup.run` (scheduled or on demand) | start `pbm backup ... -o json` and record the name; observe until done; check it (namespace list, index manifest); reconcile records | `pbm_op` exclusive, from the start until the backup has ended |
 | `backup.delete`, `backup.cleanup` | `pbm delete-backup --yes` (the recordings pass `--yes` on every release), `pbm cleanup`, PITR trim to the window | `pbm_op` exclusive |
 | Cancel of `backup.run` | not a kind: the cancel step of `backup.run` (P19), run when it is cancelled or passes its deadline: `pbm cancel-backup`, then observe that the backup stopped. PBM's command names no backup ([O30](#20-open-points-to-resolve)) | the `pbm_op` that `backup.run` holds |
 | `backup.resync` | `pbm config --force-resync`; reconcile records | `pbm_op` exclusive |
 | `restore.run` | §12 | cluster exclusive and `pbm_op` exclusive |
 | `backup.plan` | parent of a change plan over many clusters; runs nothing on a host (§9.1) | none |
+
+Install's verify [D]:
+- PBM 2.17.0's command line lists no agents before a storage configuration exists (§5.3), so verify reads PBM's agent records instead. A root step on one member reads `admin.pbmAgents` with `mongosh`, through the agent's own connection string, set in the environment of that process only, with read preference `secondaryPreferred` (§10.6).
+- It passes when this replica set has at least as many agents as the members the operation stepped, each with a heartbeat within 60 s of the cluster time, `pbms.ok` and `nodes.ok` true, at the installed version. Storage is not checked before configure. A record whose heartbeat is older than the operation's start is ignored, because `pbm.uninstall` leaves one record per former agent.
+- A dispatch that a pmm-agent refuses because it is not connected blocks a step only once the refusals have lasted 3 minutes; verify tries the other members first.
 
 ### 10.2 Long work [D]
 
@@ -542,6 +550,7 @@ Deadlines: the platform fails a running operation at its deadline and keeps its 
 - `pbm_op:<cluster>` is a lock resource this design adds. The platform's lock resource kinds are free text, so it needs no migration [I: managed-clusters §8]. It is not the external-writer seam of PMM-15956, which holds locks for writers outside the operation model: backup's kinds are operations and take `pbm_op` through their lock sets.
 - `pbm_op:<cluster>` is taken exclusively by every kind that changes PBM state, and held until the kind ends; `backup.run` holds it until the backup has ended.
 - Every kind except `restore.run` takes `pbm_op` only, never a cluster lock (D25). A failed operation can keep its locks until Resume or Abandon (below), and member-changing kinds take the cluster lock exclusively; a cluster lock on a failed PBM step would stop MongoDB operations on the cluster. Whether member-changing kinds take `pbm_op` too, so that none runs during a backup, is [O22](#20-open-points-to-resolve).
+- Release and cluster uninstall refuse while PBM work is open on the cluster: a `pbm.install` or `pbm.uninstall` that has not finished, or an operation that holds `pbm_op`. Cluster uninstall also refuses while PMM's PBM is installed, until `pbm.uninstall` has removed it (P20, §13).
 - `restore.run` also takes the cluster's exclusive lock, so no member-changing kind runs during a restore. A failed restore keeps blocking: the cluster's state is unknown until it is resolved.
 - A scheduled start that finds `pbm_op` held queues for one schedule interval, and is then recorded as skipped (P16).
 - A failed PBM kind should not stop other work on the cluster. The platform, though, raises `operation_failed` on the cluster for any failed running operation. Its release rule keeps a failed operation's locks only when the kind is resumable, but its failure path keeps them in every case today [I: drafts, `managed/services/om/operation_locks.go:80-88`, `managed/services/om/operation_running.go:418-436`]. So a failed backup holds `pbm_op` until Resume or Abandon, and the next scheduled backups are skipped. Which backup kinds are resumable, and how a PBM failure ends, is [O20](#20-open-points-to-resolve).
@@ -568,6 +577,10 @@ Every PBM step lives in a new PMM Extensions app, `om_backup` (D1): install, upg
 A host step runs `pbm ... -o json` and returns PBM's output. Parsing, and every branch on the PBM version, live in PMM Extensions, tested with the recorded output of each release (§5.3). A change in PBM is then a server fix, and hosts need no `jq` or Python (D26).
 
 A step whose stdout is parsed (`status`, `list`, `logs`) has its output read whole. Trimming to the last few KiB would cut a `status` or `list` beyond about 40 snapshots: 1,000 snapshots make about 190 KB (§5.3).
+
+One read is not a `pbm` command: install's verify reads PBM's agent records with `mongosh` (§10.1), because PBM 2.17.0's command line lists no agents before a storage configuration exists (§5.3). It needs `mongosh` on the member; without it the step is blocked (`no_mongosh`). Configure and the kinds after it read `pbm status`.
+
+A host step's failure reaches PMM as a fixed reason code, such as `version_unavailable`, `downgrade`, `no_tmpfs`, `no_mongosh`, `no_credentials` or `no_outcome`. pmm-managed turns the code into its own text for the operation's error. Host output never reaches the API or Viewers; it stays in the task log, which only admins read (managed-clusters D23).
 
 ---
 
@@ -725,8 +738,8 @@ What happens to schedules and PITR is asked once, **before** the restore starts 
 | Install (R5) | A wizard option: no backups (the default), install PBM, install PBM and apply settings and a policy, restore a backup after install. Through the install contributor hook (P17), `pbm.install` is a child of the install operation. If it fails, the cluster is kept, marked with a warning, and PBM is set up later (D20) |
 | Import (R5, R11) | Facts show PBM's state (§11.1). Choices: install PBM (absent); adopt (present; the warning of §8.3 and the choice of §8.4); leave it as `external` (status shown, nothing changes). Through the import contributor hook (P1), backup records its owned items and the `backup.owner` intent in the accept transaction, then queues `pbm.install` or `pbm.adopt` as a child operation. Import reaches `managed` whatever the child's outcome. Which choices exist at GA is [O1](#20-open-points-to-resolve) |
 | Later (R5) | `pbm.install` or `pbm.adopt` on any managed cluster |
-| Release (stop managing, keep the cluster) | Through the release contributor hook (P17): the user leaves PBM running as it is (owner becomes `external`) or removes it. Backups stay. Schedules stop. Release deletes the cluster's secrets that carry no owner kind, so a storage key set at cluster scope is gone ([O38](#20-open-points-to-resolve)) |
-| Uninstall | Through the uninstall contributor hook (P17): PITR off, agents stopped, packages removed. Backups stay, and stay listed with their location. Uninstall deletes the cluster's secrets that carry no owner kind, so a storage key set at cluster scope is gone, while keys set at project or global scope stay; restoring those listed backups asks for the key again (D17, [O38](#20-open-points-to-resolve)) |
+| Release (stop managing, keep the cluster) | Through the release contributor hook (P17): the user leaves PBM running as it is (owner becomes `external`). Removing it at release comes later, with the elevation check it needs; the first slice only leaves it. Backups stay. Schedules stop. Release deletes the cluster's secrets that carry no owner kind, so a storage key set at cluster scope is gone ([O38](#20-open-points-to-resolve)) |
+| Uninstall | Through the uninstall contributor hook (P17): PITR off, agents stopped, packages removed. Until that hook ships, cluster uninstall refuses while PMM's PBM is installed and asks for `pbm.uninstall` first (P20). Backups stay, and stay listed with their location. Uninstall deletes the cluster's secrets that carry no owner kind, so a storage key set at cluster scope is gone, while keys set at project or global scope stay; restoring those listed backups asks for the key again (D17, [O38](#20-open-points-to-resolve)) |
 
 ---
 
@@ -854,7 +867,7 @@ Needed before its first commit: the three storage keys ([O7](#20-open-points-to-
 
 Needed before its backup and restore ship: how they end and how long they may run on the platform ([O20](#20-open-points-to-resolve), [O21](#20-open-points-to-resolve)); the retention of an on-demand backup with no policy ([O28](#20-open-points-to-resolve)); and how PMM regains its own users after the restore ([O18](#20-open-points-to-resolve)), because a full logical restore puts back the users as they were at backup time. O18's proposed answer uses the keyFile of an installed cluster, which the platform does not keep yet (managed-clusters O12); on an imported cluster, whose keyFile PMM does not hold (managed-clusters D15), it keeps the `om_pbm` password generations instead. The first slice has no cancel, so a backup past its deadline cannot be stopped from PMM ([O21](#20-open-points-to-resolve), P19).
 
-Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O11](#20-open-points-to-resolve)); installing PBM needs root (PMM-16079); logical restore ships on PBM 2.18.0 and is built meanwhile on 2.17.0 with the PBM-1871 workaround.
+Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O11](#20-open-points-to-resolve)); installing PBM needs root (PMM-16079); release leaves PBM running, and cluster uninstall asks for `pbm.uninstall` first (§13); logical restore ships on PBM 2.18.0 and is built meanwhile on 2.17.0 with the PBM-1871 workaround.
 
 ---
 
@@ -868,7 +881,7 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T4 | Source `cluster` | A change plan applied with the keys kept in the cluster; after one storage check interval every node reads `ok` |
 | T5 | PBM's masked output never fed back | A unit test feeds `***` into the apply path and the step refuses it |
 | T6 | Package environment file set | With `PBM_MONGODB_URI` in the package's environment file, after `pbm.install` the agent connects as `om_pbm` from the connection file |
-| T7 | Connection file per systemd version, on virtual machines | Ubuntu 24.04, Rocky 9 and Rocky 10 encrypted; Ubuntu 22.04 root file through `LoadCredential=`; Rocky 8 group file. The agent connects; on systemd 250 or newer no unencrypted password on disk |
+| T7 | Connection file per systemd version, on virtual machines | Ubuntu 24.04, Rocky 9 and Rocky 10 encrypted; Ubuntu 22.04 root file through `LoadCredential=`; Rocky 8 group file. The agent connects; on systemd 250 or newer no unencrypted password on disk. In a test container where credentials do not load, the step ends blocked with `no_credentials` |
 | T8 | The command line on a secondary | Status, backup and restore through the agent's string on a secondary, and after a change of primary |
 | T9 | Logical backup and restore into the same cluster | The restore succeeds and the namespace check passes; a unit test with one namespace missing from the restored set fails the operation with the list |
 | T10 | Lost runs | pmm-agent restarted during an observe step: the step runs again and the operation finishes. During a start step: the run is found by name in the dispatch window |
@@ -881,6 +894,7 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T17 | Uninstall | PBM removed; backups stay listed; a cluster-scoped key is gone and a restore asks for it |
 | T18 | Script runs not enabled on a member (PMM-15976) | Preflight reports it with the host list's reason; nothing starts |
 | T19 | Restore states | Every member state of §12.3 is reached in a physical restore on a three-member replica set, and the cluster reads `restoring` throughout |
+| T20 | Install's verify on 2.17.0 before any storage configuration | `pbm.install` succeeds on the agent records; a record left by an earlier agent is ignored; a member without `mongosh` blocks with `no_mongosh` |
 
 ---
 
@@ -915,7 +929,7 @@ None of these is accepted until the review of this folder. A record that says "d
 | D23 | Any PBM version is shown; backups, restores and configuration changes need 2.17.0 or newer; an older found version is upgraded first, offered with a warning | §5.1; product owner 2026-12-10. When the upgrade offer ships waits for [O1](#20-open-points-to-resolve) |
 | D24 | Hosts where the PBM password cannot be encrypted at rest (Ubuntu 22.04, Rocky 8) are supported, with a warning in the UI | §9.3; product owner 2026-12-10 |
 | D25 | Every PBM kind takes `pbm_op` only; `restore.run` also takes the cluster's exclusive lock | §10.3; agreed with the managed-clusters work 2026-12-11. `pbm_op` is a lock resource this design adds, not the external-writer seam; whether member-changing kinds take it too waits for [O22](#20-open-points-to-resolve) |
-| D26 | Host scripts stay thin; parsing and version branches live in PMM Extensions, tested with recorded output; the older Go helpers are reused as knowledge, not code | §10.6, §16.3; decided 2026-12-07 |
+| D26 | Host scripts stay thin; parsing and version branches live in PMM Extensions, tested with recorded output; the older Go helpers are reused as knowledge, not code. Install's verify reads PBM's agent records with `mongosh`, the one host read that is not a `pbm` command | §10.6, §16.3; decided 2026-12-07 |
 | D27 | At adopt the user keeps the found keys (source `cluster`) or types new ones; reading them into PMM waits for a deposit path | §8.4 |
 | D28 | "Global" means a default storage with a templated path plus an optional default policy; project and cluster values take priority | §7.3; product owner 2026-12-10 |
 
@@ -936,7 +950,7 @@ To be answered in the review of this folder. New points get the next free number
 | O7 | The backup settings keys, scopes and defaults of §7.3, including whether the path template becomes its own key, and whether `backup.pbm.overrides` replaces or stacks across scopes | B1. The first slice needs only `backup.enabled`, `backup.storage` and `backup.storage.credentials` | As §7.3 stands: the path template inside `backup.storage`; overrides replace as a whole | PMM architects |
 | O8 | Storage keys typed into PMM (source `pmm`): build now, ship once the remaining install hardening ticket (PMM-16039) lands? | The `pmm` source in B1 and B3. Keyless, host-held and found-in-cluster keys do not wait | Build now; ship after PMM-16039 | PMM architects, security review |
 | O9 | May the monitoring user read PBM's collections? The exporter's PBM collector needs all of them, and PBM's configuration holds storage keys when keys are stored there (PBM-960) | B8: metric-based monitoring and alerts | A custom role, granted only while no storage keys sit in PBM's configuration, revoked by the change plan that adds one | PMM architects, security review |
-| O10 | Accept the platform proposals P1 to P19 (§6.2)? | Each backup child. The first slice needs P2, P6 (built in B7) and P7 | Accept. P14 is built; P1, P5 and P6 are prototyped outside the managed-clusters pull requests; P17 to P19 are new | PMM architects |
+| O10 | Accept the platform proposals P1 to P20 (§6.2)? | Each backup child. The first slice needs P2, P6 (built in B7) and P7 | Accept. P14 is built; P1, P5 and P6 are prototyped outside the managed-clusters pull requests; P17 to P20 are new | PMM architects |
 | O11 | The branch model | The first commit | Answered 2026-12-21. Backup's base branch is `PMM-15383-mongodb-backup` in percona/pmm and percona/pmm-extensions, cut from the top of the managed-clusters stack, not from `PMM-15859-managed-clusters`: in percona/pmm from `PMM-16079-fix-elevation`, which contains PMM-16145; in percona/pmm-extensions from `PMM-16145-pbm-scan-facts`, where the stack forks, because the sibling `PMM-16079-fix-elevation-check` is not needed by backup. While the stack is rewritten as drafts, backup's own commits are rebased onto its new top. Once PMM-15859 has landed on its feature branch, that branch is merged forward instead | PMM architects |
 | O12 | The epic structure: PMM-15383 is a New Feature in Jira, not an Epic | Filing any child except B0, which is PMM-16145 under PMM-15859 | Create an Epic for backup in Operations for MongoDB and file B1 to BX under it; review the earlier phase epics PMM-15871 to PMM-15877 and close or link them | Product owner |
 | O13 | PBM release dates: 2.18.0 (PBM-1871, PBM-1670; logical restore at GA needs it) and 2.19.0 (PBM-1878, MongoDB 9.0) | The GA date, MongoDB 9.0 support | Build on 2.17.0 with the PBM-1871 workaround; ship logical restore on 2.18.0 | PBM team |
@@ -965,6 +979,7 @@ To be answered in the review of this folder. New points get the next free number
 | O36 | Incremental chains (`incremental(full_every N)`, §7.1): what N counts, when a run starts a new base with `--base`, and how retention treats a base and the increments that need it. B's payload adds `--base` when the cluster has no base [V: `app/extensions/apps/backup_mongo/pbm_incremental_payload:197-249`] | B9 | N counts the successful increments since the rule's last base; the run after N, or after a failed increment, takes a new base; retention deletes a chain only whole, once its newest increment has expired | PMM architects |
 | O37 | `pbm.upgrade` goes one member at a time, so agents and the command line run mixed versions until it ends, which §5.1 does not allow for backups and restores, and a failed upgrade leaves them mixed. It does not stop PITR (§10.1) | B2, the upgrade offer (D23) | Turn PITR off for the upgrade and back on at the end; hold `pbm_op` throughout, so no backup or restore sees mixed versions; a failed upgrade keeps `pbm_op` until it is resumed or the versions match | PMM architects, PBM team |
 | O38 | A storage key set at cluster scope when the cluster is released. The registry stores setting secrets without an owner kind, and release, like uninstall, deletes a cluster's secrets that have none [I: drafts, `managed/models/om_settings_helpers.go:253-256`, `managed/services/om/release_hooks.go:54-61`, `managed/services/om/uninstall_hooks.go:127-141`]. The managed-clusters spec lists an owner kind for secrets that survive release as a need of later epics (its O26), which no code provides yet | B1, P15, release (§13) | Release deletes it, as uninstall does (D17): PMM does not show a released cluster's backups (§21), and restoring them later as backups found in a storage (B10) asks for the key. Backup's storage secrets carry no owner kind | PMM architects, security review |
+| O39 | What `pbm.uninstall` does with PBM's own collections in `admin`. It removes PMM's items, but PBM's `pbm*` collections stay (11 on 2.17.0), `pbmConfig` among them, which holds the storage keys once PMM configures storage (PBM-960). An uninstall that leaves it leaves storage credentials in the cluster | B2, uninstall (§13), [O9](#20-open-points-to-resolve) | Keep the backup metadata, so the backups stay restorable with a later PBM; remove the storage keys from `pbmConfig`, or drop `pbmConfig` when PMM wrote it. Check first whether a resync from the storage rebuilds the rest, which would let the uninstall drop more | PMM architects, PBM team, security review |
 
 ---
 
