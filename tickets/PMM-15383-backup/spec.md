@@ -541,9 +541,9 @@ Install's verify [D]:
 - A dispatch that a pmm-agent refuses because it is not connected blocks a step only once the refusals have lasted 3 minutes; verify tries the other members first.
 
 Refresh of the backup state [D], the last step of `pbm.install` and `pbm.uninstall` (`refresh_backup_state`, once per replica set):
-- It requests a managed scan of the cluster. Every attempt makes a new request, after Resume too. After an install the scan also reads the cluster's PBM state, one read outside the 5-minute interval (§11.1).
+- It requests a managed scan of the cluster. A request that errors is retried as the same request, so PMM Extensions returns the scan it recorded instead of starting another; a scan that ends failed or skipped is followed by a new request. After an install the scan also reads the cluster's PBM state, one read outside the 5-minute interval (§11.1).
 - It completes once every member the operation stepped on has a reading collected at or after the scan started, and after an install the cluster's PBM read too. Fleet's Backup state is then current when the operation ends.
-- It fails at once when the scan fails or is skipped, and otherwise after 5 minutes without a fresh reading, with reason `state_not_refreshed`: "PBM was installed and verified, but the backup state could not be refreshed", or "PBM was removed and its user dropped, but the backup state could not be refreshed". The operation fails with it and still holds the cluster's PBM work, so release and cluster uninstall stay refused until it is resumed or abandoned (P20). Resume runs only this step again.
+- It fails only when 5 minutes pass without a fresh reading, whatever the last cause, with reason `state_not_refreshed`: "PBM was installed and verified, but the backup state could not be refreshed", or "PBM was removed and its user dropped, but the backup state could not be refreshed". The operation fails with it and still holds the cluster's PBM work, so release and cluster uninstall stay refused until it is resumed or abandoned (P20). Resume runs only this step again, with a new request and a new 5 minutes.
 - The Install PBM and Uninstall PBM dialogs show the operation's steps live, one column per host, as the cluster install does, and read the new state when the operation ends.
 
 ### 10.2 Long work [D]
