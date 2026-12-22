@@ -37,6 +37,7 @@ Every pull request below is an **open draft**. None is merged into the feature b
 | Orphaned active task rows block the task queue ([§11.3](spec.md#113-pmm-extensions-task-liveness)) | [PMM-16163](https://perconadev.atlassian.net/browse/PMM-16163) | none | none |
 | Managed scans leave run rows behind and stop refreshing ([§9.2](spec.md#92-scheduling-and-cadence)) | [PMM-16164](https://perconadev.atlassian.net/browse/PMM-16164) | none | none |
 | Projects: data model, settings scope, projects API ([§12](spec.md#12-projects-and-settings), D6) | [PMM-15960](https://perconadev.atlassian.net/browse/PMM-15960) | [#6506](https://github.com/percona/pmm/pull/6506) draft, [#6507](https://github.com/percona/pmm/pull/6507) draft | none |
+| Setting secrets: superseded values deleted, read as set only while stored, request values kept out of logs ([§12.2](spec.md#122-settings)) | [PMM-15960](https://perconadev.atlassian.net/browse/PMM-15960) | [#6629](https://github.com/percona/pmm/pull/6629) draft | none |
 | Project of each managed cluster in the inventory and topology read ([§12](spec.md#12-projects-and-settings)) | [PMM-16147](https://perconadev.atlassian.net/browse/PMM-16147) | [#6532](https://github.com/percona/pmm/pull/6532) draft (titled PMM-15960) | none |
 | Projects UI: install project picker, Projects page ([§13](spec.md#13-the-ui)) | [PMM-16024](https://perconadev.atlassian.net/browse/PMM-16024) | [#6475](https://github.com/percona/pmm/pull/6475) draft, [#6536](https://github.com/percona/pmm/pull/6536) draft (UI) | none |
 | Projects: product questions ([§12](spec.md#12-projects-and-settings), O1) | [PMM-16023](https://perconadev.atlassian.net/browse/PMM-16023) (Clarification) | none | none |
@@ -74,6 +75,7 @@ percona/pmm, one linear stack, bottom first:
 | 23 | [#6532](https://github.com/percona/pmm/pull/6532) | PMM-16147 (titled PMM-15960) | `PMM-16145-pbm-scan-ui` |
 | 24 | [#6480](https://github.com/percona/pmm/pull/6480) | PMM-16072 | `PMM-15960-cluster-project-id` |
 | 25 | [#6575](https://github.com/percona/pmm/pull/6575) | PMM-16079 | `PMM-16072-arbiter-add` |
+| 26 | [#6629](https://github.com/percona/pmm/pull/6629) | PMM-15960 | `PMM-16079-fix-elevation` |
 
 percona/pmm-extensions, one stack with two tops, bottom first, and two pull requests on the feature branch alone:
 
