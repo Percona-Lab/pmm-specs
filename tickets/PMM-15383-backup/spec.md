@@ -598,12 +598,12 @@ Built in the draft pull requests of [PMM-16145](https://perconadev.atlassian.net
 | Host, per member | pbm-agent package and version; `pbm` version; unit present, enabled, active, restarts; systemd version; the connection file's form (encrypted credential, plain credential, group-readable file), path, owner and mode; whether the package's environment file sets `PBM_MONGODB_URI`; the user name in the connection string (never the password) and whether it names a database in its path; drop-ins on the unit | pmm-agent on the host, as root | every scan, before and after import |
 | Cluster | `pbm status -o json`: agents per node (version, health, errors), the running operation, whether PITR is configured and running, a summary of backups, storage reachability per node; `pbm config -o json` reduced to a listed set of non-secret keys plus "set" flags | `pbm` on one data-bearing member, with the agent's connection string read on the host | managed clusters, at most once per interval (5 minutes by default) |
 
-- Each managed cluster's PBM state is one of five: read, not configured, could not read (with a reason), not installed, unknown (not enough fresh evidence yet).
+- Each managed cluster's PBM state is one of five: read, not configured, could not read (with a reason), not installed, unknown (not enough fresh evidence yet). Not configured also covers PBM refusing to report status before any configuration exists, and a cluster reads not installed once every data-bearing member reports no agent, whatever an older read says (managed-clusters [§9.5](../PMM-15859-managed-clusters/spec.md#95-pbm-state)).
 - The import report carries advisory lines that never block import: a member without an agent or with one not running, mixed agent versions, a PBM older than 2.17.0, a connection string that names a database or sits on the agent's command line.
 - Fleet shows each managed cluster's PBM state: the state, the storage type, agents ok out of total, the running operation, PITR, and the last backup.
 - No connection string and no storage credential value leaves the host. Config facts say set, not set, or not reported.
 - Not in the drafts, and needed by drift and the restore picker: profiles, PITR lag and ranges, and the keys the reduction drops (§11.3).
-- The drafts drop a PBM read longer than 256 KiB whole, and the summary does not show that it was cut, so a large catalogue reads as none [I: drafts, `app/extensions/apps/om_inventory/payload/probe.py:133-136`, `:1735-1737`; `managed/services/om/pbm_summary.go:141-152`]. A cut read must show the catalogue as unknown, never as empty (B0; bounds in [O34](#20-open-points-to-resolve)).
+- The drafts drop a PBM read longer than 256 KiB whole, and the summary does not show that it was cut, so a large catalogue reads as none [I: drafts, `app/extensions/apps/om_inventory/payload/probe.py:137-140`, `:1791-1793`; `managed/services/om/pbm_summary.go:143-154`]. A cut read must show the catalogue as unknown, never as empty (B0; bounds in [O34](#20-open-points-to-resolve)).
 
 ### 11.2 Monitoring the agents (R12) [D]
 
@@ -631,7 +631,7 @@ Backup drift needs the generic comparison first (P13), then adds its own rows. C
 
 **Blind spots**, named as the drift rule asks: storage key values (only "set or not" and storage errors are visible); the agent's environment beyond the user name; settings of the storage itself (bucket policies, lifecycle rules, object lock); PBM state on hosts PMM cannot reach at scan time.
 
-Drift on the configuration needs the scan to keep every key the renderer writes. The drafts keep a listed set and drop the rest, such as `backup.priority`, `backup.numParallelCollections` and every field of the `minio` storage type [I: drafts, `app/extensions/apps/om_inventory/payload/probe.py:147-181`, `:1790-1824`]. The renderer's key catalogue (§8.2) becomes the scan's list, and a test checks that each rendered document survives the reduction (B8).
+Drift on the configuration needs the scan to keep every key the renderer writes. The drafts keep a listed set and drop the rest, such as `backup.priority`, `backup.numParallelCollections` and every field of the `minio` storage type [I: drafts, `app/extensions/apps/om_inventory/payload/probe.py:151-185`, `:1846-1880`]. The renderer's key catalogue (§8.2) becomes the scan's list, and a test checks that each rendered document survives the reduction (B8).
 
 ---
 
