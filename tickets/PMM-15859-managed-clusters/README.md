@@ -7,7 +7,7 @@
 
 ## Map: spec items, tickets and pull requests
 
-Every pull request below is an **open draft**. None is merged into the feature branch or into `main`: the feature branch in both repositories still points at a commit of `main` (`002d5d74b8` in percona/pmm, `c5fa98d869` in percona/pmm-extensions). The pull requests are stacked: each one targets the branch of the one below it, in the order of the [stack tables](#stack-order) after the map. The five pull requests of [PMM-16079](https://perconadev.atlassian.net/browse/PMM-16079) (percona/pmm#6510, percona/pmm#6537, percona/pmm#6575, percona/pmm-extensions#1855, percona/pmm-extensions#1867) land together.
+Every pull request below is an **open draft**. None is merged into the feature branch or into `main`: the feature branch points at a commit of `main` in percona/pmm (`002d5d74b8`), and in percona/pmm-extensions at `c696f9d8a8`, `main`'s `c5fa98d869` plus one fix cherry-picked from `main`. The pull requests are stacked: each one targets the branch of the one below it, in the order of the [stack tables](#stack-order) after the map. The five pull requests of [PMM-16079](https://perconadev.atlassian.net/browse/PMM-16079) (percona/pmm#6510, percona/pmm#6537, percona/pmm#6575, percona/pmm-extensions#1855, percona/pmm-extensions#1867) land together.
 
 | Spec item | Jira | percona/pmm | percona/pmm-extensions |
 |---|---|---|---|

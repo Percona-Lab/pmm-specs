@@ -4,9 +4,9 @@
 - **Epic:** [PMM-15859](https://perconadev.atlassian.net/browse/PMM-15859), "MongoDB Managed Clusters". It changes [the baseline](../PMM-15299-operations-for-mongodb/spec.md), Operations for MongoDB as it is on `main`.
 - **Code base:**
   - `main`: percona/pmm at `22e4425987` and percona/pmm-extensions at `32ba6094df` (2026-12-17).
-  - The feature branch `PMM-15859-managed-clusters` points at `002d5d74b8` in percona/pmm and at `c5fa98d869` in percona/pmm-extensions. Both are commits of `main`: nothing of this epic is merged into the feature branch yet.
-  - The built code is in open draft pull requests stacked on the feature branch ([README](README.md#map-spec-items-tickets-and-pull-requests)). In percona/pmm, the top of the stack is [#6575](https://github.com/percona/pmm/pull/6575) at `b00d3334d7`: 131 commits over `002d5d74b8` that hold all 25 pull requests. In percona/pmm-extensions, the top is [#1858](https://github.com/percona/pmm-extensions/pull/1858) at `00398e73e3`: 46 commits over `c5fa98d869`. Beside it are [#1867](https://github.com/percona/pmm-extensions/pull/1867) at `c34b2cd0fb`, [#1841](https://github.com/percona/pmm-extensions/pull/1841) at `e58914ea37` and [#1848](https://github.com/percona/pmm-extensions/pull/1848) at `0c325c559d`.
-  - A path without a repository is in percona/pmm at `b00d3334d7`. A path under `app/` is in percona/pmm-extensions at `00398e73e3`, unless another commit is named. Line numbers refer to those commits; re-check them before you edit, because the stack is rebased.
+  - The feature branch `PMM-15859-managed-clusters` points at `002d5d74b8` in percona/pmm, a commit of `main`, and at `c696f9d8a8` in percona/pmm-extensions: `main`'s `c5fa98d869` plus one fix cherry-picked from `main`. Nothing of this epic is merged into the feature branch yet.
+  - The built code is in open draft pull requests stacked on the feature branch ([README](README.md#map-spec-items-tickets-and-pull-requests)). In percona/pmm, the top of the stack is [#6575](https://github.com/percona/pmm/pull/6575) at `f22f4b6c89`: 132 commits over `002d5d74b8` that hold all 25 pull requests. In percona/pmm-extensions, the top is [#1858](https://github.com/percona/pmm-extensions/pull/1858) at `1c4210ee57`: 47 commits over `c696f9d8a8`. Beside it are [#1867](https://github.com/percona/pmm-extensions/pull/1867) at `6f37e74edb`, [#1841](https://github.com/percona/pmm-extensions/pull/1841) at `e58914ea37` and [#1848](https://github.com/percona/pmm-extensions/pull/1848) at `0c325c559d`.
+  - A path without a repository is in percona/pmm at `f22f4b6c89`. A path under `app/` is in percona/pmm-extensions at `1c4210ee57`, unless another commit is named. Line numbers refer to those commits; re-check them before you edit, because the stack is rebased.
 - **What implements it:** the pull requests in the [README](README.md) map. The epic merges into `main` once, as one piece.
 
 Marks used below:
@@ -427,11 +427,11 @@ One boundary to the executor: submit by token (idempotent), observe, cancel, and
 | `managed` | The monitoring user, from the service's exporter agent | Each managed cluster, on a schedule | `:208` [V] |
 | `install_check` | None: host facts only | Each install's target nodes | `:209` [V] |
 | `uninstall_check` | None: host facts only | Each uninstall | `:210` [V] |
-| `fix_elevation_check` | None: host facts only, so a stopped mongod still reports | Each fix-elevation operation | `models.py:211` at `c34b2cd0fb` [V] |
+| `fix_elevation_check` | None: host facts only, so a stopped mongod still reports | Each fix-elevation operation | `models.py:211` at `6f37e74edb` [V] |
 
 As built, no profile uses a credential: the scan payload offers none (`app/extensions/apps/om_inventory/payload/probe.py:25-29`, `app/extensions/apps/om_inventory/models.py:174-176`) [V], and the accepted state reads FCV and the replica set's config version and term from the exporter's metrics (`managed/services/om/scan_scheduler.go:38-42`) [V].
 
-The capability probe of [§10](#10-the-pmm-agent-elevation-gate) runs on every profile except `monitored` (`app/extensions/apps/om_inventory/service.py:133-143`; `:134` at `c34b2cd0fb`) [V]. Arbiters hold no users, so they get host facts and a `hello` without credentials only.
+The capability probe of [§10](#10-the-pmm-agent-elevation-gate) runs on every profile except `monitored` (`app/extensions/apps/om_inventory/service.py:133-143`; `:134` at `6f37e74edb`) [V]. Arbiters hold no users, so they get host facts and a `hello` without credentials only.
 
 ### 9.2 Scheduling and cadence
 
