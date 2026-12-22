@@ -403,7 +403,7 @@ The core never assumes PMM holds the storage keys (D14). Each storage carries a 
 - **Changing a `cluster` storage in PMM**: when the bucket, endpoint or type changes, the kept keys may not fit. The plan's storage probe shows it, and the user can switch that storage to `pmm` or `host`.
 - **A key changed on the host** is invisible to PMM for `cluster` and `host`: PMM sees "set" and storage errors only (§11.3).
 - **With `host` or keyless storage**, `admin.pbmConfig` holds no keys.
-- **An idea to test** [I]: PBM's systemd guide says the same credential method suits storage keys. For S3, the unit drop-in could load an encrypted AWS credentials file and point `AWS_SHARED_CREDENTIALS_FILE` at it, so keys typed into PMM reach the hosts encrypted and never sit in `admin.pbmConfig`. Untested: whether `%d` expands in `Environment=`, and whether PBM's MinIO type reads the AWS chain. It needs the keys on every member and systemd 250 or newer.
+- **An idea to test** [I]: PBM's systemd guide says the same credential method suits storage keys. For S3, the unit drop-in could load an encrypted AWS credentials file and point `AWS_SHARED_CREDENTIALS_FILE` at it, so keys typed into PMM reach the hosts encrypted and never sit in `admin.pbmConfig`. Untested: whether PBM's MinIO type reads the AWS chain. `Environment=` would name the file by its path, as §9.3 does, since `%d` needs systemd 251. It needs the keys on every member and systemd 250 or newer.
 
 ### 8.6 Why PMM-owned is simpler than running PBM as found
 
@@ -474,14 +474,15 @@ sequenceDiagram
 
 ### 9.3 The agent's connection file [D]
 
-PMM follows PBM's documented method of keeping credentials with systemd [I: PBM documentation]: a pbm-agent YAML file that holds only `mongodb-uri`, read with `-f` (PBM 2.9.0 and later). The unit runs as `mongod` (§5.4). The file's form depends on the host's systemd, and on whether the host can load a unit's credentials at all:
+PMM follows PBM's documented method of keeping credentials with systemd [I: PBM documentation]: a pbm-agent YAML file that holds only `mongodb-uri`, read with `-f` (PBM 2.9.0 and later). The unit runs as `mongod` (§5.4). The host's systemd release picks the file's form. From systemd 247 a host that cannot load a unit's credentials is refused, not given a weaker form (below):
 
 | systemd | Releases Operations installs onto [I] | Form | At rest |
 |---|---|---|---|
-| 250 or newer | Ubuntu 24.04 (255), Rocky 9 (252), Rocky 10 (257) | encrypted with `systemd-creds encrypt --name=pbm_connection.yaml` (host key, plus TPM2 where present); the drop-in sets `LoadCredentialEncrypted=`, `PrivateMounts=yes` and `ExecStart=/usr/bin/pbm-agent -f %d/pbm_connection.yaml` | encrypted; plaintext only in the service's private in-memory folder while it runs |
-| 247 to 249 | Ubuntu 22.04 (249) | a root file of mode 0600, handed to the agent with `LoadCredential=` | plaintext, root only |
+| 250 or newer | Ubuntu 24.04 (255), Rocky 9 (252), Rocky 10 (257) | encrypted with `systemd-creds encrypt --name=pbm_connection.yaml` (host key, plus TPM2 where present); the drop-in sets `LoadCredentialEncrypted=`, `PrivateMounts=yes` and `ExecStart=/usr/bin/pbm-agent -f /run/credentials/pbm-agent.service/pbm_connection.yaml` | encrypted; plaintext only in the service's private in-memory folder while it runs |
+| 247 to 249 | Ubuntu 22.04 (249) | a root file of mode 0600, handed to the agent with `LoadCredential=` and read from the same path | plaintext, root only |
 | older | Rocky 8 (239) | a file of mode 0640, owner root, group of the user the agent's unit runs as (`mongod` in the packaged unit), passed with `-f` | plaintext, readable by that group, like mongod's own keyFile |
 
+- **The credential is named by its path** [V: live, systemd 247, 249, 250 and 252 in containers]: the drop-in passes `/run/credentials/pbm-agent.service/pbm_connection.yaml`, never `%d`. systemd expands `%d` only from 251. On 247 to 250 it rejects a command line that uses it, and because the drop-in clears `ExecStart=` first, the agent is left with no command and does not start. The path works from 247, and the agent's own user, `mongod`, reads it.
 - **Credentials must load**: where systemd supports credentials, the step first checks that this host can load them. A transient unit gets a fixed value that is not a secret with `SetCredential=`, and must read it back from `$CREDENTIALS_DIRECTORY`. systemd mounts credentials under `/run/credentials`, which fails where `/` is not a shared mount, as in Docker containers and some LXC setups (§5.4). After three failed tries the step ends blocked with `no_credentials`. It never falls back to the group file there, so a passing fault cannot leave a weaker form on a host that supports a stronger one; the group file is for systemd without credentials only.
 - On Ubuntu 22.04 and Rocky 8 the password cannot be encrypted at rest. Backup is supported there, with a warning in the UI (D24).
 - **No database in the path**: `mongodb://om_pbm:<password>@localhost:<port>/?authSource=admin`. The step refuses to write another form (§5.2).
