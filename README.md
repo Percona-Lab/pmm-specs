@@ -12,3 +12,4 @@ Layout and rules: [AGENTS.md](AGENTS.md).
 | [PMM-15567-otel](tickets/PMM-15567-otel/) | OpenTelemetry logs and traces | Design; refresh for 3.12.0 in review; ADRs partly accepted |
 | [PMM-15785-qan-clickhouse-db](tickets/PMM-15785-qan-clickhouse-db/) | QAN database consistency across ClickHouse replicas (PMM HA) | Design, in review |
 | [PMM-15976-script-runs](tickets/PMM-15976-script-runs/) | Script runs in pmm-agent for PMM Extensions tasks, and the removal of Nomad | Design, in review; ADR-01 accepted, ADR-02 to ADR-14 proposed |
+| [PMM-16240-sidebar-search](tickets/PMM-16240-sidebar-search/) | Sidebar search: one ⌘K search for pages, dashboards, panels, settings, actions, services and nodes | Design, in review |
