@@ -1,7 +1,7 @@
 # Operations for MongoDB, as built on main
 
 - **Epic:** [PMM-15299](https://perconadev.atlassian.net/browse/PMM-15299), "MongoDB Clusters Overview [Phase 1, MongoDB Operations MVP]". Phase 2 is [PMM-15350](https://perconadev.atlassian.net/browse/PMM-15350), open. The PMM Extensions side belongs with [PMM-15254](https://perconadev.atlassian.net/browse/PMM-15254), "PMM Extensions (GA)".
-- **Status:** Describes Operations for MongoDB as merged on main at the two commits; the review checks it against the code, not the design. The commits are percona/pmm `22e4425987` and percona/pmm-extensions `32ba6094df`, both of 2026-12-17.
+- **Status:** Describes Operations for MongoDB as merged on main at the two commits; the review checks it against the code, not the design. The commits are percona/pmm `22e4425987` and percona/pmm-extensions `32ba6094df`, both of 2026-12-17. It also describes the change in the [map](#map-spec-items-tickets-and-pull-requests), which has not merged yet, at its pull request head.
 - **Shipped:** since PMM 3.10.0, whose release notes call it an early-access feature. The UI labels it a developer preview.
 - **Repos touched:** percona/pmm (pmm-managed, the API, the UI, documentation), percona/pmm-extensions (the `om_inventory` and `om_bootstrap` apps, the side-car settings).
 
@@ -21,3 +21,17 @@
 | [spec.md](spec.md) | What is on main: components and how they connect, the UI pages, the API and who may call it, the data on both sides, the flows (switch, topology, scans, install), how work reaches hosts, settings and limits, the support matrix, the tests, known limits, and pointers to work in flight |
 
 **Keeping it current.** This folder covers PMM-15299 and the fixes and hardening of what is on main under PMM-15350. A change on main that changes behavior described here updates this folder through a pmm-specs pull request, in the same window as the code change. Move the commits in the **Code base** line of [spec.md](spec.md) to the new ones and re-check the line numbers it cites.
+
+## Map: spec items, tickets and pull requests
+
+Changes to what this folder describes that have not merged yet. When a change merges, its ticket moves to the table of areas, and the **Code base** line of [spec.md](spec.md) moves to the merge commits.
+
+| Spec item | Jira | percona/pmm | percona/pmm-extensions |
+|---|---|---|---|
+| Install rollback: a host's rollback starts only once none of its host or finalize steps runs, nor, on the first host, a run step. It does not wait for steps on other hosts ([§7.5](spec.md#75-install), [§12](spec.md#12-tests)) | [PMM-16242](https://perconadev.atlassian.net/browse/PMM-16242) | [#6668](https://github.com/percona/pmm/pull/6668) draft | none |
+
+The pull request of PMM-16242 merges on its own:
+
+| Pull request | Base branch |
+|---|---|
+| [percona/pmm#6668](https://github.com/percona/pmm/pull/6668) draft | `main` |
