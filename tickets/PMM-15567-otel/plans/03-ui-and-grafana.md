@@ -12,7 +12,7 @@
 
 **Spec:**
 - [analysis](../spec.md): §6.4, decisions D7, D26, D36, D69 and D70;
-- ADR-23 and ADR-25;
+- ADR-23 and ADR-29;
 - PMM-15574 (UI), PMM-15593 (dashboard, alerts);
 - the [roadmap](00-roadmap.md) for the shared names.
 
@@ -33,7 +33,7 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
 
 ## Review Focus
 
-1. **An upgraded install, where OTEL is off (ADR-25).** Expected: the tab opens with the switch off and the status card saying the collector is not running. Turning the switch on and pressing Apply sends `{ otel: { collectorEnabled: true } }`, and the card shows the collector running with no page reload. Test in Task 2.
+1. **An upgraded install, where OTEL is on (D80).** Expected: the tab opens with the switch on and the collector running. On an external ClickHouse without OTEL passwords the switch is off and a notice says why and how to set them (D86). Turning the switch on and pressing Apply sends `{ otel: { collectorEnabled: true } }`, and the card shows the collector running with no page reload. Test in Task 2.
 2. **`PMM_ENABLE_OTEL` set in the environment while an Admin flips the switch.** Expected: the API returns `FailedPrecondition`, the UI shows that message in one error toast, and the switch goes back to the stored value. Test in Task 2.
 3. **A preset name that is valid YAML but a duplicate, or a built-in name.** Expected: the server error text is shown in the dialog, and the dialog stays open with the input kept. Test in Task 3.
 4. **A log source whose state is `NOT_READABLE` or `NOT_ALLOWED`.** Expected: the row shows the state and the agent's reason. Test in Task 4.
@@ -76,6 +76,14 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
 
 ### Task 2: Settings → OTEL tab: the switch, settings, status, purge
 
+> D83, D84, D86. This task also adds:
+> - the size cap field with its default of 100, easy to find next to retention;
+> - a switch "Pause log ingest when the disk is 80% full" (`diskPauseEnabled`, on by default);
+> - while ingest is paused, a warning on this tab and on the Logs page: "Log collection is paused because the disk is N% full", with what to do (free space, raise the volume, or turn the switch off). `GET /v1/otel/status` carries `ingestPaused` and the reason;
+> - the D86 notice when the passwords are unusable.
+>
+> Tests: `shows the paused warning`, `saves the disk pause switch`, `shows the missing passwords notice`.
+
 **Files:**
 - Create, under `ui/apps/pmm/src/pages/settings/components/otel/`: `OtelTab.tsx`, `OtelSettingsForm.tsx`, `OtelSettingsForm.schema.ts`, `OtelSettingsForm.utils.ts`, `OtelStatusCard.tsx`, `OtelTab.messages.ts`, `OtelTab.test.tsx` and `OtelSettingsForm.wire.test.tsx`
 - Modify:
@@ -85,7 +93,7 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
 
 **Interfaces:**
 - Consumes `useSettings` and `useUpdateSettings` (`hooks/api/useSettings.ts`), and `useOtelStatus` and `usePurgeOtel` (Task 1).
-- **The switch.** This is how an upgraded install turns OTEL on (ADR-25), so it is the first field of the form:
+- **The switch.** OTEL is on by default (D80); this is how it is turned off and on again, so it is the first field of the form:
   - peak-ui `SwitchInput` with `name="collectorEnabled"`, the label "Collect logs with OpenTelemetry", and a caption that says it starts a collector on PMM Server and on every node that has log sources;
   - it is a form field like the others: it is saved with the form's Apply button (`SettingsSubmitButton`), as `AdvancedSettingsForm.tsx` saves its switches (`onSubmit` at :88-123);
   - on success the form resets to the saved values and `['otel:status']` is invalidated, so the status card shows the collector starting;
@@ -209,7 +217,7 @@ Needs plan 04, Task 3 (`CollectDefaultLogs`, `DiscoverLogSources`).
   - `ui/apps/pmm/src/pages/inventory/services/Services.tsx` (`renderRowActionMenuItems`) and its test
 
 **Interfaces:**
-- **The offer.** Whenever the tab loads with OTEL on, and after an Apply that turns `collectorEnabled` on succeeds, the form calls `collectDefaultLogs({ dryRun: true })`, so the offer also appears when OTEL was turned on with `PMM_ENABLE_OTEL` or the Helm value `otel.enabled`. When `answered` is false and `serviceIds` isn't empty, `CollectDefaultLogsDialog` asks "Collect the error logs of N existing database services?", lists their names (from the inventory hook), and says that slow and general logs stay off and that `pmm-admin update … --collect-logs=none` stops a service later. When `skippedServiceIds` isn't empty, it names those services too, and says that their pmm-agent is older than 3.14.0 and that the Inventory action collects their logs once it is upgraded. "Collect" calls `collectDefaultLogs({})`, "Not now" calls `collectDefaultLogs({ decline: true })`; either way the dialog doesn't come back. Closing it without a choice asks again the next time the tab loads.
+- **The offer.** Whenever the tab loads with OTEL on, and after an Apply that turns `collectorEnabled` on succeeds, the form calls `collectDefaultLogs({ dryRun: true })`, so the offer also appears when OTEL was turned on with `PMM_ENABLE_OTEL` or the Helm value `otel.enabled`. When `answered` is false and `serviceIds` isn't empty, `CollectDefaultLogsDialog` asks "Collect the error logs of N existing database services?", lists their names (from the inventory hook), and says that slow and general logs stay off and that `pmm-admin update … --collect-logs=none` stops a service later. When `skippedServiceIds` isn't empty, it names those services too, and says that their pmm-agent is older than 3.14.0 and that the Inventory action collects their logs once it is upgraded. "Collect" calls `collectDefaultLogs({})`, "Not now" calls `collectDefaultLogs({ decline: true })`; either way the dialog doesn't come back (proposed D93: the answer is per service, so services that become eligible later are offered again, with a banner). Closing it without a choice asks again the next time the tab loads.
 - **The per-service action.** For a MySQL, PostgreSQL or MongoDB service, the Inventory row menu has "Collect logs", which calls `discoverLogSources({ serviceId, kinds })` with D2's default kinds (MySQL `error`, the others `log`) and shows the returned request's state and reason in a toast. It is hidden while OTEL is off.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -247,7 +255,8 @@ Needs plan 04, Task 3 (`CollectDefaultLogs`, `DiscoverLogSources`).
 - **Templates**, each named `pmm_<file name without .yml>`, with exactly the annotations `summary` and `description` (the loader's rule, `service.go:233-241`):
   - dropping records: `sum by (node_name)(increase(otelcol_exporter_send_failed_log_records_total{job!="otel-collector-server"}[10m])) > 0`, severity warning. The metric counts only batches the exporter gave up on (plan 01, Task 1, Step 1, point 7). A node's `otlp_http` retries 429, 502, 503 and 504 without a time limit and drops a batch on any other answer, so this fires when the server refused a node's batch for good: a definitive 401 or 403 for its credential, or 400 or 413 for its size (plan 01, Task 7). The server collector never gives up a batch (D70), so its series is left out; a batch ClickHouse refuses shows in the queue-full alert and `GetStatus`'s refused inserts, and the description says so;
   - queue full: `max by (node_name)(otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.9 for 5m`, severity warning;
-  - logs over the cap (D69): `max(pmm_managed_otel_over_cap) == 1 for 10m`, severity warning; its description says that today's logs alone exceed `max_disk_gb`, that ingest goes on and nothing stops it before the disk fills, and to raise `max_disk_gb` within the volume or find the noisy node in the status card's top senders;
+  - logs over the cap (D69): `max(pmm_managed_otel_over_cap) == 1 for 10m`, severity warning; its description says that today's logs alone exceed `max_disk_gb`, that ingest goes on until the disk watermark pauses it, and to raise `max_disk_gb` within the volume or find the noisy node in the status card's top senders;
+  - ingest paused (D84): `max(pmm_managed_otel_ingest_paused) == 1 for 5m`, severity warning; its description says that log collection has stopped because the disk is nearly full.
   - logs dropped before their retention for the cap (D69): `sum(increase(pmm_managed_otel_dropped_partitions_total{reason="cap"}[1h])) > 0` (plan 01, Task 10), severity warning.
 
 - [ ] **Step 1: Write the failing test.** Extend the shipped-templates test so it asserts that the four new template names load and that each expression parses (`parser.ParseExpr`, from `github.com/prometheus/prometheus/promql/parser`). Run `cd managed && go test ./services/alerting/`. Expected: FAIL.
@@ -265,8 +274,8 @@ These land in the same PRs as the code they describe (D36): the PR of Tasks 2–
 
 **Interfaces:**
 - The page covers, following `documentation/AGENTS.md`:
-  - turning OTEL on in Settings → OTEL: off after an upgrade (ADR-25), and what the switch does when `PMM_ENABLE_OTEL` is set;
-  - the retention and size-cap fields, the status card and Purge; nothing pauses log ingest when the disk fills, so `max_disk_gb` is sized to the volume (D69);
+  - turning OTEL off and on in Settings → OTEL: on by default (D80), and what the switch does when `PMM_ENABLE_OTEL` is set;
+  - the retention and size-cap fields, the status card and Purge; ingest pauses when the disk is 80% full unless the switch is off (D84), and `max_disk_gb` is sized to the volume (D69);
   - parser presets: cloning a built-in, the validation errors;
   - log sources: adding and removing one, changing its preset, the states and their reasons, the node's allow-list and its default (D38), and what removing a discovered source does;
   - the collector health dashboard and the four alert templates.
