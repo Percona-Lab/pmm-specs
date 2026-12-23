@@ -28,11 +28,13 @@ Every pull request below is an **open draft**. None is merged into the feature b
 | Import wizard and Release in the UI, cluster status in the inventory read ([§13](spec.md#13-the-ui)) | [PMM-16018](https://perconadev.atlassian.net/browse/PMM-16018) | [#6472](https://github.com/percona/pmm/pull/6472) draft, [#6535](https://github.com/percona/pmm/pull/6535) draft (UI) | none |
 | Uninstall, backend ([§4.5](spec.md#45-uninstall)) | [PMM-16004](https://perconadev.atlassian.net/browse/PMM-16004) | [#6504](https://github.com/percona/pmm/pull/6504) draft | [#1843](https://github.com/percona/pmm-extensions/pull/1843) draft |
 | Uninstall, UI ([§13](spec.md#13-the-ui)) | [PMM-16005](https://perconadev.atlassian.net/browse/PMM-16005) | [#6505](https://github.com/percona/pmm/pull/6505) draft | none |
+| Release and uninstall answer not found for a cluster id that is not a UUID ([§4.4](spec.md#44-release-stop-managing), [§4.5](spec.md#45-uninstall)) | [PMM-16237](https://perconadev.atlassian.net/browse/PMM-16237) | [#6645](https://github.com/percona/pmm/pull/6645) draft | none |
 | pmm-agent elevation gate on install, import and uninstall, Nodes view ([§10](spec.md#10-the-pmm-agent-elevation-gate), D20) | [PMM-16079](https://perconadev.atlassian.net/browse/PMM-16079) | [#6510](https://github.com/percona/pmm/pull/6510) draft, [#6537](https://github.com/percona/pmm/pull/6537) draft (UI) | [#1855](https://github.com/percona/pmm-extensions/pull/1855) draft |
 | The `fix_elevation` operation ([§10.3](spec.md#103-the-fix_elevation-operation), D21) | [PMM-16079](https://perconadev.atlassian.net/browse/PMM-16079) | [#6575](https://github.com/percona/pmm/pull/6575) draft | [#1867](https://github.com/percona/pmm-extensions/pull/1867) draft; all five PMM-16079 pull requests land together |
 | Fix-elevation dialog names the blocked member from the operation's own scan ([§10.3](spec.md#103-the-fix_elevation-operation)) | [PMM-16192](https://perconadev.atlassian.net/browse/PMM-16192) | none | none |
 | Per-kind deadline ([§11.1](spec.md#111-deadlines), D22) | [PMM-16130](https://perconadev.atlassian.net/browse/PMM-16130) | [#6527](https://github.com/percona/pmm/pull/6527) draft | none |
 | Resume and Abandon of a failed import or release, in the UI ([§11.2](spec.md#112-recovery)) | [PMM-16142](https://perconadev.atlassian.net/browse/PMM-16142) | [#6528](https://github.com/percona/pmm/pull/6528) draft | none |
+| Resume clears the stored failure reason, whether the operation goes back to checking or to running ([§11.2](spec.md#112-recovery)) | [PMM-16238](https://perconadev.atlassian.net/browse/PMM-16238) | [#6646](https://github.com/percona/pmm/pull/6646) draft | none |
 | A task stuck behind a log-capture hold ([§11.3](spec.md#113-pmm-extensions-task-liveness)) | [PMM-16076](https://perconadev.atlassian.net/browse/PMM-16076) | none | [#1848](https://github.com/percona/pmm-extensions/pull/1848) draft |
 | Orphaned active task rows block the task queue ([§11.3](spec.md#113-pmm-extensions-task-liveness)) | [PMM-16163](https://perconadev.atlassian.net/browse/PMM-16163) | none | none |
 | Managed scans leave run rows behind and stop refreshing ([§9.2](spec.md#92-scheduling-and-cadence)) | [PMM-16164](https://perconadev.atlassian.net/browse/PMM-16164) | none | none |
@@ -76,6 +78,8 @@ percona/pmm, one linear stack, bottom first:
 | 24 | [#6480](https://github.com/percona/pmm/pull/6480) | PMM-16072 | `PMM-15960-cluster-project-id` |
 | 25 | [#6575](https://github.com/percona/pmm/pull/6575) | PMM-16079 | `PMM-16072-arbiter-add` |
 | 26 | [#6629](https://github.com/percona/pmm/pull/6629) | PMM-15960 | `PMM-16079-fix-elevation` |
+| 27 | [#6645](https://github.com/percona/pmm/pull/6645) | PMM-16237 | `PMM-15960-settings-security` |
+| 28 | [#6646](https://github.com/percona/pmm/pull/6646) | PMM-16238 | `PMM-16237-release-uninstall-uuid-guard` |
 
 percona/pmm-extensions, one stack with two tops, bottom first, and two pull requests on the feature branch alone:
 
