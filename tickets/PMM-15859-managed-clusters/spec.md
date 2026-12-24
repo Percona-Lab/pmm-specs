@@ -5,8 +5,8 @@
 - **Code base:**
   - `main`: percona/pmm at `22e4425987` and percona/pmm-extensions at `32ba6094df` (2026-12-17).
   - The feature branch `PMM-15859-managed-clusters` points at `002d5d74b8` in percona/pmm, a commit of `main`, and at `c696f9d8a8` in percona/pmm-extensions: `main`'s `c5fa98d869` plus one fix cherry-picked from `main`. Nothing of this epic is merged into the feature branch yet.
-  - The built code is in open draft pull requests stacked on the feature branch ([README](README.md#map-spec-items-tickets-and-pull-requests)). In percona/pmm, the top of the stack is [#6646](https://github.com/percona/pmm/pull/6646) at `43109be5c2`: 137 commits over `002d5d74b8` that hold all 28 pull requests. In percona/pmm-extensions, the top is [#1858](https://github.com/percona/pmm-extensions/pull/1858) at `1c4210ee57`: 47 commits over `c696f9d8a8`. Beside it are [#1867](https://github.com/percona/pmm-extensions/pull/1867) at `6f37e74edb`, [#1841](https://github.com/percona/pmm-extensions/pull/1841) at `e58914ea37` and [#1848](https://github.com/percona/pmm-extensions/pull/1848) at `0c325c559d`.
-  - A path without a repository is in percona/pmm at `43109be5c2`. A path under `app/` is in percona/pmm-extensions at `1c4210ee57`, unless another commit is named. Line numbers refer to those commits; re-check them before you edit, because the stack is rebased.
+  - The built code is in open draft pull requests stacked on the feature branch ([README](README.md#map-spec-items-tickets-and-pull-requests)). In percona/pmm, the top of the stack is [#6646](https://github.com/percona/pmm/pull/6646) at `db248b35ee`: 137 commits over `002d5d74b8` that hold all 28 pull requests. In percona/pmm-extensions, the top is [#1858](https://github.com/percona/pmm-extensions/pull/1858) at `1c4210ee57`: 47 commits over `c696f9d8a8`. Beside it are [#1867](https://github.com/percona/pmm-extensions/pull/1867) at `6f37e74edb`, [#1841](https://github.com/percona/pmm-extensions/pull/1841) at `e58914ea37` and [#1848](https://github.com/percona/pmm-extensions/pull/1848) at `0c325c559d`.
+  - A path without a repository is in percona/pmm at `db248b35ee`. A path under `app/` is in percona/pmm-extensions at `1c4210ee57`, unless another commit is named. Line numbers refer to those commits; re-check them before you edit, because the stack is rebased.
 - **What implements it:** the pull requests in the [README](README.md) map. The epic merges into `main` once, as one piece.
 
 Marks used below:
@@ -150,7 +150,7 @@ The attention table and its reasons exist (`managed/models/database.go:1786-1797
 
 ### 4.4 Release (stop managing)
 
-`TriggerRelease` (`api/om/v1/om.proto:2352`) [V]. The kind confirms, is resumable, and locks the cluster and its members exclusively. Its report is built from PMM's own records, so it needs no scan, and its check set is empty (`managed/services/om/release_kind.go:71-97`) [V]. A repeated trigger returns the open release (`managed/services/om/release_trigger.go:46-53`) [V]; two at the same time can each create one (O29). An id that is not a UUID is answered as not found, as an unknown cluster is (`managed/services/om/release_trigger.go:91-102`) [V].
+`TriggerRelease` (`api/om/v1/om.proto:2351`) [V]. The kind confirms, is resumable, and locks the cluster and its members exclusively. Its report is built from PMM's own records, so it needs no scan, and its check set is empty (`managed/services/om/release_kind.go:71-97`) [V]. A repeated trigger returns the open release (`managed/services/om/release_trigger.go:46-53`) [V]; two at the same time can each create one (O29). An id that is not a UUID is answered as not found, as an unknown cluster is (`managed/services/om/release_trigger.go:91-102`) [V].
 
 - **Step:** one step per replica set drops the automation user, authenticated as that user (`managed/services/om/release_kind.go:99-112`) [V]. An already-absent user reads as success [I, [#1847](https://github.com/percona/pmm-extensions/pull/1847)]. Release needs no root on the host (D21).
 - **On success:** owned items whose policy is remove or revert are settled, every secret held for the cluster without an owner kind is deleted, a cluster-scoped setting value included (the keyFile on the hosts stays, because mongod needs it), and the cluster goes back to monitored: an imported cluster becomes a tombstone, an installed one keeps its rows with status `monitored` (`managed/services/om/release_hooks.go:24-64`) [V].
@@ -510,7 +510,7 @@ A release step failed on a test cluster whose pmm-agents ran as a non-root user,
 
 ### 10.3 The `fix_elevation` operation
 
-A check-only kind that an operator starts on a managed cluster from the Nodes page (`managed/services/om/fix_elevation_kind.go:65-80`, `api/om/v1/om.proto:2364`) [V]. It runs no step. It scans each data member with the `fix_elevation_check` profile, which logs in to nothing, so a member whose mongod is stopped still reports. It succeeds when every member can elevate, or fails, resumable, with the blocking member's reason; the operator applies the fix and resumes. Facts younger than 5 minutes are reused (`fix_elevation_kind.go:32`) [V]. It takes shared locks, so it runs beside other readers. The two pull requests, [#6575](https://github.com/percona/pmm/pull/6575) and [#1867](https://github.com/percona/pmm-extensions/pull/1867), merge together: the profile name must match on both sides.
+A check-only kind that an operator starts on a managed cluster from the Nodes page (`managed/services/om/fix_elevation_kind.go:65-80`, `api/om/v1/om.proto:2363`) [V]. It runs no step. It scans each data member with the `fix_elevation_check` profile, which logs in to nothing, so a member whose mongod is stopped still reports. It succeeds when every member can elevate, or fails, resumable, with the blocking member's reason; the operator applies the fix and resumes. Facts younger than 5 minutes are reused (`fix_elevation_kind.go:32`) [V]. It takes shared locks, so it runs beside other readers. The two pull requests, [#6575](https://github.com/percona/pmm/pull/6575) and [#1867](https://github.com/percona/pmm-extensions/pull/1867), merge together: the profile name must match on both sides.
 
 It is the shared remediation for later day-2 operations (restart, PBM install, service control), which declare the privilege they need and gate on the same fact.
 
@@ -597,7 +597,7 @@ Import starts from the node menu, not the Clusters view, for the first delivery 
 
 ## 14. The API
 
-All new calls are on `om.v1.OmService`, REST under `/v1/om` (`api/om/v1/om.proto:2128-2364`) [V]:
+All new calls are on `om.v1.OmService`, REST under `/v1/om` (`api/om/v1/om.proto:2128-2363`) [V]:
 
 | Area | Calls |
 |---|---|
