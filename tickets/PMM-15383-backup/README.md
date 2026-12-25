@@ -2,7 +2,7 @@
 
 - **Epic:** [PMM-15383](https://perconadev.atlassian.net/browse/PMM-15383), "MO: Backup Management", under [PMM-15299](https://perconadev.atlassian.net/browse/PMM-15299). In Jira it is a New Feature, not an Epic, so the backup tickets need an epic before they are filed ([open point O12](spec.md#20-open-points-to-resolve)).
 - **Status:** Draft for discussion. Nothing here is accepted. The open points in spec §20 are to be resolved in the review of this folder; the design is then split into plans.
-- **Target:** not set for the design. Jira lists PMM 3.13.0 for PMM-15383. The release of each phase depends on the managed-clusters work and on [script runs](../PMM-15976-script-runs/README.md) (PMM 3.14.0); logical restore also waits for PBM 2.18.0. The release is [open point O15](spec.md#20-open-points-to-resolve).
+- **Target:** not set for the design. Jira lists PMM 3.13.0 for PMM-15383. The release of each phase depends on the managed-clusters work and on [script runs](../PMM-15976-script-runs/README.md) (PMM 3.14.0); logical restore needs PBM 2.18.0 or newer, released 2026-12-21. The release is [open point O15](spec.md#20-open-points-to-resolve).
 - **Builds on:** [PMM-15859 managed clusters](../PMM-15859-managed-clusters/spec.md) and [PMM-15976 script runs](../PMM-15976-script-runs/spec.md). What ships on `main` today is in [PMM-15299](../PMM-15299-operations-for-mongodb/spec.md).
 - **Repos touched:** percona/pmm (pmm-managed, the API, the Operations UI, the built-in backup's MongoDB side, documentation), percona/pmm-extensions (a new `om_backup` app, `shared/om`, the removal of `backup_mongo`), percona/pmm-qa.
 
