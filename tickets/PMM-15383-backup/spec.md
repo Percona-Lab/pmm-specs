@@ -781,6 +781,7 @@ Before anything is stopped or wiped:
 - agents healthy and all on one version, the primary's checked right before the start: a restore sent while the primary's agent is dead returns a name and exit code 0, and never runs [V: 2.18.0]. So the returned name does not count as a start; PBM's own restore record does (§5.3); no PBM lock and no Operations lock held; script runs enabled on every member that runs a step;
 - enough disk; the encryption key the backup needs is present on every node (where that key lives is [O32](#20-open-points-to-resolve));
 - for a physical restore, every data-bearing member's agent is up: a missing one fails the restore after about 240 s, before any `mongod` stops [I: to confirm with the PBM team, O14];
+- for a logical restore, every data-bearing member is up: with one down at the start, the restore waits for its indexes until the member is back [V: 2.18.0], so PMM refuses to start;
 - no member's agent string names a database in its path;
 - writers stopped by the customer, confirmed in the dialog. PBM does not stop clients, and reports `done` even when they wrote during the restore [V: 2.18.0].
 
@@ -803,7 +804,7 @@ The restore operation holds the cluster: scans keep running but mark it `restori
 | `done`, `error` | the node's result |
 | `unreachable` | no report and no contact past a threshold; the restore goes on while PBM does |
 
-**A lost restore shows in the heartbeat, not in the status** [V: 2.18.0]. When the agent that runs a logical restore dies, PBM's record keeps saying `running` for good. So the observe step reads the restore's heartbeat too, and one that has stopped means the restore is lost (§12.5). The cluster is then half restored. In the trials, restoring the same backup again gave the right result.
+**A lost restore shows in the heartbeat, not in the status** [V: 2.18.0]. When the agent that runs a logical restore dies, PBM's record keeps saying `running` for good. So the observe step reads the restore's heartbeat too, and one that has stopped means the restore is lost (§12.5). The cluster is then half restored. Before PMM calls a silent logical restore lost, it restarts the agent that ran it, so that this agent cannot go on writing under the next restore [D]. In the trials, restoring the same backup again gave the right result.
 
 **A restore is checked, not trusted** (D11). PBM's `done` is not enough. Before the operation succeeds, PMM compares the restored namespaces with the backup's own list: a logical backup stores a namespace list per replica set in its metadata (`meta.pbm`); a selective restore is compared with what was selected. A missing namespace fails the operation, with the list, even though PBM said `done`. The check finds missing namespaces and indexes only. It does not prove document contents, users and roles, or what a PITR replay applied; only a test restore with the application's own checks can ([O4](#20-open-points-to-resolve)).
 
@@ -847,7 +848,13 @@ These outcomes are kept on the restore record. The operation's own status must b
 
 **No backup of a half-restored cluster** [D]. PBM backs up a cluster whose restore failed halfway like any other [V: 2.18.0], and that backup would look good while data is missing. So after a restore that failed or was lost once it had started, PMM starts no backup, on demand or scheduled, until a restore has succeeded. An admin who clears the failed restore releases its locks, not this refusal. The way out without another restore is a statement of its own: an admin confirms that the cluster's data was repaired in another way, and backups run again (provisional, not built).
 
-**A restore whose record never appears** [D]. It means only that PMM saw no start (§12.2), not that the data is unchanged. PMM fails the restore, says that it did not see it start, and reads PBM's state and the list of databases again before it allows anything else on the cluster. Whether an agent that comes back later can still run the old command is not tested yet.
+**A restore whose record never appears** [D]. PMM cannot take this as "nothing happened", because the command may still run later. A PBM agent that is started again skips commands older than its own start. One that was only frozen or cut off runs the command when it goes on, since PBM has no age limit for a command: in the trial it did so 130 s later and restored the cluster with nobody expecting it [V: 2.18.0]. So when the record does not appear in time, PMM:
+
+1. withdraws the command from PBM's command collection on the primary, and confirms that it is gone;
+2. restarts the PBM agent on every data-bearing member;
+3. checks that there is no command, no restore record and no PBM lock.
+
+Only then does it report that the restore did not start and that nothing was changed. If it cannot reach a host for this, it says that it cannot tell, and keeps its locks.
 
 A failed physical restore without fallback is not rolled back. The confirmation says so, and offers restore into a new cluster as the safer default.
 
@@ -1053,8 +1060,10 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T35 | A full logical restore of a backup taken before PMM's users existed, or with their older passwords | PMM's users are set again through `om_pbm`; new connections log in, and the exporters report again |
 | T36 | The agent that runs a logical restore is killed | The restore is reported as lost from its heartbeat while PBM's record says `running`; restoring again succeeds |
 | T37 | A backup from another feature compatibility version | Preflight refuses it |
-| T38 | A restore is sent while the primary's agent is dead | Preflight refuses it; when the agent dies after the check, the restore fails with the message that PMM did not see it start, and PBM's state and the list of databases are read again before anything else is allowed |
+| T38 | A restore is sent while the primary's agent is dead | Preflight refuses it; when the agent dies after the check, the command is withdrawn and the agents are restarted before PMM reports that the restore did not start (§12.5) |
 | T39 | A backup is asked for after a restore failed halfway | It is refused, also after the failed restore was cleared, until a restore has succeeded or an admin has confirmed that the data was repaired in another way |
+| T40 | The primary's agent is frozen, a restore is sent, PMM gives up on it, and the agent goes on | Nothing is restored. With a host out of reach, PMM says that it cannot tell and keeps its locks |
+| T41 | A logical restore is asked for while a data-bearing member is down | Preflight refuses it |
 
 ---
 
