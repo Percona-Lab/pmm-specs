@@ -850,13 +850,17 @@ These outcomes are kept on the restore record. The operation's own status must b
 
 **A restore whose record never appears** [D]. PMM cannot take this as "nothing happened", because the command may still run later. A PBM agent that is started again skips commands older than its own start. One that was only frozen or cut off runs the command when it goes on, since PBM has no age limit for a command: in the trials it did so after 130 s and after 10 minutes, and restored the cluster with nobody expecting it [V: 2.18.0]. No waiting time makes "not started" safe. So when the record does not appear in time, PMM:
 
-1. withdraws the command from PBM's command collection on the primary, and confirms that it is gone;
+1. withdraws its command from PBM's command collection on the primary, and confirms that it is gone;
 2. restarts the PBM agent on every data-bearing member;
 3. checks that there is no command, no restore record and no PBM lock.
 
 Only then does it report that the restore did not start and that nothing was changed. If it cannot reach a host for this, it says that it cannot tell, and keeps its locks.
 
 **One restore command at a time** [D]. PBM accepts a second restore while the first is silent, queues it, and runs it right after the first, replacing its data [V: 2.18.0]. So PMM sends no command to PBM while a restore is silent. It looks for waiting commands before every restore it sends, and again after the restore has ended.
+
+**Whose command it is** [D, provisional]. PMM withdraws only a command it sent itself, recognised by the name it recorded. It never deletes a command from somebody else, and one it cannot attribute counts as somebody else's:
+- before a send, PMM refuses to start and says that another restore, sent outside PMM, is waiting;
+- after the end, PMM does not report success while such a command waits. It says that another restore is about to run or is running, and reads the cluster again when that one has ended.
 
 A failed physical restore without fallback is not rolled back. The confirmation says so, and offers restore into a new cluster as the safer default.
 
@@ -1066,7 +1070,7 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T39 | A backup is asked for after a restore failed halfway | It is refused, also after the failed restore was cleared, until a restore has succeeded or an admin has confirmed that the data was repaired in another way |
 | T40 | The primary's agent is frozen, a restore is sent, PMM gives up on it, and the agent goes on | Nothing is restored. With a host out of reach, PMM says that it cannot tell and keeps its locks |
 | T41 | A logical restore is asked for while a data-bearing member is down | Preflight refuses it |
-| T42 | A restore is asked for while another one is silent, or while a command waits in PBM's command collection | PMM sends nothing; a command found after a restore has ended is reported |
+| T42 | A restore is asked for while another one is silent, or while a command waits in PBM's command collection | PMM sends nothing. A command sent outside PMM, or one PMM cannot attribute, is never deleted: before a send PMM refuses and names it as the reason, and after the end it reports no success until that restore has ended and the cluster was read again |
 
 ---
 
