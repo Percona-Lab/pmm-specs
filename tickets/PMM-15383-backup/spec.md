@@ -775,10 +775,10 @@ Either **a backup**, or **a point in time** on a timeline built from backup reco
 ### 12.2 Preflight and holds [D]
 
 Before anything is stopped or wiped:
-- compatibility: the same feature compatibility version, or PMM refuses: PBM itself restores a backup from another one and only marks it in its list [V: 2.18.0]; for physical restores the same Percona Server for MongoDB major and the same shard count (PMM's built-in backup asks for the exact MongoDB version recorded in the backup [I: `documentation/docs/backup/mongodb-backup/mongodb_limitations.md:21`]; whether the same major is enough is asked in O14); every backed-up replica set maps to one in the target, by name, or for a logical restore by a name mapping [I: `documentation/docs/backup/mongodb-backup/restore_MongoDB_backups.md:26-29`]; the PBM version supported: a logical restore needs 2.18.0 or newer on every data-bearing member, with no override;
+- compatibility: the same feature compatibility version, or PMM refuses: PBM itself restores a backup from another one and only marks it in its list [V: 2.18.0] (provisional: the first slice has no override, and an acknowledgement by an admin can come later); for physical restores the same Percona Server for MongoDB major and the same shard count (PMM's built-in backup asks for the exact MongoDB version recorded in the backup [I: `documentation/docs/backup/mongodb-backup/mongodb_limitations.md:21`]; whether the same major is enough is asked in O14); every backed-up replica set maps to one in the target, by name, or for a logical restore by a name mapping [I: `documentation/docs/backup/mongodb-backup/restore_MongoDB_backups.md:26-29`]; the PBM version supported: a logical restore needs 2.18.0 or newer on every data-bearing member, with no override;
 - for a physical restore, no arbiter in the target: physical restores are not supported with arbiters [I: `documentation/docs/backup/mongodb-backup/mongodb_limitations.md:18`];
 - the backup is complete and not listed with status `error`; a point in time lies inside a range;
-- agents healthy and all on one version; no PBM lock and no Operations lock held; script runs enabled on every member that runs a step;
+- agents healthy and all on one version, the primary's checked right before the start: a restore sent while the primary's agent is dead returns a name and exit code 0, and never runs [V: 2.18.0]. So the returned name does not count as a start; PBM's own restore record does (§5.3); no PBM lock and no Operations lock held; script runs enabled on every member that runs a step;
 - enough disk; the encryption key the backup needs is present on every node (where that key lives is [O32](#20-open-points-to-resolve));
 - for a physical restore, every data-bearing member's agent is up: a missing one fails the restore after about 240 s, before any `mongod` stops [I: to confirm with the PBM team, O14];
 - no member's agent string names a database in its path;
@@ -844,6 +844,10 @@ flowchart TD
 | PBM `error` otherwise, a lost restore, or the deadline | `failed_needs_recovery` | kept until an admin clears it; clearing first proves that every `pbm-agent` stopped and no restore runs |
 
 These outcomes are kept on the restore record. The operation's own status must be one the platform allows, and only `succeeded` is one; how they map is [O20](#20-open-points-to-resolve).
+
+**No backup of a half-restored cluster** [D]. PBM backs up a cluster whose restore failed halfway like any other [V: 2.18.0], and that backup would look good while data is missing. So after a restore that failed or was lost once it had started, PMM starts no backup, on demand or scheduled, until a restore has succeeded. An admin who clears the failed restore releases its locks, not this refusal.
+
+A restore whose record never appears did not start (§12.2): it fails, and the cluster's data is unchanged.
 
 A failed physical restore without fallback is not rolled back. The confirmation says so, and offers restore into a new cluster as the safer default.
 
@@ -1049,6 +1053,8 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T35 | A full logical restore of a backup taken before PMM's users existed, or with their older passwords | PMM's users are set again through `om_pbm`; new connections log in, and the exporters report again |
 | T36 | The agent that runs a logical restore is killed | The restore is reported as lost from its heartbeat while PBM's record says `running`; restoring again succeeds |
 | T37 | A backup from another feature compatibility version | Preflight refuses it |
+| T38 | A restore is sent while the primary's agent is dead | Preflight refuses it; when the agent dies after the check, the restore fails because PBM's record never appears |
+| T39 | A backup is asked for after a restore failed halfway | It is refused, also after the failed restore was cleared, until a restore has succeeded |
 
 ---
 
