@@ -851,8 +851,9 @@ These outcomes are kept on the restore record. The operation's own status must b
 **A restore whose record never appears** [D]. PMM cannot take this as "nothing happened", because the command may still run later. A PBM agent that is started again skips commands older than its own start. One that was only frozen or cut off runs the command when it goes on, since PBM has no age limit for a command: in the trials it did so after 130 s and after 10 minutes, and restored the cluster with nobody expecting it [V: 2.18.0]. No waiting time makes "not started" safe. So when the record does not appear in time, PMM:
 
 1. withdraws its command from PBM's command collection on the primary, and confirms that it is gone;
-2. restarts the PBM agent on every data-bearing member;
-3. checks that there is no command, no restore record and no PBM lock.
+2. looks for restore commands sent outside PMM, and if one waits, restarts nothing, says that it cannot tell, and keeps its locks: a restarted agent would skip that command too, which would cancel somebody else's restore (provisional);
+3. restarts the PBM agent on every data-bearing member;
+4. checks that there is no command, no restore record and no PBM lock.
 
 Only then does it report that the restore did not start and that nothing was changed. If it cannot reach a host for this, it says that it cannot tell, and keeps its locks.
 
@@ -861,6 +862,8 @@ Only then does it report that the restore did not start and that nothing was cha
 **Whose command it is** [D, provisional]. PMM withdraws only a command it sent itself, recognised by the name it recorded. It never deletes a command from somebody else, and one it cannot attribute counts as somebody else's:
 - before a send, PMM refuses to start and says that another restore, sent outside PMM, is waiting;
 - after the end, PMM does not report success while such a command waits. It says that another restore is about to run or is running, and reads the cluster again when that one has ended.
+
+**When the answer to the send is lost** [D, provisional], PMM has no name to recognise its command by. It read the waiting commands right before the send and refused if there was any. So exactly one new restore command for the same backup, inside the time in which the host ran the step, counts as PMM's own: PMM records its name, follows it, and may withdraw it. With more than one, or one outside that time, PMM cannot tell (`start_ambiguous`): it deletes nothing and keeps its locks. The risk that stays is somebody restoring the same backup by hand in those same seconds; if PMM withdraws that command, they have to send it again, and no data is lost.
 
 A failed physical restore without fallback is not rolled back. The confirmation says so, and offers restore into a new cluster as the safer default.
 
@@ -1071,6 +1074,9 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T40 | The primary's agent is frozen, a restore is sent, PMM gives up on it, and the agent goes on | Nothing is restored. With a host out of reach, PMM says that it cannot tell and keeps its locks |
 | T41 | A logical restore is asked for while a data-bearing member is down | Preflight refuses it |
 | T42 | A restore is asked for while another one is silent, or while a command waits in PBM's command collection | PMM sends nothing. A command sent outside PMM, or one PMM cannot attribute, is never deleted: before a send PMM refuses and names it as the reason, and after the end it reports no success until that restore has ended and the cluster was read again |
+| T43 | The answer to a restore's send is lost, and one new restore command for the same backup is there from the time of the step | PMM records its name and follows it |
+| T44 | The same, with two such commands | `start_ambiguous`: nothing is deleted, and the locks are kept |
+| T45 | A restore sent outside PMM waits while PMM withdraws its own command | No agent is restarted; PMM says that it cannot tell and keeps its locks |
 
 ---
 
