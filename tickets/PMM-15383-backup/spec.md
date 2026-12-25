@@ -845,9 +845,9 @@ flowchart TD
 
 These outcomes are kept on the restore record. The operation's own status must be one the platform allows, and only `succeeded` is one; how they map is [O20](#20-open-points-to-resolve).
 
-**No backup of a half-restored cluster** [D]. PBM backs up a cluster whose restore failed halfway like any other [V: 2.18.0], and that backup would look good while data is missing. So after a restore that failed or was lost once it had started, PMM starts no backup, on demand or scheduled, until a restore has succeeded. An admin who clears the failed restore releases its locks, not this refusal.
+**No backup of a half-restored cluster** [D]. PBM backs up a cluster whose restore failed halfway like any other [V: 2.18.0], and that backup would look good while data is missing. So after a restore that failed or was lost once it had started, PMM starts no backup, on demand or scheduled, until a restore has succeeded. An admin who clears the failed restore releases its locks, not this refusal. The way out without another restore is a statement of its own: an admin confirms that the cluster's data was repaired in another way, and backups run again (provisional, not built).
 
-A restore whose record never appears did not start (§12.2): it fails, and the cluster's data is unchanged.
+**A restore whose record never appears** [D]. It means only that PMM saw no start (§12.2), not that the data is unchanged. PMM fails the restore, says that it did not see it start, and reads PBM's state and the list of databases again before it allows anything else on the cluster. Whether an agent that comes back later can still run the old command is not tested yet.
 
 A failed physical restore without fallback is not rolled back. The confirmation says so, and offers restore into a new cluster as the safer default.
 
@@ -1053,8 +1053,8 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T35 | A full logical restore of a backup taken before PMM's users existed, or with their older passwords | PMM's users are set again through `om_pbm`; new connections log in, and the exporters report again |
 | T36 | The agent that runs a logical restore is killed | The restore is reported as lost from its heartbeat while PBM's record says `running`; restoring again succeeds |
 | T37 | A backup from another feature compatibility version | Preflight refuses it |
-| T38 | A restore is sent while the primary's agent is dead | Preflight refuses it; when the agent dies after the check, the restore fails because PBM's record never appears |
-| T39 | A backup is asked for after a restore failed halfway | It is refused, also after the failed restore was cleared, until a restore has succeeded |
+| T38 | A restore is sent while the primary's agent is dead | Preflight refuses it; when the agent dies after the check, the restore fails with the message that PMM did not see it start, and PBM's state and the list of databases are read again before anything else is allowed |
+| T39 | A backup is asked for after a restore failed halfway | It is refused, also after the failed restore was cleared, until a restore has succeeded or an admin has confirmed that the data was repaired in another way |
 
 ---
 
