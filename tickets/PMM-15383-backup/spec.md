@@ -52,7 +52,7 @@ Operations for MongoDB gets backup and restore for managed clusters. PMM install
 - **`main` of percona/pmm-extensions** [V]: the `backup_mongo` app, `om_bootstrap` (install), `om_inventory` (scans), `shared/om`.
 - **PBM's output on 13 releases** [V]: 25 commands recorded on every release from 2.6.0 to 2.17.0 (2.6.0, 2.7.0, 2.8.0, 2.9.0, 2.9.1, 2.10.0 to 2.17.0) on 2026-12-08 and 2026-12-09: status, config, list and the empty profile list at rest; a backup, a cancelled backup and a restore, each while running and after; delete, resync and logs; a backup with the storage unreachable. One-member replica set, Percona Server for MongoDB 7.0.48, an S3-compatible store. The recordings keep PBM's own `***` mask and hold no secret. Not recorded yet: physical, incremental, selective and external backups, configured profiles, PITR ranges, sharded clusters and `partlyDone`.
 - **Live checks on PBM 2.17.0** [V]: Percona Server for MongoDB 7.0.48 under systemd 255, a one-member and a three-member replica set, 2026-12-08 and 2026-12-09.
-- **Restore trials on PBM 2.18.0** [V]: full logical restores of a three-member replica set on MongoDB 7.0, 2026-12-25 and 2026-12-26, also with clients writing and with the restoring agent killed. Physical restores and logical PITR were not tried.
+- **Restore trials on PBM 2.18.0** [V]: full logical restores of a three-member replica set on MongoDB 7.0, 2026-12-25 and 2026-12-26, also with clients writing and with the restoring agent killed. Not tried: physical restores, logical PITR, selective backups, a backup of another cluster, more than 214 MB of data, Rocky hosts and MongoDB 8.0.
 - **PBM's documentation, PBM's code at the 2.17.0 tag, and PBM's public Jira** [I].
 - **Product input**: a survey of product requirements, a list of backup requirements (R1 to R19, [§3](#3-requirements)), and the product owner's answers of 2026-12-10 to 14 questions.
 - **An earlier prototype** of PBM management in PMM, never merged. Kept from it: a backup never rewrites PBM's configuration; one test vector per storage type and a catalogue of PBM's configuration keys, the seed of the renderer ([§8.2](#82-rendering-d)); the storage validation rules; the target rule by member role (arbiters skipped); a list of PBM quirks. Its code is not reused: it was built on the task model Operations is leaving.
@@ -848,13 +848,15 @@ These outcomes are kept on the restore record. The operation's own status must b
 
 **No backup of a half-restored cluster** [D]. PBM backs up a cluster whose restore failed halfway like any other [V: 2.18.0], and that backup would look good while data is missing. So after a restore that failed or was lost once it had started, PMM starts no backup, on demand or scheduled, until a restore has succeeded. An admin who clears the failed restore releases its locks, not this refusal. The way out without another restore is a statement of its own: an admin confirms that the cluster's data was repaired in another way, and backups run again (provisional, not built).
 
-**A restore whose record never appears** [D]. PMM cannot take this as "nothing happened", because the command may still run later. A PBM agent that is started again skips commands older than its own start. One that was only frozen or cut off runs the command when it goes on, since PBM has no age limit for a command: in the trial it did so 130 s later and restored the cluster with nobody expecting it [V: 2.18.0]. So when the record does not appear in time, PMM:
+**A restore whose record never appears** [D]. PMM cannot take this as "nothing happened", because the command may still run later. A PBM agent that is started again skips commands older than its own start. One that was only frozen or cut off runs the command when it goes on, since PBM has no age limit for a command: in the trials it did so after 130 s and after 10 minutes, and restored the cluster with nobody expecting it [V: 2.18.0]. No waiting time makes "not started" safe. So when the record does not appear in time, PMM:
 
 1. withdraws the command from PBM's command collection on the primary, and confirms that it is gone;
 2. restarts the PBM agent on every data-bearing member;
 3. checks that there is no command, no restore record and no PBM lock.
 
 Only then does it report that the restore did not start and that nothing was changed. If it cannot reach a host for this, it says that it cannot tell, and keeps its locks.
+
+**One restore command at a time** [D]. PBM accepts a second restore while the first is silent, queues it, and runs it right after the first, replacing its data [V: 2.18.0]. So PMM sends no command to PBM while a restore is silent. It looks for waiting commands before every restore it sends, and again after the restore has ended.
 
 A failed physical restore without fallback is not rolled back. The confirmation says so, and offers restore into a new cluster as the safer default.
 
@@ -1064,6 +1066,7 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T39 | A backup is asked for after a restore failed halfway | It is refused, also after the failed restore was cleared, until a restore has succeeded or an admin has confirmed that the data was repaired in another way |
 | T40 | The primary's agent is frozen, a restore is sent, PMM gives up on it, and the agent goes on | Nothing is restored. With a host out of reach, PMM says that it cannot tell and keeps its locks |
 | T41 | A logical restore is asked for while a data-bearing member is down | Preflight refuses it |
+| T42 | A restore is asked for while another one is silent, or while a command waits in PBM's command collection | PMM sends nothing; a command found after a restore has ended is reported |
 
 ---
 
