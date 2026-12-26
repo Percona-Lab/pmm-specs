@@ -597,7 +597,7 @@ Rules for backup's steps:
 | `backup.resync` | `pbm config --force-resync`; reconcile records | `pbm_op` exclusive |
 | `restore.check` | reads PBM, the backup and the cluster, and reports what a restore would change; changes nothing on the cluster. Steps `restore_preflight`, `restore_inventory` and `restore_compare`, 30 minutes. A failed check ends by itself as `abandoned`, so it keeps no lock and cannot be resumed. Details in §12.2 | `pbm_op` exclusive |
 | `restore.run` | §12 | cluster exclusive and `pbm_op` exclusive |
-| `cluster.allow_writes` | after an admin confirmed it, lifts the write block that PMM left on after a failed restore (§12.5), as `om_pbm`, or as `pmm_automation` when that login fails. Refused while a restore runs | not settled: it has to run while the failed restore keeps its locks |
+| `cluster.allow_writes` | after an admin confirmed it, lifts the write block that PMM left on after a failed restore (§12.5), as `om_pbm`, or as `pmm_automation` when that login fails. When it is allowed: §12.5 | none, because the failed restore keeps both; one per cluster at a time (provisional) |
 | `backup.plan` | parent of a change plan over many clusters; runs nothing on a host (§9.1) | none |
 
 Install's verify [D]:
@@ -673,7 +673,7 @@ Deadlines: the platform fails a running operation at its deadline and keeps its 
 - `pbm_op:<cluster>` is a lock resource this design adds. The platform's lock resource kinds are free text, so it needs no migration [I: managed-clusters §8]. It is not the external-writer seam of PMM-15956, which holds locks for writers outside the operation model: backup's kinds are operations and take `pbm_op` through their lock sets.
 - `pbm_op:<cluster>` is taken exclusively by every kind that changes PBM state, and held until the kind ends; `backup.run` holds it until the operation has ended.
 - **One is open at a time.** An install, uninstall or configure of PBM, a backup and a delete refuse each other from the trigger on, before any of them holds the lock. A failed one counts as open until it is resumed to its end or abandoned. So while a host is out of contact, no other backup of that cluster can start until the operation ends.
-- Every kind except `restore.run` takes `pbm_op` only, never a cluster lock (D25). A failed operation can keep its locks until Resume or Abandon (below; `restore.check` never does, §10.1), and member-changing kinds take the cluster lock exclusively; a cluster lock on a failed PBM step would stop MongoDB operations on the cluster. Whether member-changing kinds take `pbm_op` too, so that none runs during a backup, is [O22](#20-open-points-to-resolve).
+- Every kind except `restore.run` and `cluster.allow_writes` takes `pbm_op` only, never a cluster lock (D25). `cluster.allow_writes` takes no lock (§12.5). A failed operation can keep its locks until Resume or Abandon (below; `restore.check` never does, §10.1), and member-changing kinds take the cluster lock exclusively; a cluster lock on a failed PBM step would stop MongoDB operations on the cluster. Whether member-changing kinds take `pbm_op` too, so that none runs during a backup, is [O22](#20-open-points-to-resolve).
 - Release and cluster uninstall refuse while PBM work is open on the cluster: a `pbm.install`, `pbm.uninstall`, `pbm.configure`, `backup.run` or `backup.delete` that has not finished, one that waits for approval included, or an operation that holds `pbm_op`. Cluster uninstall also refuses while PMM's PBM is installed, until `pbm.uninstall` has removed it (P20, §13).
 - `restore.run` also takes the cluster's exclusive lock, so no member-changing kind runs during a restore. A failed restore keeps blocking: the cluster's state is unknown until it is resolved.
 - A scheduled start that finds `pbm_op` held queues for one schedule interval, and is then recorded as skipped (P16).
@@ -818,7 +818,7 @@ The check does not cover the whole preflight: disk space, the encryption key and
 - `om_pbm`, which restores the data and sets PMM's users again, and `pmm_automation`;
 - every other user with the right to bypass it, such as one with the role `root` or `restore`. So the block does not replace stopping the applications, and the confirmation says so.
 
-PMM lifts only its own block. Before it switches the block on, it reads the mode and records it with its intention; a block it finds on is left on afterwards, and the restore reports that. PMM switches the block on before it sends the restore, and off as the last step of a restore that succeeded. When it knows that the restore did not start (§12.5), it lifts the block too. If the block cannot be switched on although the cluster supports it, the restore does not start and nothing was changed. Where the cluster does not support it (MongoDB older than 6.0) or PMM lacks the right, PMM warns in the confirmation that it cannot stop writes there, and the restore can go on (provisional).
+PMM lifts only its own block. Before it switches the block on, it reads the mode and records it with its intention; a block it finds on is left on afterwards, and the restore reports that. PMM switches the block on before it sends the restore, and off as the last step of a restore that succeeded. When it knows that the restore did not start and nothing was changed (`restore_not_started`, §12.5), it lifts the block too; when it cannot tell, the block stays. If the block cannot be switched on although the cluster supports it, the restore does not start and nothing was changed. Where the cluster does not support it (MongoDB older than 6.0) or PMM lacks the right, PMM warns in the confirmation that it cannot stop writes there, and the restore can go on (provisional).
 
 **Monitoring during a logical restore** [D]: PMM switches its MongoDB exporters for the cluster off before the restore and on again after the step that sets PMM's users (§12.6); pmm-agent keeps running, since it runs the steps. An exporter whose user was missing for a while stays logged out after the user is back, until its process restarts. In the trial, `mongodb_up` was back 16 s after the exporters were switched on [V: 2.18.0]. Query Analytics was not tested, and physical restores are open ([O17](#20-open-points-to-resolve)).
 
@@ -890,7 +890,12 @@ These outcomes are kept on the restore record. The operation's own status must b
 - an admin who abandons the failed restore is asked whether to allow writes again, with yes preselected. If lifting fails, the restore is abandoned all the same, and the notice stays until PMM reads that the block is off;
 - by hand, as a user with the right: `db.adminCommand({ setUserWriteBlockMode: 1, global: false })`. PMM shows this command with the notice.
 
-Allowing writes does not say that the data is whole: PMM still takes no backup of the cluster (above).
+**When Allow writes is possible** [D, provisional]:
+- It is refused while a restore is checking, waiting for confirmation or running. It is allowed when the restore has failed, and when no operation is open and PMM's block is still on.
+- When PMM cannot tell whether the restore will still start, or has lost it without being sure that its agent stopped, it is allowed too, but the confirmation says that the restore may still be writing.
+- While it is open, resuming or abandoning the failed restore and starting another one are refused. While one of those is under way, Allow writes is refused.
+
+Allowing writes does not say that the data is whole: the cluster stays marked as partly restored, and PMM still takes no backup of it (above). Another restore started after that blocks writes again, as PMM's own block.
 
 **A restore whose record never appears** [D]. PMM cannot take this as "nothing happened", because the command may still run later. A PBM agent that is started again skips commands older than its own start. One that was only frozen or cut off runs the command when it goes on, since PBM has no age limit for a command: in the trials it did so after 130 s and after 10 minutes, and restored the cluster with nobody expecting it [V: 2.18.0]. No waiting time makes "not started" safe. So when the record does not appear in time, PMM:
 
@@ -1152,6 +1157,7 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T63 | A restore fails after PBM began to drop data | Writes stay blocked, also over a restart and a change of primary; the cluster and the fleet list say so. **Allow writes** lifts the block, and backups are still refused |
 | T64 | After such a failure, another restore succeeds | It lifts the block of the failed one |
 | T65 | The write block cannot be switched on, on a cluster that supports it | The restore does not start, and nothing on the cluster is changed |
+| T66 | **Allow writes** while a restore runs; then, after a failed one, Resume, Abandon or another restore while Allow writes is open | Each is refused |
 
 ---
 
