@@ -863,7 +863,7 @@ Only then does it report that the restore did not start and that nothing was cha
 - **waiting** when `admin.pbmRestores` has no record with its name, and at least one data-bearing member's agent could still run it: the agent's process started no later than the command's time plus a margin, or its start time is not known;
 - **settled** when a record with its name exists, or when every data-bearing member's agent process started later than the command's time plus the margin.
 
-The margin, 60 seconds for now, covers whole seconds and clocks that differ, since a command's time comes from the host that sent it and an agent's from its own. PMM reads the members' clocks together with the process times, and refuses a restore when one differs from the primary's by more than half the margin. A wrong clock on the host that sent a command does not mislead the rule: PBM's agent compares the same command time with its own start.
+The rule compares the same two values as PBM's agent, the command's time and the agent's own start, so clocks that differ between hosts do not mislead it. That holds on one condition: the process start is the wall-clock time the agent's host recorded when the process started (systemd's start timestamp), not a time computed back from the uptime with today's clock. The margin, 60 seconds for now, covers whole seconds and small steps of a clock. Not covered, and accepted for the first slice: a host whose clock is set back by more than the margin after its agent started, where the agent can still run a command that PMM calls settled.
 
 The rule is stricter than PBM: an agent that has taken over a later command no longer runs an older one, but PMM cannot see that and treats the older one as waiting. So a command sent outside PMM that never ran blocks PMM's restores until the agents are restarted. PMM names its time and its backup, and says that restarting PBM's agents discards it. PMM does not do that by itself.
 
@@ -1091,7 +1091,6 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T47 | A restore command sent outside PMM was skipped by a dead agent | It counts as waiting, and PMM refuses a restore, until the agents of all data-bearing members have restarted |
 | T48 | The answer to a restore's send is lost, the host's step has ended, and there is no new command and no record | `restore_not_started` |
 | T49 | The same, with the host away | PMM says that it cannot tell and keeps its locks |
-| T50 | A member's clock differs from the primary's by more than half the margin | PMM refuses the restore |
 
 ---
 
