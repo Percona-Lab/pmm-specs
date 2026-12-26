@@ -597,6 +597,7 @@ Rules for backup's steps:
 | `backup.resync` | `pbm config --force-resync`; reconcile records | `pbm_op` exclusive |
 | `restore.check` | reads PBM, the backup and the cluster, and reports what a restore would change; changes nothing on the cluster. Steps `restore_preflight`, `restore_inventory` and `restore_compare`, 30 minutes. A failed check ends by itself as `abandoned`, so it keeps no lock and cannot be resumed. Details in §12.2 | `pbm_op` exclusive |
 | `restore.run` | §12 | cluster exclusive and `pbm_op` exclusive |
+| `cluster.allow_writes` | after an admin confirmed it, lifts the write block that PMM left on after a failed restore (§12.5), as `om_pbm`, or as `pmm_automation` when that login fails. Refused while a restore runs | not settled: it has to run while the failed restore keeps its locks |
 | `backup.plan` | parent of a change plan over many clusters; runs nothing on a host (§9.1) | none |
 
 Install's verify [D]:
@@ -786,15 +787,15 @@ Before anything is stopped or wiped:
 - for a physical restore, every data-bearing member's agent is up: a missing one fails the restore after about 240 s, before any `mongod` stops [I: to confirm with the PBM team, O14];
 - for a logical restore, every data-bearing member is up: with one down at the start, the restore waits for its indexes until the member is back [V: 2.18.0], so PMM refuses to start;
 - no member's agent string names a database in its path;
-- writers stopped by the customer, confirmed in the dialog. PBM does not stop clients, and reports `done` even when they wrote during the restore [V: 2.18.0].
+- writers stopped by the customer, confirmed in the dialog (D29, below). PBM does not stop clients, and reports `done` even when they wrote during the restore [V: 2.18.0].
 
 The confirmation states what PBM will do: a full logical restore first drops every database except `admin`, `config` and `local`, also those the backup does not have (PBM-1670, §5.2), and the confirmation names them; a physical restore stops every member, and the old data cannot always be put back. Before starting, PMM asks for any password it will need afterwards, and asks what to do after the restore (§12.7).
 
-**The check before a restore** [D] (`restore.check`). An admin can ask what a restore would change before starting one. `CheckRestore` takes a backup and records the operation; `GetRestoreCheck` returns its report. Both are for admins only, since the report names users, databases and clients. It works while backup is switched off (§14), but only where PMM installed PBM. It is built, but not in a pull request yet and not live-tested.
+**The check before a restore** [D] (`restore.check`). An admin can ask what a restore would change before starting one. `CheckRestore` takes a backup and records the operation; `GetRestoreCheck` returns its report. Both are for admins only, since the report names users, databases and clients. It works while backup is switched off (§14), but only where PMM installed PBM. It is built and live-tested, with fixes from that test still open, and not in a pull request yet.
 
 What it finds is an answer, not a failure: the check fails only when it could not read. Each finding either blocks a restore or warns:
 - **Blocks**: PBM is not configured, busy, without its storage or older than 2.18.0; an agent is not ready, or runs an older release than the one installed; an agent's release is not known, or the data-bearing members run more than one (provisional, no override); PBM no longer lists the backup or cannot restore it here; the backup is not finished, not logical or selective; it holds no data of this replica set; there is no primary, or a data-bearing member is down; the feature compatibility version differs or is being changed (provisional, no override), or the major versions differ and one of the compatibility versions is not known; PBM uses another storage than the one PMM applied, since PBM restores from its own.
-- **Warns**: another major version at the same feature compatibility version; versions, or the storage PBM uses, that PMM could not read lately; a backup during which collections, views or indexes were changed, or that lacks namespaces; changes right after the backup, of collections, views, options and indexes or of users and roles, or that PMM could not tell whether there were any; a backup without a manifest; a cluster that changed while it was read; nothing written since the time the backup restores to; connected clients, by application (provisional: whether they should block instead is not decided).
+- **Warns**: another major version at the same feature compatibility version; versions, or the storage PBM uses, that PMM could not read lately; a backup during which collections, views or indexes were changed, or that lacks namespaces; changes right after the backup, of collections, views, options and indexes or of users and roles, or that PMM could not tell whether there were any; a backup without a manifest; a cluster that changed while it was read; nothing written since the time the backup restores to; connected clients, by application and user (D29).
 
 The comparison lists the databases a restore drops, and the namespaces, options, indexes, users and roles that differ from the backup. Its result is one of four:
 
@@ -810,6 +811,14 @@ PMM names every option it does not compare, such as the documents of validators,
 **A record that is later than the backup.** The manifest is read right after the backup ended, so a change in between can show in it though the backup does not hold it. The check then warns, and its result is never better than incomplete. When something differs, the report says that the difference may come from that change.
 
 The check does not cover the whole preflight: disk space, the encryption key and waiting restore commands (§12.5) are left to `restore.run`, which also repeats what can change in between.
+
+**Connected clients** [D] (D29). PMM lists the clients connected to the cluster in the check's report and again in the confirmation, by application name and user, with their numbers. Idle connections count, since an application can use one at any time. They do not block a restore, because an admin's own shell would then block every one. The admin confirms separately that every application using the cluster is stopped. PMM reads the clients again while the restore runs, and one seen then becomes a warning on the finished restore. A client that comes and goes between two reads is not seen.
+
+**The write block** [D] (D30). For the time of the restore, PMM blocks application writes with MongoDB's `setUserWriteBlockMode`. In the trial on MongoDB 7.0, the restore gave the same result under the block, an application's writes were refused and its reads went on; the block stays on over a restart of `mongod` and a change of primary [V]. Who passes it:
+- `om_pbm`, which restores the data and sets PMM's users again, and `pmm_automation`;
+- every other user with the right to bypass it, such as one with the role `root` or `restore`. So the block does not replace stopping the applications, and the confirmation says so.
+
+PMM lifts only its own block. Before it switches the block on, it reads the mode and records it with its intention; a block it finds on is left on afterwards, and the restore reports that. PMM switches the block on before it sends the restore, and off as the last step of a restore that succeeded. When it knows that the restore did not start (§12.5), it lifts the block too. If the block cannot be switched on although the cluster supports it, the restore does not start and nothing was changed. Where the cluster does not support it (MongoDB older than 6.0) or PMM lacks the right, PMM warns in the confirmation that it cannot stop writes there, and the restore can go on (provisional).
 
 **Monitoring during a logical restore** [D]: PMM switches its MongoDB exporters for the cluster off before the restore and on again after the step that sets PMM's users (§12.6); pmm-agent keeps running, since it runs the steps. An exporter whose user was missing for a while stays logged out after the user is back, until its process restarts. In the trial, `mongodb_up` was back 16 s after the exporters were switched on [V: 2.18.0]. Query Analytics was not tested, and physical restores are open ([O17](#20-open-points-to-resolve)).
 
@@ -838,7 +847,7 @@ Each restore is one operation. Its follow-up steps run inside it, under its lock
 
 ```mermaid
 flowchart TD
-    A["Preflight"] --> B["Quiesce: writers confirmed stopped, PMM's MongoDB exporters off, TTL monitor off where needed"]
+    A["Preflight"] --> B["Quiesce: writers confirmed stopped, writes blocked (logical), PMM's MongoDB exporters off, TTL monitor off where needed"]
     B --> C{"Base type"}
     C -->|logical| D["pbm restore NAME or --time T, --yes, -o json"]
     C -->|physical| E["Restart overrides on mongod and pbm-agent units, then pbm restore"]
@@ -850,7 +859,8 @@ flowchart TD
     F --> K["Re-enable TTL; apply configuration with PITR off; set PMM's users again, then exporters on"]
     J --> L["Check: replica set health, namespaces, index manifest"]
     K --> L
-    L --> M["Optional new full backup, then PITR and schedules as chosen before the restore"]
+    L --> N["Lift the write block, if PMM set one"]
+    N --> M["Optional new full backup, then PITR and schedules as chosen before the restore"]
 ```
 
 - **Logical snapshot and logical PITR**: `pbm restore NAME` or `pbm restore --time T [--base-snapshot B]`. During a logical PITR the oplog replay can change users up to time T; a login failure while PBM reports `running` means "retry", not failure.
@@ -873,6 +883,14 @@ These outcomes are kept on the restore record. The operation's own status must b
 **A difference that may come from the record** [D, provisional]. When something was changed right after the backup, or PMM cannot tell (§12.2), a difference of that kind between the restored cluster and the manifest does not by itself fail a restore. PMM reports it with that explanation.
 
 **No backup of a half-restored cluster** [D]. PBM backs up a cluster whose restore failed halfway like any other [V: 2.18.0], and that backup would look good while data is missing. So after a restore that failed or was lost once it had started, PMM starts no backup, on demand or scheduled, until a restore has succeeded. An admin who clears the failed restore releases its locks, not this refusal. The way out without another restore is a statement of its own: an admin confirms that the cluster's data was repaired in another way, and backups run again (provisional, not built).
+
+**Writes stay blocked after a failed restore** [D] (D31). Once PBM may have begun to drop data, a restore that fails, is lost or does not pass its check leaves PMM's write block on (§12.2), because applications writing into incomplete data make it worse. The price is that applications cannot write until somebody acts, so PMM says so on the cluster and in the fleet list, with the time and the way out, for as long as its block is on and no restore runs. The block ends in one of these ways:
+- another restore succeeds. It takes the block over as PMM's own, so that it lifts it at its end;
+- an admin confirms **Allow writes** on the failed restore or on the cluster, an operation of its own (`cluster.allow_writes`, §10.1);
+- an admin who abandons the failed restore is asked whether to allow writes again, with yes preselected. If lifting fails, the restore is abandoned all the same, and the notice stays until PMM reads that the block is off;
+- by hand, as a user with the right: `db.adminCommand({ setUserWriteBlockMode: 1, global: false })`. PMM shows this command with the notice.
+
+Allowing writes does not say that the data is whole: PMM still takes no backup of the cluster (above).
 
 **A restore whose record never appears** [D]. PMM cannot take this as "nothing happened", because the command may still run later. A PBM agent that is started again skips commands older than its own start. One that was only frozen or cut off runs the command when it goes on, since PBM has no age limit for a command: in the trials it did so after 130 s and after 10 minutes, and restored the cluster with nobody expecting it [V: 2.18.0]. No waiting time makes "not started" safe. So when the record does not appear in time, PMM:
 
@@ -1128,6 +1146,12 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T57 | `restore.check` while `backup.allowed` or `backup.enabled` is false, and on a cluster whose PBM PMM did not install | It runs in the first case and is refused in the second |
 | T58 | An index is created, or a user is added, between the backup's last write and the reading of its manifest | The check warns and says that a difference of that kind may come from it; the result is never "matches" |
 | T59 | A restore whose only difference from the manifest may come from such a change | The restore does not fail for it, and the difference is reported |
+| T60 | A restore is started while an application and a shell are connected | Both are named in the confirmation, by application and user. The restore starts only after the separate confirmation; a client seen while it runs is a warning on the finished restore |
+| T61 | An application writes all through a logical restore | Its writes are refused and its reads answered; the restored data equals the backup's; writes work again after the restore |
+| T62 | Writes were already blocked by somebody else before the restore | PMM leaves the block on afterwards and reports it |
+| T63 | A restore fails after PBM began to drop data | Writes stay blocked, also over a restart and a change of primary; the cluster and the fleet list say so. **Allow writes** lifts the block, and backups are still refused |
+| T64 | After such a failure, another restore succeeds | It lifts the block of the failed one |
+| T65 | The write block cannot be switched on, on a cluster that supports it | The restore does not start, and nothing on the cluster is changed |
 
 ---
 
@@ -1165,6 +1189,9 @@ None of these is accepted until the review of this folder. A record that says "d
 | D26 | Host scripts stay thin; parsing and version branches live in PMM Extensions, tested with recorded output; the older Go helpers are reused as knowledge, not code. Two host reads are not `pbm` commands and use `mongosh`: PBM's agent records, and whether an apply started a resync | §10.6, §16.3; decided 2026-12-07 |
 | D27 | At adopt the user keeps the found keys (source `cluster`) or types new ones; reading them into PMM waits for a deposit path | §8.4 |
 | D28 | "Global" means a default storage with a templated path plus an optional default policy; project and cluster values take priority | §7.3; product owner 2026-12-10 |
+| D29 | Clients connected at the start of a restore are listed and confirmed by the admin; they do not block it | §12.2; decided 2026-12-26 |
+| D30 | Application writes are blocked during a logical restore with MongoDB's `setUserWriteBlockMode`; PMM lifts only a block it set itself | §12.2; decided 2026-12-26. What happens where the block is not available is provisional |
+| D31 | After a restore that failed once PBM may have begun to drop data, writes stay blocked until another restore succeeds or somebody allows them | §12.5; decided 2026-12-26 |
 
 ---
 
