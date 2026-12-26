@@ -350,7 +350,7 @@ Three versions matter: desired; last applied (by a `pbm.configure` that succeede
 - PBM shows a finished backup in error when it no longer fits the cluster. The record stays done, with a warning.
 - Found records are dropped after 30 days missing, and beyond the newest 2000 of a cluster. Records of backups PMM took are never dropped.
 
-**The manifest** (`om_backup_manifests`) holds the namespaces the backup's files hold, with facts of each collection's options and indexes: never a validator, a view's pipeline or the values in a filter. It also holds the names of the users and roles, read right after the backup ended, so one created in between is listed though the backup lacks it. Two counts say whether that can matter: the changes of collections, views, options and indexes, and those of users and roles, between the backup's last write and the reading. Only zero or not zero has a meaning, and a count can be not known. For a manifest from before they were recorded, the check says that they are not known.
+**The manifest** (`om_backup_manifests`) holds the namespaces the backup's files hold, or the cluster's own when PMM cannot read those files (§12.2), with facts of each collection's options and indexes: never a validator, a view's pipeline or the values in a filter. It also holds the names of the users and roles, read right after the backup ended, so one created in between is listed though the backup lacks it. Two counts say whether that can matter: the changes of collections, views, options and indexes, and those of users and roles, between the backup's last write and the reading. Only zero or not zero has a meaning, and a count can be not known. For a manifest from before they were recorded, the check says that they are not known.
 
 `ListBackups` returns a page of a cluster's records, newest first, to every role, with their status, origin and warnings and without a storage location. An operation's failure code is in its `failure_reason`, so a client need not read the text.
 
@@ -595,7 +595,7 @@ Rules for backup's steps:
 | `backup.cleanup` | `pbm cleanup`, PITR trim to the window | `pbm_op` exclusive |
 | Cancel of `backup.run` | not a kind: the cancel step of `backup.run` (P19), run when it is cancelled or passes its deadline: `pbm cancel-backup`, then observe that the backup stopped. PBM's command names no backup ([O30](#20-open-points-to-resolve)) | the `pbm_op` that `backup.run` holds |
 | `backup.resync` | `pbm config --force-resync`; reconcile records | `pbm_op` exclusive |
-| `restore.check` | reads PBM, the backup and the cluster, and reports what a restore would change; changes nothing on the cluster. Steps `restore_preflight`, `restore_inventory` and `restore_compare`, 30 minutes. A failed check ends by itself as `abandoned`, so it keeps no lock and cannot be resumed. Details in §12.2 | `pbm_op` exclusive |
+| `restore.check` | reads PBM, the backup and the cluster, and reports what a restore would change; changes nothing on the cluster. Steps `restore_inventory`, `restore_preflight` and `restore_compare`, 30 minutes; the cluster is read first, because PBM answers only through a primary. It ends early when a data-bearing member's pmm-agent stays away (§12.2). A failed check ends by itself as `abandoned`, so it keeps no lock and cannot be resumed. Details in §12.2 | `pbm_op` exclusive |
 | `restore.run` | §12 | cluster exclusive and `pbm_op` exclusive |
 | `cluster.allow_writes` | after an admin confirmed it, lifts the write block that PMM left on after a failed restore (§12.5), as `om_pbm`, or as `pmm_automation` when that login fails. When it is allowed: §12.5 | none, because the failed restore keeps both; one per cluster at a time (provisional) |
 | `backup.plan` | parent of a change plan over many clusters; runs nothing on a host (§9.1) | none |
@@ -791,24 +791,31 @@ Before anything is stopped or wiped:
 
 The confirmation states what PBM will do: a full logical restore first drops every database except `admin`, `config` and `local`, also those the backup does not have (PBM-1670, §5.2), and the confirmation names them; a physical restore stops every member, and the old data cannot always be put back. Before starting, PMM asks for any password it will need afterwards, and asks what to do after the restore (§12.7).
 
-**The check before a restore** [D] (`restore.check`). An admin can ask what a restore would change before starting one. `CheckRestore` takes a backup and records the operation; `GetRestoreCheck` returns its report. Both are for admins only, since the report names users, databases and clients. It works while backup is switched off (§14), but only where PMM installed PBM. It is built and live-tested, with fixes from that test still open, and not in a pull request yet.
+**The check before a restore** [D] (`restore.check`). An admin can ask what a restore would change before starting one. `CheckRestore` takes a backup and records the operation; `GetRestoreCheck` returns its report. Both are for admins only, since the report names users, databases and clients. It works while backup is switched off (§14), but only where PMM installed PBM. It is built and was live-tested once; the corrections from that test are built but not live-tested yet, and none of it is in a pull request yet.
 
-What it finds is an answer, not a failure: the check fails only when it could not read. Each finding either blocks a restore or warns:
+What it finds is an answer, not a failure: the check fails only when it could not read. So a cluster without a primary gets a report that says so, and PBM is not asked. A data-bearing member whose pmm-agent is not connected for one minute ends the check, with `target_unavailable` and the member's name, or `no_agent_connected` when none is connected. PBM's releases are judged by what the check reads itself, not by the last scan, so a member that was just repaired is not refused.
+
+Each finding either blocks a restore or warns:
 - **Blocks**: PBM is not configured, busy, without its storage or older than 2.18.0; an agent is not ready, or runs an older release than the one installed; an agent's release is not known, or the data-bearing members run more than one (provisional, no override); PBM no longer lists the backup or cannot restore it here; the backup is not finished, not logical or selective; it holds no data of this replica set; there is no primary, or a data-bearing member is down; the feature compatibility version differs or is being changed (provisional, no override), or the major versions differ and one of the compatibility versions is not known; PBM uses another storage than the one PMM applied, since PBM restores from its own.
 - **Warns**: another major version at the same feature compatibility version; versions, or the storage PBM uses, that PMM could not read lately; a backup during which collections, views or indexes were changed, or that lacks namespaces; changes right after the backup, of collections, views, options and indexes or of users and roles, or that PMM could not tell whether there were any; a backup without a manifest; a cluster that changed while it was read; nothing written since the time the backup restores to; connected clients, by application and user (D29).
 
-The comparison lists the databases a restore drops, and the namespaces, options, indexes, users and roles that differ from the backup. Its result is one of four:
+The comparison lists the databases a restore drops, and the namespaces, options, indexes, users and roles that differ from the backup. Its result is one of three:
 
 | Result | Meaning |
 |---|---|
 | differs | something a restore changes differs |
 | incomplete | nothing compared differs, but a part of the backup or the cluster was not known |
-| matches in what was compared | nothing differs, except perhaps in what PMM never compares |
-| matches | everything was compared and nothing differs |
+| matches in what was compared | nothing that PMM compares differs; the report names what it never compares |
 
-PMM names every option it does not compare, such as the documents of validators, views and partial filters. No result says anything about the documents in the collections. A backup without a manifest is compared by the names PBM lists only.
+No result says that everything matches. PMM names what it does not compare, such as the documents of validators, views and partial filters. **Of users and roles it compares only the names** (`account_details`, in every report): not passwords, the roles of a user or the privileges of a role, and a full logical restore brings back those of the backup. No result says anything about the documents in the collections. A backup without a manifest is compared by the names PBM lists only.
 
 **A record that is later than the backup.** The manifest is read right after the backup ended, so a change in between can show in it though the backup does not hold it. The check then warns, and its result is never better than incomplete. When something differs, the report says that the difference may come from that change.
+
+**A backup whose files PMM cannot read** [D]. When the storage keys are kept on the hosts only, the manifest has the names the cluster had after the backup, not those in the backup's files. They count as the backup's names (`names_from_cluster`) when all of this is known:
+- no collection, view, option or index changed since the backup's last write, and none was dropped, renamed or changed while it ran;
+- the backup is not selective, and the list of names was not cut.
+
+The result can then be "matches in what was compared", and the report says that PMM did not read the names from the files and cannot tell whether the backup lacks any. A collection created while the backup ran does not count as a change: a restore replays what happened during the backup, so it comes back although the backup's files lack it [I]. Otherwise the report has `backup_not_read`, and the result is never better than incomplete.
 
 The check does not cover the whole preflight: disk space, the encryption key and waiting restore commands (§12.5) are left to `restore.run`, which also repeats what can change in between.
 
@@ -1143,13 +1150,13 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T49 | The same, with the host away | PMM says that it cannot tell and keeps its locks |
 | T50 | `restore.check` on a cluster that has not changed since the backup, then after a collection, an index, a user and a database were added and a collection was dropped | First no difference; then `differs`, with each of them named. Nothing on the cluster changes |
 | T51 | `restore.check` where a restore must not start: a member down, another feature compatibility version, two PBM releases on the data-bearing members, another storage set in PBM by hand | The check succeeds, and its report blocks the restore with the reason |
-| T52 | `restore.check` cannot read the cluster | The check ends as `abandoned` with its reason; it leaves no report and no lock, and a new check can start |
+| T52 | `restore.check` cannot read the cluster | The check ends as `abandoned` with its reason, for a pmm-agent that is away after about a minute; it leaves no report and no lock, and a new check can start |
 | T53 | A cluster with a validator and a view that equal the backup's | The result is "matches in what was compared", and both are named as not compared |
-| T54 | A backup without a manifest, and one whose manifest has no users and roles | The first is compared by names only; the second is `incomplete` when nothing else differs, never `matches` |
+| T54 | A backup without a manifest, and one whose manifest has no users and roles | The first is compared by names only; the second is `incomplete` when nothing else differs |
 | T55 | A viewer or an editor calls `CheckRestore` or `GetRestoreCheck` | Refused. The operation's step results, which viewers can read, name nothing of the cluster |
 | T56 | A backup is checked twice, then deleted; another cluster with a report is released | One finished report per backup; none is left after the delete and the release |
 | T57 | `restore.check` while `backup.allowed` or `backup.enabled` is false, and on a cluster whose PBM PMM did not install | It runs in the first case and is refused in the second |
-| T58 | An index is created, or a user is added, between the backup's last write and the reading of its manifest | The check warns and says that a difference of that kind may come from it; the result is never "matches" |
+| T58 | An index is created, or a user is added, between the backup's last write and the reading of its manifest | The check warns and says that a difference of that kind may come from it; the result is never better than `incomplete` |
 | T59 | A restore whose only difference from the manifest may come from such a change | The restore does not fail for it, and the difference is reported |
 | T60 | A restore is started while an application and a shell are connected | Both are named in the confirmation, by application and user. The restore starts only after the separate confirmation; a client seen while it runs is a warning on the finished restore |
 | T61 | An application writes all through a logical restore | Its writes are refused and its reads answered; the restored data equals the backup's; writes work again after the restore |
@@ -1158,6 +1165,10 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T64 | After such a failure, another restore succeeds | It lifts the block of the failed one |
 | T65 | The write block cannot be switched on, on a cluster that supports it | The restore does not start, and nothing on the cluster is changed |
 | T66 | **Allow writes** while a restore runs; then, after a failed one, Resume, Abandon or another restore while Allow writes is open | Each is refused |
+| T67 | `restore.check` after only a user's password, a user's roles or a role's privileges changed | The result is "matches in what was compared", and the report names account details as not compared |
+| T68 | `restore.check` of a backup in a storage whose keys only the hosts have, on an unchanged cluster; then of one with an index created right after it | First "matches in what was compared", with `names_from_cluster`; then `backup_not_read`, never better than `incomplete` |
+| T69 | `restore.check` on a cluster without a primary | The report says that there is no primary and blocks the restore; PBM is not asked |
+| T70 | `restore.check` right after a member's PBM was brought to a release that can restore, before the next scan | It is not refused for the older release the last scan read |
 
 ---
 
