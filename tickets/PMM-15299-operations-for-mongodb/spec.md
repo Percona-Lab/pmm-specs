@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-17
 - **Epic:** [PMM-15299](https://perconadev.atlassian.net/browse/PMM-15299), "MongoDB Clusters Overview [Phase 1, MongoDB Operations MVP]". Phase 2 is [PMM-15350](https://perconadev.atlassian.net/browse/PMM-15350). The PMM Extensions side belongs with [PMM-15254](https://perconadev.atlassian.net/browse/PMM-15254).
-- **Code base:** percona/pmm `main` at `22e4425987` (2026-12-17) and percona/pmm-extensions `main` at `32ba6094df` (2026-12-17). Line numbers refer to those commits; re-check them before you edit, because both move. Paths that start with `api/`, `managed/`, `ui/`, `build/` or `documentation/` are in percona/pmm. Paths that start with `app/`, `tests/`, `sidecar/`, `settings.yaml` or `CHANGELOG.md` are in percona/pmm-extensions.
+- **Code base:** percona/pmm `main` at `22e4425987` (2026-12-17) and percona/pmm-extensions `main` at `32ba6094df` (2026-12-17). Line numbers refer to those commits; re-check them before you edit, because both move. Paths that start with `api/`, `managed/`, `ui/`, `build/` or `documentation/` are in percona/pmm. Paths that start with `app/`, `tests/`, `sidecar/`, `settings.yaml` or `CHANGELOG.md` are in percona/pmm-extensions. Text that [PMM-16039](https://perconadev.atlassian.net/browse/PMM-16039) and [PMM-16241](https://perconadev.atlassian.net/browse/PMM-16241) changed describes percona/pmm-extensions pull request 1882 at `5c21ab100c`, which contains pull request 1856.
 - **Implemented by:** the tickets listed in [README.md](README.md). This document records what they built. It proposes nothing.
 
 Marks used below:
@@ -450,6 +450,7 @@ Both apps send their work to hosts as Nomad jobs, through PMM Extensions' task s
 | `om_bootstrap` | `exec-artifact` | One job per step and host, run as `sudo bash`. PMM Extensions writes each step's script and the host downloads it. The script runs with `set -eu` under coreutils `timeout`, with a limit per step | `app/extensions/apps/om_bootstrap/dispatch.py:88-93,176-183,294-331`, `app/tasks/db/seed.py:552-624` |
 
 - Steps that need a secret (`distribute_keyfile`, `create_pmm_monitoring_user`, `create_admin_user`) receive it from pmm-managed with the dispatch (`managed/services/om/stepper.go:273-302`) [V].
+- The host's copy of a step's script deletes itself before the step's commands run. PMM Extensions keeps its own copy until the dispatch fails, until a read of the run finds that the step finished, or until the run is closed with `:finish`; a copy left over is removed once it is older than `ARTIFACT_DOWNLOAD_TTL`, by the next dispatch, the next read of a run, or a timer that runs every 5 min while `om_bootstrap` is enabled (`app/extensions/apps/om_bootstrap/dispatch.py:211,266-323,361-370`, `app/extensions/apps/om_bootstrap/reconcile.py:341-352`, `app/extensions/apps/om_bootstrap/api_routes.py:647,1013`, `app/extensions/apps/om_bootstrap/app.py:52,64-70`, `app/extensions/periodic_tasks.py:102-150`) [V].
 - Dispatch is fire and forget. `om_bootstrap` learns a step's result only when one run is read, as the stepper does every 15 s, by reading the task's history; listing runs does not do this (`app/extensions/apps/om_bootstrap/dispatch.py:294-300`, `app/extensions/apps/om_bootstrap/api_routes.py:605-610,631-636`) [V]. A task history it cannot read leaves the step `running` (`app/extensions/apps/om_bootstrap/reconcile.py:160-178`) [V].
 - The PMM documentation lists what a host needs for scans and installs: PMM Client 3.2.0 or later from a package, pmm-agent as root, writable cgroups, the `iproute` package, `python3` with `venv`, access to PyPI, outbound port 4647 to PMM Server, HTTPS to `/extensions` on PMM Server for installs, and HTTPS to Percona's repository and the OS package mirrors (`documentation/docs/use/mongodb-operations.md:61-77`) [I]. The code also needs `ps` and `gzip` on the host, coreutils `timeout` and GNU `xargs` for installs, and, with `PROBE_DATABASE` on, the node's PMM name or address must reach the service port from the host itself (`payload/probe.py:364`, `app/tasks/db/seed.py:508,597`, `app/extensions/apps/om_bootstrap/dispatch.py:176-183`, `app/extensions/apps/om_inventory/dispatch.py:368`) [V].
 
@@ -498,6 +499,7 @@ Both apps send their work to hosts as Nomad jobs, through PMM Extensions' task s
 | Time limit of a step on the host: each step sets its own, from 30 s, the default and `pre_check`'s, to 300 s for `install_package`; the steps that start or query `mongod` allow 60 s or more | `om_bootstrap` | `strategies/packages.py:234,654,710,949,979,1099,1118,1366,1471,1533,1543` |
 | Generated monitoring password 24 bytes, keyFile 756 bytes, base64; a generated administrator password comes from Go's `crypto/rand.Text` | pmm-managed | `managed/services/om/stepper.go:51-54`, `managed/services/om/inventory.go:485-488` |
 | Scan run lease 2 min, renewed every 30 s; a scan that has not renewed it, or that no worker started within 15 min, is failed when the next scan request checks for conflicts ([§7.3](#73-scans)) | `om_inventory` | `app/extensions/apps/om_inventory/crud.py:46-51,628-655,707-724`, `service.py:112` |
+| Step scripts expire after `ARTIFACT_DOWNLOAD_TTL`, a PMM Extensions setting, 600 s by default; the timer that removes them runs every 5 min ([§8](#8-how-work-runs-on-hosts)) | `om_bootstrap` | `app/extensions/config.py:758`, `app/extensions/apps/om_bootstrap/app.py:52` |
 | Payload command timeout 15 s | scan payload | `payload/probe.py:92` |
 
 ---
@@ -554,7 +556,7 @@ Counted at the pinned commits [V].
 | UI | `ui/packages/plugins/om/tests/`: pages, Fleet tabs, the install form, the election plan, scan progress, run summaries, the API client, accessibility of tabs | 38 files, 485 `it` and `it.each` calls |
 | API tests | `api-tests/` in percona/pmm | none for `/v1/om` |
 | `om_inventory` | `tests/app/extensions/apps/om_inventory/`: config and config API, dispatch, enumeration, estate API and upserts, host and database probe, install readiness, interrupted runs, mapping, release, repository reachability, scoped refresh, switch gate, unregistered mongods, a migration test, a contract test | 414 `test_` functions |
-| `om_bootstrap` | `tests/app/extensions/apps/om_bootstrap/`: API routes, contract, dispatch, persistence, reconcile, releases, strategy, the packages strategy | 252 `test_` functions |
+| `om_bootstrap` | `tests/app/extensions/apps/om_bootstrap/`: API routes, the app's schedule, the Celery task, contract, dispatch, persistence, reconcile, releases, strategy, the packages strategy | 266 `test_` functions |
 | `shared/om` | `tests/app/extensions/apps/shared/test_om_task_failure.py`, which covers `app/extensions/apps/shared/om/` | 9 `test_` functions |
 | Role gate | `tests/app/api/test_role_gate.py`, whose table of routes includes those of `om_inventory` and `om_bootstrap` | - |
 | Snapshots | `tests/app/extensions/snapshots/openapi/om_*.json`, `tests/app/extensions/snapshots/schema/om_*.json` | 4 files |
@@ -610,6 +612,7 @@ Designs that will change what this document describes. They are not on main. [D]
 - **Managed clusters**, [PMM-15859](https://perconadev.atlassian.net/browse/PMM-15859): proposed in [Percona-Lab/pmm-specs pull request 33](https://github.com/Percona-Lab/pmm-specs/pull/33), folder `PMM-15859-managed-clusters/`.
 - **MongoDB backup**, [PMM-15383](https://perconadev.atlassian.net/browse/PMM-15383): proposed in [Percona-Lab/pmm-specs pull request 34](https://github.com/Percona-Lab/pmm-specs/pull/34), folder `PMM-15383-backup/`.
 - **Script runs in pmm-agent, and the removal of Nomad**, [PMM-15976](https://perconadev.atlassian.net/browse/PMM-15976): [`../PMM-15976-script-runs/`](../PMM-15976-script-runs/README.md). It replaces the Nomad path of [§8](#8-how-work-runs-on-hosts).
+- **Step scripts removed on the host and by a timer**, [PMM-16039](https://perconadev.atlassian.net/browse/PMM-16039) and [PMM-16241](https://perconadev.atlassian.net/browse/PMM-16241): percona/pmm-extensions pull requests 1856 and 1882, not merged. [§8](#8-how-work-runs-on-hosts), [§9](#9-settings-defaults-and-limits) and [§12](#12-tests) already describe them at the head of 1882, as the **Code base** line says, and the [README](README.md) maps them.
 
 When one of them merges, this folder is updated in the same window ([README.md](README.md)).
 
@@ -622,4 +625,4 @@ When one of them merges, this folder is updated in the same window ([README.md](
 - PMM's general authentication and role model, beyond the rules for `/v1/om`.
 - The MongoDB monitoring that PMM has without this feature: `mongodb_exporter`, its dashboards, Query Analytics.
 - End-to-end tests in percona/pmm-qa.
-- Branches other than `main`, including `PMM-15859-managed-clusters`.
+- Branches other than `main`, including `PMM-15859-managed-clusters`, apart from the pull request head that the **Code base** line names.
