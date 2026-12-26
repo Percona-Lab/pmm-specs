@@ -853,17 +853,27 @@ These outcomes are kept on the restore record. The operation's own status must b
 1. withdraws its command from PBM's command collection on the primary, and confirms that it is gone;
 2. looks for restore commands sent outside PMM, and if one waits, restarts nothing, says that it cannot tell, and keeps its locks: a restarted agent would skip that command too, which would cancel somebody else's restore (provisional);
 3. restarts the PBM agent on every data-bearing member;
-4. checks that there is no command, no restore record and no PBM lock.
+4. checks that there is no waiting restore command (defined below), no restore record and no PBM lock.
 
 Only then does it report that the restore did not start and that nothing was changed. If it cannot reach a host for this, it says that it cannot tell, and keeps its locks.
 
 **One restore command at a time** [D]. PBM accepts a second restore while the first is silent, queues it, and runs it right after the first, replacing its data [V: 2.18.0]. So PMM sends no command to PBM while a restore is silent. It looks for waiting commands before every restore it sends, and again after the restore has ended.
+
+**When a command is waiting** [D, provisional]. PBM never removes a command that has run: they stay in `admin.pbmCmd`, a capped collection, until newer ones push them out. Each agent runs the commands dated from its own start on, and moves that time to now after each command it takes over [I: PBM's code at the 2.17.0 and 2.18.0 tags, `pbm/ctrl/recv.go`, `cmd/pbm-agent/setup.go`]. So a restore command is:
+- **waiting** when `admin.pbmRestores` has no record with its name, and at least one data-bearing member's agent could still run it: the agent's process started no later than the command's time plus a margin, or its start time is not known;
+- **settled** when a record with its name exists, or when every data-bearing member's agent process started later than the command's time plus the margin.
+
+The margin, 60 seconds for now, covers whole seconds and clocks that differ, since a command's time comes from the host that sent it and an agent's from its own. PMM reads the members' clocks together with the process times, and refuses a restore when one differs from the primary's by more than half the margin. It cannot read the clock of a host outside the cluster that sent a command.
+
+The rule is stricter than PBM: an agent that has taken over a later command no longer runs an older one, but PMM cannot see that and treats the older one as waiting. So a command sent outside PMM that never ran blocks PMM's restores until the agents are restarted. PMM names its time and its backup, and says that restarting PBM's agents discards it. PMM does not do that by itself.
 
 **Whose command it is** [D, provisional]. PMM withdraws only a command it sent itself, recognised by the name it recorded. It never deletes a command from somebody else, and one it cannot attribute counts as somebody else's:
 - before a send, PMM refuses to start and says that another restore, sent outside PMM, is waiting;
 - after the end, PMM does not report success while such a command waits. It says that another restore is about to run or is running, and reads the cluster again when that one has ended.
 
 **When the answer to the send is lost** [D, provisional], PMM has no name to recognise its command by. It read the waiting commands right before the send and refused if there was any. So exactly one new restore command for the same backup, inside the time in which the host ran the step, counts as PMM's own: PMM records its name, follows it, and may withdraw it. With more than one, or one outside that time, PMM cannot tell (`start_ambiguous`): it deletes nothing and keeps its locks. The risk that stays is somebody restoring the same backup by hand in those same seconds; if PMM withdraws that command, they have to send it again, and no data is lost.
+
+With **no new command and no record**, it depends on whether the host's step has ended, by its result or the host's own record of the run. If it has, the restore did not start: it fails with `restore_not_started`, and nothing was changed. If PMM cannot learn that, for example because the host is away, the step may still send the command: PMM says that it cannot tell, and keeps its locks.
 
 A failed physical restore without fallback is not rolled back. The confirmation says so, and offers restore into a new cluster as the safer default.
 
@@ -1077,6 +1087,11 @@ Limits that are not questions: it builds on the top of the PMM-15859 drafts ([O1
 | T43 | The answer to a restore's send is lost, and one new restore command for the same backup is there from the time of the step | PMM records its name and follows it |
 | T44 | The same, with two such commands | `start_ambiguous`: nothing is deleted, and the locks are kept |
 | T45 | A restore sent outside PMM waits while PMM withdraws its own command | No agent is restarted; PMM says that it cannot tell and keeps its locks |
+| T46 | PBM's command collection holds the command of an earlier restore that has ended | It does not count as waiting, and a new restore can start |
+| T47 | A restore command sent outside PMM was skipped by a dead agent | It counts as waiting, and PMM refuses a restore, until the agents of all data-bearing members have restarted |
+| T48 | The answer to a restore's send is lost, the host's step has ended, and there is no new command and no record | `restore_not_started` |
+| T49 | The same, with the host away | PMM says that it cannot tell and keeps its locks |
+| T50 | A member's clock differs from the primary's by more than half the margin | PMM refuses the restore |
 
 ---
 
