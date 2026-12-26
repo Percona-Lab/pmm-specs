@@ -863,7 +863,7 @@ Only then does it report that the restore did not start and that nothing was cha
 - **waiting** when `admin.pbmRestores` has no record with its name, and at least one data-bearing member's agent could still run it: the agent's process started no later than the command's time plus a margin, or its start time is not known;
 - **settled** when a record with its name exists, or when every data-bearing member's agent process started later than the command's time plus the margin.
 
-The margin, 60 seconds for now, covers whole seconds and clocks that differ, since a command's time comes from the host that sent it and an agent's from its own. PMM reads the members' clocks together with the process times, and refuses a restore when one differs from the primary's by more than half the margin. It cannot read the clock of a host outside the cluster that sent a command.
+The margin, 60 seconds for now, covers whole seconds and clocks that differ, since a command's time comes from the host that sent it and an agent's from its own. PMM reads the members' clocks together with the process times, and refuses a restore when one differs from the primary's by more than half the margin. A wrong clock on the host that sent a command does not mislead the rule: PBM's agent compares the same command time with its own start.
 
 The rule is stricter than PBM: an agent that has taken over a later command no longer runs an older one, but PMM cannot see that and treats the older one as waiting. So a command sent outside PMM that never ran blocks PMM's restores until the agents are restarted. PMM names its time and its backup, and says that restarting PBM's agents discards it. PMM does not do that by itself.
 
