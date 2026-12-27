@@ -19,6 +19,7 @@ Every pull request below is an **open draft**. None is merged into the feature b
 | Scans, profiles, facts, classification, control state, capability probe ([§9](spec.md#9-scans-facts-and-classification)) | [PMM-15958](https://perconadev.atlassian.net/browse/PMM-15958) | [#6502](https://github.com/percona/pmm/pull/6502) draft | [#1839](https://github.com/percona/pmm-extensions/pull/1839) draft, [#1844](https://github.com/percona/pmm-extensions/pull/1844) draft |
 | PBM state in scans and the Backup column ([§9.5](spec.md#95-pbm-state), D23) | [PMM-16145](https://perconadev.atlassian.net/browse/PMM-16145) | [#6529](https://github.com/percona/pmm/pull/6529) draft, [#6533](https://github.com/percona/pmm/pull/6533) draft (UI) | [#1858](https://github.com/percona/pmm-extensions/pull/1858) draft |
 | Install as a managed cluster ([§4.1](spec.md#41-install)) | [PMM-15957](https://perconadev.atlassian.net/browse/PMM-15957) | [#6503](https://github.com/percona/pmm/pull/6503) draft, [#6534](https://github.com/percona/pmm/pull/6534) draft (UI) | [#1840](https://github.com/percona/pmm-extensions/pull/1840) draft, [#1841](https://github.com/percona/pmm-extensions/pull/1841) draft |
+| Registration after an install covers only the run's own cluster, and only while it is not being uninstalled or removed ([§4.1](spec.md#41-install)) | [PMM-15957](https://perconadev.atlassian.net/browse/PMM-15957) | [#6689](https://github.com/percona/pmm/pull/6689) draft | none |
 | A `..` segment in the install's data or log path changes or deletes another directory ([§4.1](spec.md#41-install)) | [PMM-16228](https://perconadev.atlassian.net/browse/PMM-16228) (not a child of the epic: a bug under [PMM-15350](https://perconadev.atlassian.net/browse/PMM-15350); the epic's install steps have the same path check) | none | none |
 | Registration after an install can pick a node's old inventory row, so the member is never linked and the cluster gets no accepted state ([§4.1](spec.md#41-install)) | [PMM-16229](https://perconadev.atlassian.net/browse/PMM-16229) (not a child of the epic: a bug under [PMM-15350](https://perconadev.atlassian.net/browse/PMM-15350); the epic's stepper has the same lookup) | none | none |
 | Import a replica set ([§4.2](spec.md#42-import), D16 to D18) | [PMM-16016](https://perconadev.atlassian.net/browse/PMM-16016) | [#6469](https://github.com/percona/pmm/pull/6469) draft | [#1846](https://github.com/percona/pmm-extensions/pull/1846) draft |
@@ -48,7 +49,7 @@ Every pull request below is an **open draft**. None is merged into the feature b
 
 ### Stack order
 
-percona/pmm, one linear stack, bottom first:
+percona/pmm, one linear stack, bottom first, and one pull request on top of it that the commit the spec cites does not include:
 
 | # | Pull request | Ticket | Base branch |
 |---|---|---|---|
@@ -80,6 +81,7 @@ percona/pmm, one linear stack, bottom first:
 | 26 | [#6629](https://github.com/percona/pmm/pull/6629) | PMM-15960 | `PMM-16079-fix-elevation` |
 | 27 | [#6645](https://github.com/percona/pmm/pull/6645) | PMM-16237 | `PMM-15960-settings-security` |
 | 28 | [#6646](https://github.com/percona/pmm/pull/6646) | PMM-16238 | `PMM-16237-release-uninstall-uuid-guard` |
+| - | [#6689](https://github.com/percona/pmm/pull/6689) | PMM-15957 | `PMM-16238-resume-clear-error-code` |
 
 percona/pmm-extensions, one stack with two tops, bottom first, and two pull requests on the feature branch alone:
 
