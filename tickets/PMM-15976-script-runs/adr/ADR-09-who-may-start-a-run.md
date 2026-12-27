@@ -63,3 +63,13 @@ Option 4.
 - **The second gate is recorded where people look for access rules:** in `managed/AGENTS.md`, and in a comment at the `/v1/scripts` rule in `managed/services/grafana/auth_server.go`, so that someone who reads the role table learns that it is not the whole check.
 - **The end state.** The second token is a stopgap until PMM has its own permissions (option 2). The API carries no acting user today, so that move needs three things: the person passed in `StartRun` and stored on the record; a decision on whether PMM Extensions or PMM is the authority for who may run what; and label filtering for `ListHosts`. All three are additive, and none is built now.
 - This decision waits for the security design review before [plan 02](../plans/02-managed-runs-api.md) builds it ([roadmap](../plans/00-roadmap.md#plans-and-order)).
+
+## Note, 2026-12-21: the key is PMM Server's own token
+
+[PMM-15911](https://perconadev.atlassian.net/browse/PMM-15911) gives pmm-managed a token of its own for PMM Extensions. The internal token of this decision is the one pmm-managed presents when it calls PMM Extensions as itself, and with PMM-15911 that is no longer PMM Extensions' `EXTENSIONS_INTERNAL_TOKEN`:
+
+- pmm-managed derives it from the side-car's `SECRET_KEY` under the label `extensions-pmm-server-token`, or takes it from `PMM_EXTENSIONS_TOKEN` (`managed/services/om/extensions_connection.go:37`, `:42-81` at percona/pmm `2bd7372837`) [V].
+- PMM Extensions knows it as `EXTENSIONS_PMM_SERVER_TOKEN`, derived under the same label unless set, and refuses to start when it equals `EXTENSIONS_INTERNAL_TOKEN` (`app/core/config.py:855-861`, `:939-968` at percona/pmm-extensions `8fe6bd1153`) [V].
+- `EXTENSIONS_INTERNAL_TOKEN` stays PMM Extensions' own token, and PMM Extensions refuses it on the routes PMM Server calls (`app/api/deps.py:80-85`, `:197-200` at `8fe6bd1153`) [V].
+
+So the second token is keyed with `EXTENSIONS_PMM_SERVER_TOKEN` on PMM Extensions' side, and with what `ResolveExtensions` returns on pmm-managed's side, as before. The decision does not change: the header, its label `pmm-managed-scripts-token`, the HMAC, and what the second token protects stay as above. The spec and the plans call this token PMM Server's token.

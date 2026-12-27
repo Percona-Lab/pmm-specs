@@ -211,7 +211,7 @@ flowchart TB
             other["exporters, vmagent, ...<br/>unchanged"]
         end
     end
-    ext -- "HTTPS, service-account token<br/>and the internal token" --> nginx
+    ext -- "HTTPS, service-account token<br/>and the second token" --> nginx
     nginx --> svc
     svc --- handler
     svc --> pg
@@ -226,7 +226,7 @@ On the agent stream [D]:
 | pmm-managed to pmm-agent | `StartJobRequest{run_script}`, `StopJobRequest` |
 | pmm-agent to pmm-managed | `JobMessagesRequest{progress, result}`, acknowledged ([§6.3](#63-delivery-of-output-and-results)); `ListRunsResponse` on every connect ([§6.4](#64-reconnect-and-lost-runs)) |
 
-The internal token is in [§9.1](#91-who-can-start-a-run).
+The second token is in [§9.1](#91-who-can-start-a-run).
 
 No new listener anywhere. No new process on the host. Nothing connects into the host.
 
@@ -552,16 +552,16 @@ A run executes a program on a database host, as root where pmm-agent is root. Th
 **What exists** [V]:
 - PMM authorizes by Grafana role, by URL prefix and for some paths by HTTP method (`managed/services/grafana/auth_server.go:54-149`, `:153-177`). There is no permission for one feature.
 - PMM Extensions talks to PMM with a service-account token.
-- On a single PMM Server with the built-in PostgreSQL, pmm-managed and the PMM Extensions side-car share a secret that the side-car holds. From it pmm-managed derives the internal token it presents when it calls PMM Extensions as itself (`managed/services/om/extensions_connection.go:33-81`).
-- In PMM HA, and with an external PostgreSQL, that secret is not shared (`build/ansible/roles/extensions/files/extensions-secrets:146-149`), and the internal token comes from `PMM_EXTENSIONS_TOKEN`.
+- On a single PMM Server with the built-in PostgreSQL, pmm-managed and the PMM Extensions side-car share a secret that the side-car holds. From it pmm-managed derives the token it presents when it calls PMM Extensions as itself (`managed/services/om/extensions_connection.go:33-81`). This design calls it PMM Server's token. With [PMM-15911](https://perconadev.atlassian.net/browse/PMM-15911), pmm-managed derives it under the label `extensions-pmm-server-token`, and PMM Extensions knows it as `EXTENSIONS_PMM_SERVER_TOKEN`, a token apart from PMM Extensions' own `EXTENSIONS_INTERNAL_TOKEN` (percona/pmm `managed/services/om/extensions_connection.go:37`, `:69-81` at `2bd7372837`; percona/pmm-extensions `app/core/config.py:855-861`, `:939-968` at `8fe6bd1153`).
+- In PMM HA, and with an external PostgreSQL, that secret is not shared (`build/ansible/roles/extensions/files/extensions-secrets:146-149`), and PMM Server's token comes from `PMM_EXTENSIONS_TOKEN`.
 
 **The rule** ([ADR-09](adr/ADR-09-who-may-start-a-run.md)) [D]:
 1. `/v1/scripts` needs the Admin role at nginx's `auth_request`, like `/v1/backups`.
-2. On top of that, every call must carry a second token, derived under its own label from the internal token the two already share: the one pmm-managed presents when it calls PMM Extensions as itself, which it derives from the side-car's `SECRET_KEY` or takes from `PMM_EXTENSIONS_TOKEN`, and which PMM Extensions knows as `EXTENSIONS_INTERNAL_TOKEN`. pmm-managed compares it in constant time and answers 403 without it. A credential that is valid for PMM but does not know that secret cannot start a run.
-3. Where pmm-managed has no internal token (PMM Extensions is not enabled, its secret cannot be read, or its address is configured without a token), the API answers an authenticated caller as an unknown path does.
+2. On top of that, every call must carry a second token, derived under its own label from PMM Server's token, which the two already share: the one pmm-managed presents when it calls PMM Extensions as itself, which it derives from the side-car's `SECRET_KEY` or takes from `PMM_EXTENSIONS_TOKEN`, and which PMM Extensions knows as `EXTENSIONS_PMM_SERVER_TOKEN`. PMM Extensions' own `EXTENSIONS_INTERNAL_TOKEN` is not the key. pmm-managed compares it in constant time and answers 403 without it. A credential that is valid for PMM but does not know that secret cannot start a run.
+3. Where pmm-managed has no token for PMM Extensions (PMM Extensions is not enabled, its secret cannot be read, or its address is configured without a token), the API answers an authenticated caller as an unknown path does.
 4. Which person may run which task stays where it is today: in PMM Extensions.
 
-**What the second token rests on.** The internal token travels on every call pmm-managed makes to PMM Extensions. That connection has to be private or encrypted. This is why PMM Extensions and PMM Server share a host in this release: traffic between the two containers is not encrypted, and PMM's deployment page lists a separate host under its limitations (`documentation/docs/apps/deploy-pmm-extensions.md:13` in percona/pmm) [V]. Both sides derive the second token when they start, so a change of the secret needs a restart of both.
+**What the second token rests on.** PMM Server's token travels on every call pmm-managed makes to PMM Extensions. That connection has to be private or encrypted. This is why PMM Extensions and PMM Server share a host in this release: traffic between the two containers is not encrypted, and PMM's deployment page lists a separate host under its limitations (`documentation/docs/apps/deploy-pmm-extensions.md:13` in percona/pmm) [V]. Both sides derive the second token when they start, so a change of the secret needs a restart of both.
 
 **What this design does not change.** PMM's agent authentication, and PMM Extensions' own access control. Script runs use both, as backups and tasks do.
 
@@ -584,7 +584,7 @@ In PMM HA all traffic, from the API and from agents, goes to the leader (`docume
 - Records, logs and held stops are in PostgreSQL, which the replicas share.
 - A run lives on its host and does not depend on a replica.
 - After a change of leader, the agents that reach the new leader reconnect to it and re-send what was not acknowledged, and the check of [§6.4](#64-reconnect-and-lost-runs) runs there.
-- In PMM HA the internal token is set with `PMM_EXTENSIONS_TOKEN`, to the same value on every replica ([§9.1](#91-who-can-start-a-run)). PMM Extensions is not part of the HA set-up today; that work is [PMM-15287](https://perconadev.atlassian.net/browse/PMM-15287).
+- In PMM HA, PMM Server's token is set with `PMM_EXTENSIONS_TOKEN`, to the same value on every replica ([§9.1](#91-who-can-start-a-run)). PMM Extensions is not part of the HA set-up today; that work is [PMM-15287](https://perconadev.atlassian.net/browse/PMM-15287).
 - Retention runs on the leader only (`haService.AddLeaderService`, as the existing `cleaner` does, `managed/cmd/pmm-managed/main.go:1366`).
 
 Two limits are PMM's own, and this design does not remove them [V]: a call that needs an agent works only on the replica that holds its stream (`managed/services/agents/registry.go:577-585`), and a demoted leader does not drop its agents (`main.go:1024-1029`, commented out). A stop that cannot reach its agent for either reason is held.
