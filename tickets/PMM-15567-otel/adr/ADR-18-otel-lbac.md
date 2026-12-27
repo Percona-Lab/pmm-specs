@@ -32,7 +32,7 @@ Option 1, with node identity verified at ingest.
 
 1. **Ingest.**
    - A PMM-issued node token (PMM-15320, 3.13.0) belongs to exactly one node. For such a token the auth server returns the node's id in a response header, and nginx passes it to the server collector (D79).
-   - The collector compares it with the record's `pmm.node_id`. When they are equal the record is marked `pmm.identity_verified=true`. It never overwrites `pmm.node_id`: a mismatch is stored as the sender wrote it, unverified, so it shows.
+   - The collector compares it with the record's `pmm.node_id`. When they are equal the record is marked `pmm.identity_verified=true`. It sets `pmm.node_id` to the token's node; a differing value the sender wrote is kept in `pmm.sent_node_id` and the record stays unverified, so it shows (D91).
    - Any other credential, such as an Admin's or a Grafana token that several nodes share, can't be tied to one node. Those records keep the sender's `pmm.node_id` and are marked `pmm.identity_verified=false`. The server sets the attribute in both cases.
    - A node token can't change labels, roles or settings, so verification is a security boundary for the nodes that hold one. Legacy Grafana Admin tokens can; retiring them (PMM-15340) is a prerequisite for opening logs to non-Admins.
 2. **Query.** `/v1/logs:search` and `/v1/traces:search` take structured filters only: time, node, service, app, severity and text. Both are LBAC-covered paths.

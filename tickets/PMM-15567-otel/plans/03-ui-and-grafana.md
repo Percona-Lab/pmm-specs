@@ -82,7 +82,7 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
 > - while ingest is paused, a warning on this tab and on the Logs page: "Log collection is paused because the disk is N% full", with what to do (free space, raise the volume, or turn the switch off). `GET /v1/otel/status` carries `ingestPaused` and the reason;
 > - the D86 notice when the passwords are unusable.
 >
-> While ingest is paused because the Grafana datasource user can read the logs (D89), the warning says so and links to the grant instructions.
+> While ingest is paused because the Grafana datasource user can read the logs (D89), the warning says so and links to the grant instructions. The pause and its reason come from `ingestPaused`, `ingestPauseReason` and `diskUsedPercent` of `GET /v1/otel/status`. While paused for the disk, the warning also says that the oldest logs are deleted when logs are what fills it (D101).
 >
 > Where a node's collector runs without the Landlock restriction (D92), the sources table says so.
 >
@@ -261,7 +261,7 @@ Needs plan 04, Task 3 (`CollectDefaultLogs`, `DiscoverLogSources`).
   - dropping records: `sum by (node_name)(increase(otelcol_exporter_send_failed_log_records_total{job!="otel-collector-server"}[10m])) > 0`, severity warning. The metric counts only batches the exporter gave up on (plan 01, Task 1, Step 1, point 7). A node's `otlp_http` retries 429, 502, 503 and 504 without a time limit and drops a batch on any other answer, so this fires when the server refused a node's batch for good: a definitive 401 or 403 for its credential, or 400 or 413 for its size (plan 01, Task 7). The server collector never gives up a batch (D70), so its series is left out; a batch ClickHouse refuses shows in the queue-full alert and `GetStatus`'s refused inserts, and the description says so;
   - queue full: `max by (node_name)(otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.9 for 5m`, severity warning;
   - logs over the cap (D69): `max(pmm_managed_otel_over_cap) == 1 for 10m`, severity warning; its description says that today's logs alone exceed `max_disk_gb`, that ingest goes on until the disk watermark pauses it, and to raise `max_disk_gb` within the volume or find the noisy node in the status card's top senders;
-  - ingest paused (D84): `max(pmm_managed_otel_ingest_paused) == 1 for 5m`, severity warning; its description says that log collection has stopped because the disk is nearly full.
+  - ingest paused (D84): `max(pmm_managed_otel_ingest_paused) == 1 for 5m`, severity warning; its description says that log collection has stopped, because the disk is nearly full or the Grafana datasource user can read the logs (D89), and points to Settings → OTEL.
   - logs dropped before their retention for the cap (D69): `sum(increase(pmm_managed_otel_dropped_partitions_total{reason="cap"}[1h])) > 0` (plan 01, Task 10), severity warning.
 
 - [ ] **Step 1: Write the failing test.** Extend the shipped-templates test so it asserts that the four new template names load and that each expression parses (`parser.ParseExpr`, from `github.com/prometheus/prometheus/promql/parser`). Run `cd managed && go test ./services/alerting/`. Expected: FAIL.
