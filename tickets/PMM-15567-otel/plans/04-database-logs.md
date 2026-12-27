@@ -4,7 +4,7 @@
 >
 > **Order:** Task 5 merges before Tasks 2–4, because their discovery results and checks name its presets (`mongodb_json`, `mysql_slow`, `mysql_general`, `postgres_csv`, `postgres_json`). An unknown preset stays an error that names it; nothing falls back to `raw`.
 >
-> **Release split (D29, D36):** Tasks 2, 3, 4 and 5 ship in 3.14.0. Tasks 1, 6 and 7 are Phase 1b. Task 3's `DiscoverLogSources` RPC ships in 3.14.0; the `--discover` flag that calls it comes with Task 1. Services that exist at the upgrade get the default of a new add only when an Admin accepts the offer that Task 3's `CollectDefaultLogs` makes possible and plan 03, Task 4c shows while OTEL is on, including right after an upgrade (D80, D82); otherwise an existing service is switched on or off with `pmm-admin update <type> <name> --collect-logs` (Task 4) or the Inventory action of plan 03, Task 4c.
+> **Release split (D29, D36):** Tasks 1–5 ship in 3.14.0 (Task 1 by D100). Tasks 6 and 7, and the `--discover` flag, are Phase 1b. Task 3's `DiscoverLogSources` RPC ships in 3.14.0. Services that exist at the upgrade get the default of a new add only when an Admin accepts the offer that Task 3's `CollectDefaultLogs` makes possible and plan 03, Task 4c shows while OTEL is on, including right after an upgrade (D80, D82); otherwise an existing service is switched on or off with `pmm-admin update <type> <name> --collect-logs` (Task 4) or the Inventory action of plan 03, Task 4c.
 >
 > **Code base:** re-checked against percona/pmm `main` at `95edead5cd` (2026-12-11). Line numbers in references that this re-check did not touch may still be off.
 >
@@ -80,7 +80,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
   - `destination: syslog` gives a message and no source.
 - **Valkey** (PMM-15724): Task 6 holds its rules.
 - When the collector can't read the marker or a log, the reason gives the command that makes it readable, if there is one for that database and OS (D30). This only happens when pmm-agent runs as a non-root user.
-- A reason from Tasks 2–5 that tells the user to add a log by hand names Settings → OTEL → Log sources: `pmm-admin add logs` is Phase 1b (Task 1).
+- A reason from Tasks 2–5 that tells the user to add a log by hand names `pmm-admin add logs` (Task 1, D100) and Settings → OTEL → Log sources.
 
 **Supported versions.** Discovery fails closed on anything else, and the service is always added.
 
@@ -132,7 +132,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
 
 ### Task 1: `pmm-admin add logs`, `remove logs`, and log sources in `list`
 
-> Proposed (D100): this task ships in 3.14.0.
+> D100: this task ships in 3.14.0, without `--discover`, which stays in Phase 1b. It comes after Task 3, whose collection requests `list` shows.
 
 **Files:**
 - Create:
@@ -148,9 +148,9 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
   - the docs page for `pmm-admin` and `documentation/docs/release-notes/next.md` (D36)
 
 **Interfaces:**
-- Consumes the generated client `client.Default.OtelService` (`AddLogSource`, `RemoveLogSources`, `ListLogSources`, `ListLogParserPresets`, `DiscoverLogSources`), and `agentlocal.GetStatus` for `PMMAgentID` and `NodeID` (pattern at `add_mysql.go:183-194`).
+- Consumes the generated client `client.Default.OtelService` (`AddLogSource`, `RemoveLogSources`, `ListLogSources`, `ListLogParserPresets`), and `agentlocal.GetStatus` for `PMMAgentID` and `NodeID` (pattern at `add_mysql.go:183-194`).
 - Produces:
-  - `type AddLogsCommand struct { Path string; Journald bool; Units []string; Preset string \`default:"raw" help:"Parser preset, one of: ${logPresets}"\`; ServiceName, ServiceID string; Discover string; App string; CustomLabels map[string]string }`
+  - `type AddLogsCommand struct { Path string; Journald bool; Units []string; Preset string \`default:"raw" help:"Parser preset, one of: ${logPresets}"\`; ServiceName, ServiceID string; App string; CustomLabels map[string]string }`
   - `type RemoveLogsCommand struct { Path string; ServiceName, ServiceID string }`. It lists the node's sources, and sends the ids of those that match in `log_source_ids`. Removing a discovered source also removes its request (Task 3), so it is not recreated.
   - `logPresetsHelp(args []string, fetch func(context.Context) ([]string, error)) string`. It fetches with a 2 s timeout only when `args` contain `logs` together with `--help`/`-h`. Otherwise it returns `"see 'pmm-admin add logs --help'"`. When the fetch fails, it returns the built-in names compiled into pmm-admin and the suffix "(server unreachable)".
 - **D9 spike, first step of this task:** try to make `remove` a Kong command group that has subcommands `logs` and `traces` and a default `service` form, so `pmm-admin remove mysql name1` keeps working. If Kong rejects positional arguments combined with sibling subcommands, add `logs` and `traces` to `serviceTypesEnum` (`admin/commands/management/management.go:38`) instead, and dispatch on them in `RemoveCommand.RunCmd`. Record which option was taken in the PR description.
@@ -162,7 +162,6 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
           "service and app":  {Path: "/var/log/x.log", ServiceName: "mysql-1", App: "billing"},
           "no path nor journald": {},
           "path and journald": {Path: "/var/log/x.log", Journald: true},
-          "discover without service": {Discover: "error"},
       } {
           t.Run(name, func(t *testing.T) { _, err := cmd.RunCmd(); require.Error(t, err) })
       }
@@ -382,10 +381,11 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
     - `enum LogCollectionState { LOG_COLLECTION_STATE_UNSPECIFIED = 0; LOG_COLLECTION_STATE_PENDING = 1; LOG_COLLECTION_STATE_CONFIGURED = 2; LOG_COLLECTION_STATE_FAILED = 3; LOG_COLLECTION_STATE_NOT_LOCAL = 4; LOG_COLLECTION_STATE_NOT_COLLECTABLE = 5; }`
     - `message LogCollectionRequest { string service_id = 1; string kind = 2; LogCollectionState state = 3; string reason = 4; google.protobuf.Timestamp next_attempt_at = 5; google.protobuf.Timestamp updated_at = 6; }`
     - `DiscoverLogSources(DiscoverLogSourcesRequest{service_id, kinds}) → {log_sources, collection_requests}`
-    - `CollectDefaultLogs(CollectDefaultLogsRequest{bool dry_run = 1; bool decline = 2;}) returns (CollectDefaultLogsResponse{repeated string service_ids = 1; bool answered = 2; repeated string skipped_service_ids = 3;})` at `POST /v1/otel/log-sources:collectDefault` (D2).
+    - `CollectDefaultLogs(CollectDefaultLogsRequest{bool dry_run = 1; bool decline = 2;}) returns (CollectDefaultLogsResponse{repeated string service_ids = 1; repeated string skipped_service_ids = 2;})` at `POST /v1/otel/log-sources:collectDefault` (D2).
     - `ListLogSourcesResponse` gains `repeated LogCollectionRequest collection_requests = 2`, so the API and the UI show requests that have no source yet.
   - `managed/models/database.go`: one migration, numbered after `main`'s latest at merge time (131 at `95edead5cd`) and after plan 02's, with no column `DEFAULT` left behind (`managed/AGENTS.md`):
     - `CREATE TABLE log_collection_requests (service_id VARCHAR NOT NULL, kind VARCHAR NOT NULL, state VARCHAR NOT NULL, reason TEXT NOT NULL, discovered_preset VARCHAR NOT NULL, attempts INTEGER NOT NULL, next_attempt_at TIMESTAMP NOT NULL, claimed_until TIMESTAMP, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, PRIMARY KEY (service_id, kind), FOREIGN KEY (service_id) REFERENCES services (service_id) ON DELETE CASCADE)`, and an index on `next_attempt_at`;
+    - `CREATE TABLE log_collection_offers (service_id VARCHAR PRIMARY KEY REFERENCES services (service_id) ON DELETE CASCADE, accepted BOOLEAN NOT NULL, answered_at TIMESTAMP NOT NULL)`: one row per service whose collection somebody has chosen (D93);
     - No change to `log_sources`: plan 02, Task 3b creates it with the `time_zone` column that Task 5 uses.
   - `managed/services/management/mysql.go` (`addMySQL`, :63-219), `postgresql.go` (:36-194) and `mongodb.go` (:33-211): the add path below.
   - `managed/services/management/service_update.go` (`UpdateService`, :46-116) and `service_update_params.go` (`serviceChange`, :30-62; the per-type converters from :90): the update path below.
@@ -437,8 +437,8 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
   - **The update path** (`UpdateService`):
     - `serviceChange` gains `collectLogs *[]string`; nil leaves the requests as they are. Inside the transaction, when it is set, call `SetLogCollectionKinds`, under the add path's rule for a service on another node: no rows, and the same answer. So `pmm-admin update` turns collection on for a service added before this feature, changes the MySQL kinds, and turns it off (`none`, `--no-collect-logs`), which removes the requests and their discovered sources.
     - After the commit, and not on a dry run: call `ReconcileNow` when `collectLogs` was set, and `Request(serviceID)` when `connectionChanged` (:70, :304), which is true for a new address, port, socket, credentials or TLS setting.
-  - **`CollectDefaultLogs`** (D2): the candidates are the `mysql`, `postgresql` and `mongodb` services whose node is the node of the pmm-agent of one of their agents, the add path's rule, that have no `log_collection_requests` row, are not `pmm-server-postgresql` (plan 02 already collects `/srv/logs/postgresql.log`), and whose pmm-agent is at `version.CollectLogsSupportVersion` or newer, so no request is made that can only fail. Services that pass every rule but the version are returned in `skipped_service_ids`, so the offer can name them; they aren't offered again, and the Inventory action collects them after their pmm-agent is upgraded. `answered` is the settings flag `otel.default_logs_offered`, internal like `ingest_paused`. With `dry_run` it lists the candidates and changes nothing. With `decline` it sets the flag and changes nothing else. Otherwise it calls `SetLogCollectionKinds` with D2's default kinds (MySQL `error`, the others `log`) for each candidate, `Request`s each, sets the flag, and lists them. It is offered once, because a service that opted out with `--collect-logs=none` has no rows either and can't be told apart from one that was never asked.
-  - Proposed (D93): replace the single `default_logs_offered` flag with an answer per service, so skipped services are offered once their pmm-agent is upgraded.
+  - **`CollectDefaultLogs`** (D2, D93): the candidates are the `mysql`, `postgresql` and `mongodb` services whose node is the node of the pmm-agent of one of their agents, the add path's rule, that have no `log_collection_requests` row and no `log_collection_offers` row, are not `pmm-server-postgresql` (plan 02 already collects `/srv/logs/postgresql.log`), and whose pmm-agent is at `version.CollectLogsSupportVersion` or newer, so no request is made that can only fail. Services that pass every rule but the version are returned in `skipped_service_ids`, so the offer can name them; they get no row, so they are offered once their pmm-agent is upgraded. With `dry_run` it lists the candidates and changes nothing. With `decline` it stores a declined row for each candidate. Otherwise it calls `SetLogCollectionKinds` with D2's default kinds (MySQL `error`, the others `log`) for each candidate, `Request`s each, stores an accepted row, and lists them.
+  - **The answer per service** (D93): `SetLogCollectionKinds` also upserts the service's `log_collection_offers` row, so a choice made with `pmm-admin add` or `update`, `--collect-logs=none` included, is never offered again. There is no settings flag for the offer.
   - **`DiscoverLogSources`:** calls `SetLogCollectionKinds` with the stored kinds plus the requested ones, under the same rule for a service on another node, then `ReconcileNow`. So what it creates is reconciled like any other request.
   - **`RemoveLogSources`** on a discovered source deletes that kind's request, so the reconciler does not recreate it. `pmm-admin update … --collect-logs`, or `DiscoverLogSources`, asks for it again.
 
@@ -474,7 +474,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
     - `TestLogCollectionAddNoneStoresNothing`: `collect_logs: "none"`, and `false` for PostgreSQL.
     - `TestLogCollectionUpdateSetsKinds`, `TestLogCollectionUpdateNoneRemoves`, `TestLogCollectionUpdateConnectionChangeQueues` (`Request` once when the address changes, and not when only a label does), `TestLogCollectionUpdateDryRunDoesNothing`.
   - `TestLogDiscoveryKeepsAdminTimeZone`: a discovered PostgreSQL source with `time_zone_set_by_admin` true and the zone `Asia/Tokyo` keeps it when an answer reports `Europe/Prague`; with the flag false, it takes `Europe/Prague`.
-  - In `managed/services/otel`, `TestLogCollectionDefaultForExistingServices` (with `testdb.Open`, since the candidate query is what it tests): fixtures with a local MySQL, a local PostgreSQL and a local MongoDB on a 3.14.0 pmm-agent, a MySQL whose pmm-agent is on another node, `pmm-server-postgresql`, a local ProxySQL, a local MySQL on a 3.13.0 pmm-agent, and a local PostgreSQL that already has a request. `dry_run` lists exactly the first three, returns the MySQL on the 3.13.0 pmm-agent in `skipped_service_ids`, and writes nothing; a plain call creates their rows (`error`, `log`, `log`), sets `default_logs_offered`, and queues three `Request`s; `decline` on a fresh database sets the flag only. Also `TestLogCollectionRemoveSourceRemovesRequest`, `TestLogCollectionDiscoverStoresRequests`.
+  - In `managed/services/otel`, `TestLogCollectionDefaultForExistingServices` (with `testdb.Open`, since the candidate query is what it tests): fixtures with a local MySQL, a local PostgreSQL and a local MongoDB on a 3.14.0 pmm-agent, a MySQL whose pmm-agent is on another node, `pmm-server-postgresql`, a local ProxySQL, a local MySQL on a 3.13.0 pmm-agent, and a local PostgreSQL that already has a request. `dry_run` lists exactly the first three, returns the MySQL on the 3.13.0 pmm-agent in `skipped_service_ids`, and writes nothing; a plain call creates their rows (`error`, `log`, `log`) and accepted offer rows, and queues three `Request`s; `decline` on a fresh database stores declined offer rows only. `TestLogCollectionOfferAfterAgentUpgrade`: after an answer, upgrading the 3.13.0 pmm-agent's version makes its MySQL, and nothing else, a candidate (D93). `TestLogCollectionNoneIsNotOffered`: a service added with `collect_logs: "none"` is never a candidate. Also `TestLogCollectionRemoveSourceRemovesRequest`, `TestLogCollectionDiscoverStoresRequests`.
 - [ ] **Step 2: Run them.** `make gen && cd managed && go test -v ./models/ ./services/agents/ ./services/management/ ./services/otel/ -run 'LogDiscovery|LogCollection'`. The `models` tests need the development PostgreSQL. Expected: FAIL, and every test named above is in the output.
 - [ ] **Step 3: Implement** everything listed above.
 - [ ] **Step 4: Run them again.** Same command, then `make prepare-pr`. Expected: PASS. Then write api-tests, each asserting one definite result. They turn OTEL on through the settings API first, and restore the setting afterwards:
@@ -533,7 +533,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
 - [ ] **Step 4: Run them again.** Same command, then `make prepare-pr`. Expected: PASS. Then on CHAOS VMs with MySQL 8.4, PostgreSQL 17 and MongoDB 7 (`pmm-qa:chaos-docker-provisioning`), with OTEL turned on, check the acceptance criteria of PMM-15584/85/86:
   - a default add creates the source; once it reports `COLLECTING`, write a marker line (**Global Constraints**) and find it in the `logs` table within 1 minute, labelled with the service. Then run Task 3's `TestLogDiscoveryCollectable` against that service;
   - with OTEL turned off, a default add prints nothing about logs, `pmm-admin list` shows no `otel_collector` agent, and after OTEL is turned on the marker arrives within two minutes;
-  - upgrade a PMM Server 3.13.0 that monitors a local MySQL, PostgreSQL and MongoDB to this build, where OTEL is then on (D80): Settings → OTEL offers to collect the error logs of the three services (plan 03, Task 4c); accepting gives each its source, and a marker arrives. On a second such server, declining leaves them without a source, the offer doesn't come back, and the Inventory action collects one of them;
+  - upgrade a PMM Server 3.13.0 that monitors a local MySQL, PostgreSQL and MongoDB to this build, where OTEL is then on (D80): Settings → OTEL offers to collect the error logs of the three services (plan 03, Task 4c); accepting gives each its source, and a marker arrives. On a second such server, declining leaves them without a source, the offer doesn't come back for those services, and the Inventory action collects one of them;
   - for one of them, `pmm-admin update mysql <name> --collect-logs=none` removes the source and it does not come back after an hour, and `--collect-logs=error` starts collection again;
   - a remote add prints nothing on the default, and the `not_local` reason with the flag typed;
   - with the database stopped, `pmm-admin add … --skip-connection-check` adds the service and prints the request as `failed`; after the database starts, a marker arrives within the time the release criterion gives, with no user action;
@@ -604,7 +604,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition,
   Extend `TestBuiltInsLoad`. In `otelcollector_test.go` add `TestOtelCollectorConfigSetsTimeZone`: a source with `time_zone: "Europe/Prague"` gets `location: Europe/Prague` on its `timestamp` blocks; the operators of one with an empty zone, or with a name `time.LoadLocation` refuses, are sent unchanged.
 - [ ] **Step 2: Run them.** `cd build/otelcol/presettest && go test -v ./...`, and `cd managed && go test -v ./services/otel/presets/ ./services/agents/ -run 'BuiltIns|OtelCollectorConfig'`. Expected: FAIL, and every test named above is in the output.
 - [ ] **Step 3: Implement** the five preset files and the time-zone rule.
-- [ ] **Step 4: Run them again.** Same commands. Expected: PASS. Check that `GET /v1/otel/log-parser-presets` on a Feature Build lists the new presets (`pmm-admin add logs` is Task 1, Phase 1b). On the Task 4 VMs, set PostgreSQL's `log_timezone` to a zone other than the host's and check that a marker line's `Timestamp` in the `logs` table is the real instant.
+- [ ] **Step 4: Run them again.** Same commands. Expected: PASS. Check that `GET /v1/otel/log-parser-presets` on a Feature Build lists the new presets (`pmm-admin add logs` is Task 1). On the Task 4 VMs, set PostgreSQL's `log_timezone` to a zone other than the host's and check that a marker line's `Timestamp` in the `logs` table is the real instant.
 - [ ] **Step 5: Commit.**
   ```bash
   git add managed/services/otel/presets managed/services/agents
