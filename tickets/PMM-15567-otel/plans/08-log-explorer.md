@@ -108,7 +108,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
 **Interfaces:**
 - **Proto:**
   - `enum Severity { SEVERITY_UNSPECIFIED = 0; SEVERITY_TRACE = 1; SEVERITY_DEBUG = 2; SEVERITY_INFO = 3; SEVERITY_WARN = 4; SEVERITY_ERROR = 5; SEVERITY_FATAL = 6; }`
-  - `message Filters { google.protobuf.Timestamp start = 1; google.protobuf.Timestamp end = 2; repeated string node_ids = 3; repeated string service_ids = 4; repeated string apps = 5; repeated string log_source_ids = 6; repeated Severity severities = 7; string text = 8; }`
+  - `message Filters { google.protobuf.Timestamp start = 1; google.protobuf.Timestamp end = 2; repeated string node_ids = 3; repeated string service_ids = 4; repeated string apps = 5; repeated string log_source_ids = 6; repeated Severity severities = 7; string text = 8; repeated AttributeFilter attributes = 9; }` and `message AttributeFilter { string key = 1; string value = 2; bool resource = 3; }` (D85)
   - `message LogRecord { google.protobuf.Timestamp timestamp = 1; Severity severity = 2; string severity_text = 3; string body = 4; string app = 5; string node_id = 6; string node_name = 7; string service_id = 8; string service_name = 9; string source = 10; string trace_id = 11; string span_id = 12; map<string,string> attributes = 13; map<string,string> resource_attributes = 14; string event_id = 15; string log_source_id = 16; bool body_truncated = 17; string service_type = 18; }`
     - `source` is the log source's label from inventory: its path, or its journald units.
     - `service_type` is the string `management.v1.UniversalService.service_type` uses (`mysql`, `postgresql`, …), so the UI can build dashboard and QAN links.
@@ -125,7 +125,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   - `type SearchParams struct { Database string; Filters *logsv1.Filters; Limit uint32; Cursor Cursor; Lower time.Time; Full bool }` and `func BuildSearchQuery(p SearchParams) (string, []any, error)` in `query.go`.
     - It reads `<Database>.logs`, as every builder does; no SQL writes `otel` (D46). `main.go` passes the database name and the RPC deadline to the service.
     - It filters on `TimestampTime`, `PmmNodeId IN {node_ids:Array(String)}`, `ServiceName IN {…}` and `PmmLogSourceId IN {…}` (D56). A service filter becomes `(PmmNodeId, PmmServiceId) IN {services:Array(Tuple(String, String))}`, each service paired with its node from inventory (`models.FindServicesByIDs`), the shape ADR-18 uses: on its own `PmmServiceId IN` can't use the sort key, whose first column is the node (D65).
-    - Severity is a set of `SeverityNumber` ranges taken from the class table. Text is a case-insensitive literal substring match on `Body`, for non-ASCII text too: `lowerUTF8(Body) LIKE {text:String}`, where the parameter is `%` + the lowercased text with `\`, `%` and `_` escaped + `%`, so the `ngrambf_v1` index on `lowerUTF8(Body)` skips granules (D56). Text shorter than the index's 4-character n-grams still matches, without the index's help.
+    - Severity is a set of `SeverityNumber` ranges taken from the class table. Text is a case-insensitive literal substring match on `Body`, for non-ASCII text too: `lowerUTF8(Body) LIKE {text:String}`, where the parameter is `%` + the lowercased text with `\`, `%` and `_` escaped + `%`, so the `ngrambf_v1` index on `lowerUTF8(Body)` skips granules (D56). Text also matches attribute values (D85): the condition is `lowerUTF8(Body) LIKE {text:String} OR arrayExists(v -> lowerUTF8(v) LIKE {text:String}, mapValues(LogAttributes))`, and the same over `mapValues(ResourceAttributes)`. The body index can't skip granules for this `OR`, so Task 2b measures it and, if it is too slow, adds a skip index on the map values by migration [I]. Each `AttributeFilter` is an exact match, `LogAttributes[{key:String}] = {value:String}` (or `ResourceAttributes`), with key and value as query parameters; filters are combined with `AND`. Text shorter than the index's 4-character n-grams still matches, without the index's help.
     - It orders by `Timestamp, RecordNumber, EventId`, descending, and ends with `LIMIT {limit:UInt32} SETTINGS max_execution_time = 30`.
     - A list query selects `substringUTF8(toValidUTF8(Body), 1, 2048)`, with `lengthUTF8(Body) > 2048` as `body_truncated`, and no map column. `SeverityText`, a full query's `Body` and both maps' keys and values go through `toValidUTF8` too: one invalid byte in a proto3 `string` fails the whole response [I: protobuf-go, and the function names; `TestContractSearchLongAndBrokenBodies` decides].
   - `type Cursor struct { Ns int64; RecordNumber uint64; EventID uint64 }`, base64-JSON encoded by `Encode` and `Decode` in `cursor.go`. A cursor that doesn't decode is `InvalidArgument`.
@@ -160,6 +160,7 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
   func TestContractSearchOrdersTiesByRecordNumber(t *testing.T) { /* 5 lines of one file, same timestamp, record numbers 1..5, inserted shuffled: Search returns 5..1, Context returns 1..5 */ }
   func TestContractSearchHostileValues(t *testing.T) { /* bodies and ids holding % _ ' \ ? {x:String} "; DROP TABLE logs" NUL newline: each is found by itself and only by itself, the table keeps its row count, and the reader's queries in system.query_log (the fixture's INSERT runs as the admin) show none of the values */ }
   func TestContractSearchTextCaseInsensitive(t *testing.T) { /* "error" finds "ERROR"; "ошибка" finds "ОШИБКА"; "50%_off" finds only the literal text, not "50xyoff"; a body with invalid UTF-8 doesn't fail the query */ }
+  func TestContractSearchAttributeValues(t *testing.T) { /* D85: a text found only in an attribute value finds the line; an AttributeFilter returns only exact matches; hostile keys and values stay parameters */ }
   func TestContractSearchLongAndBrokenBodies(t *testing.T) { /* a body of 3,000 two-byte characters, and a body and an attribute value with the bytes 0xFF 0xFE: Search, with and without full_records, and Context return them, proto.Marshal accepts each response, the list body is 2,048 characters with body_truncated, and paging goes on past both rows */ }
   func TestContractSearchSteppedEqualsSingle(t *testing.T) { /* sparse and dense fixtures: the stepped read returns the rows one query over the whole range returns */ }
   func TestContractSourceFilter(t *testing.T) { /* a file source with rows under error.log and error.log.1, and a journald source with no log.file.path: filtering by each log_source_id returns that source's rows, all of them */ }
@@ -208,6 +209,8 @@ A class has one spelling on the wire, its `Severity` enum name (`SEVERITY_ERROR`
 - [ ] **Step 5: Commit.** `git add api/logs managed/services/logs`, then `git commit -s -m "PMM-15722 Add log histogram and facets API"`.
 
 ### Task 2b: Measure the explorer's own queries
+
+> D85: include a text search that matches only attribute values, over 1 hour and 24 hours.
 
 The capacity test (PMM-15592) sizes ingest. This task measures what the page itself asks of ClickHouse, before the UI is built on it.
 
@@ -312,6 +315,8 @@ The capacity test (PMM-15592) sizes ingest. This task measures what the page its
 - [ ] **Step 5: Commit.** `git add ui/apps/pmm/src`, then `git commit -s -m "PMM-15722 Add the Logs page with filters"`.
 
 ### Task 4: Histogram, log table, details pane
+
+> D85: each attribute in the details pane has a "filter by this value" action that adds an `AttributeFilter`, shown as a removable chip and kept in the URL. Test: `filters by a clicked attribute value`.
 
 **Files:**
 - Create, under `ui/apps/pmm/src/pages/logs/`, each with its test: `histogram/LogsHistogram.tsx`, `table/LogsTable.tsx` with `LogsTable.constants.tsx`, and `details-pane/LogDetailsPane.tsx`

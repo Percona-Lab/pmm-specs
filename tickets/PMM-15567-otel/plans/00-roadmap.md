@@ -4,7 +4,7 @@
 
 **Goal:** Collect database, OS, application and PMM Server logs, and later traces, through OpenTelemetry Collectors, and store them in ClickHouse next to QAN. The work follows epic [PMM-15567](https://perconadev.atlassian.net/browse/PMM-15567).
 
-**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D79: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`, D55–D68 from the review of 2026-12-18, against `main` at `c15d6f6c88`, and D69 to D79 from the product owner's decisions of 2026-12-20, which also move the release to 3.14.0 (D36). If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20, ADR-23, ADR-24 (the D12 API path), ADR-25, ADR-26 or ADR-28, re-plan the tasks that decision lists under "Blocks". The spec's open questions (§8) list what they are asked to decide together.
+**Spec:** [`spec.md`](../spec.md), together with PMM-15567 and its child tickets. The analysis records decisions D1–D79: D1–D17 were decided in the interview on 2026-10-10, D18–D24 in the review on 2026-10-11, D25–D28 on 2026-11-05, D29 on 2026-11-09, D30–D34 on 2026-11-10 and D35 on 2026-11-17. D36–D46 come from the review of 2026-12-13, which re-targets the work at 3.13.0, D47–D54 from the review of 2026-12-14, which read the merged documents against `main` at `5be40ed6d3`, D55–D68 from the review of 2026-12-18, against `main` at `c15d6f6c88`, and D69 to D79 from the product owner's decisions of 2026-12-20, which also move the release to 3.14.0 (D36). If the epic owner or the architects overturn one when reviewing ADR-19, ADR-20, ADR-23, ADR-24 (the D12 API path), ADR-26 or ADR-28, re-plan the tasks that decision lists under "Blocks". D80–D86 are the product owner's decisions of 2026-12-23 and replace ADR-25 (ADR-29); D87–D100 are review proposals, and a task note marked "proposed" applies only once accepted. The spec's open questions (§8) list what they are asked to decide together.
 
 ---
 
@@ -26,7 +26,7 @@
 - Phase 0, plans 01, 02, 03 and 08 (Tasks 1–6), and plan 04 Tasks 2–5 make up the **3.14.0** Technical Preview. 3.12.0 was branched on 2026-12-11 without OTel code, and 3.13.0 ships PMM-15320's node tokens, which `/otlp/` builds on (D79). Plan 08 is required: the native explorer is the only log UI (D26, ADR-23).
 - **Release criterion** (D29, D30): Add a MySQL, PostgreSQL or MongoDB service with `pmm-admin add` on the same host as its database; a line written to its log after that shows in the explorer within a few minutes, filtered to that service, with no log source configured by hand. It must also hold when the database is down at add time, which needs `--skip-connection-check`: once it is back, its log appears within one retry interval, at most 13 minutes for the first ten failures and 73 minutes after them (plan 04, Task 3). Packaged pmm-agent runs as root, and so does the collector (D35), so it reads every database log the allow-list covers (D47). When pmm-agent runs as a non-root user and can't read a log (D30), it passes when the request's reason and `pmm-admin` give the exact command, and the log appears within one retry interval after the user runs it.
 - **Release condition** (D32): QA (PMM-15578) runs that workflow on a Feature Build, on Ubuntu 24.04 and on one RHEL 9-family OS, with MySQL 8.4, PostgreSQL 17 and MongoDB 7 in their default configuration, and records the packages used. Numbered marker lines are written through each database while ClickHouse is stopped for 10 minutes, and while pmm-agent, the server collector, pmm-managed, Grafana and PMM Server are each restarted. It passes when every marker is in `otel.logs` at least once; duplicates are allowed (D31). A node that is refused while pmm-managed or Grafana is down gets a 503 and retries; only a credential Grafana refused gets a 401 (plan 01, Task 7). Writing a marker into MySQL's error log needs `log_error_verbosity = 3` [I], the one recorded deviation from the default configuration.
-- **Default** (ADR-25): upgraded installs stay off until an Admin turns OTEL on. New installs are on only if the capacity test (PMM-15592) has passed by 3.14.0 code freeze; the build-time constant `OtelOnForNewInstalls` records the result.
+- **Default** (D80, ADR-29): on for new installs and after upgrade. Off only when the OTEL passwords of an external ClickHouse are unusable (D86) or an Admin or `PMM_ENABLE_OTEL=false` turns it off. The capacity test (PMM-15592) doesn't block the release (D81).
 - Plan 04 Tasks 1, 6 and 7 are Phase 1b. Plan 08 Task 7 (the Patterns view) follows in the release after 3.14.0 (D27).
 - Plan 05 is Phase 2.
 - Plan 06 needs its own epic.
@@ -38,10 +38,10 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - `PMM_ENABLE_OTEL` and the Helm value;
 - the `pmm-admin` commands;
 - presets;
-- retention and the size cap; nothing pauses log ingest when the disk fills, as for QAN and VictoriaMetrics, so `max_disk_gb` is sized to the volume (D69);
+- retention, the size cap (100 GB by default, D83) and the disk watermark: ingest pauses at 80% full, with a warning and a switch in Settings → OTEL (D84);
 - who can read logs;
 - redaction is best-effort: what it masks and what it doesn't (plan 01, Task 8's corpus);
-- the default: off after upgrade, on for new installs if the capacity test passed (ADR-25), and how to turn it on;
+- the default: on for new installs and after upgrade (D80), how to turn it off, and why it stays off on an external ClickHouse without OTEL passwords (D86);
 - `pmm-admin add` collects the database's own log by default; on the default it prints nothing about logs when OTEL is off or the service is remote, and with `--collect-logs` typed it prints the state and the reason; `pmm-admin update` turns collection on or off later;
 - the sizing guide, from the capacity test (PMM-15592);
 - log collection across collector restarts is best-effort: what survives a rotation while the collector is down, and what doesn't (plan 02, Task 6);
@@ -57,7 +57,7 @@ The QA automation ticket (PMM-15578) adds its tests in percona/pmm-qa against ea
 - the `docker run` mounts for database log directories, and the `pmm-client-data` volume that keeps the collector's checkpoints and queue across container upgrades; journald collection needs the packaged pmm-client (RPM or DEB) on the host, not the container (D72);
 - a correction of the 3.8.0/3.8.1 statement that PMM accepts no inbound OTel traffic;
 - external ClickHouse: the database, the two users and `PMM_CLICKHOUSE_OTEL_DATABASE`; the two new rows in `credentials_as_files.md`;
-- downgrade: not supported. An older server doesn't know the collector's agent row, which every install gets (ADR-25): it fails to send state to that pmm-agent and can't list it (`managed/services/agents/state.go:418-419`, `managed/services/converters.go:659-660`). As for any PMM release, going back means restoring a backup made before the upgrade (`documentation/docs/pmm-upgrade/upgrade_docker.md:8`). An older pmm-client never receives the agent type.
+- downgrade: not supported. An older server doesn't know the collector's agent row, which every install gets (ADR-29): it fails to send state to that pmm-agent and can't list it (`managed/services/agents/state.go:418-419`, `managed/services/converters.go:659-660`). As for any PMM release, going back means restoring a backup made before the upgrade (`documentation/docs/pmm-upgrade/upgrade_docker.md:8`). An older pmm-client never receives the agent type.
 
 **Follow-ups** (not planned here):
 - Generated passwords for every built-in ClickHouse user (`default`, `grafana`, `otel_writer`, `otel_reader`), kept across upgrades (D34). No ticket yet.
@@ -203,18 +203,19 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 **Access to both read APIs.** Until `otel.access_roles_enabled` is on, both stay Admin-only as plans 08 and 05 ship them, whether access control is on or off (D44). With it on, plan 06 treats `/v1/logs` and `/v1/traces` as LBAC paths: filters apply to every user, and non-Admins get only verified records. The auth server always sends `X-Proxy-Filter` on both (`[]` for full access), the services deny a request without it, and the generic `/v1/` nginx location sets `X-Proxy-Filter` and `X-Proxy-Admin` from the auth response.
 
 **Settings**
-- **Proto:** `server.v1.OtelSettings { bool collector_enabled = 1; uint32 logs_retention_days = 2; uint32 traces_retention_days = 3; uint32 max_disk_gb = 4; }` as `Settings.otel`, at the next free number at merge time (27 on `main` at `95edead5cd`).
+- **Proto:** `server.v1.OtelSettings { bool collector_enabled = 1; uint32 logs_retention_days = 2; uint32 traces_retention_days = 3; uint32 max_disk_gb = 4; bool disk_pause_enabled = 5; }` as `Settings.otel`, at the next free number at merge time (27 on `main` at `95edead5cd`).
 - **Partial updates:** `server.v1.ChangeOtelSettings` holds the same fields, each `optional`, as `ChangeSettingsRequest.otel`, at the next free number at merge time (21 on `main` at `95edead5cd`).
 - **Model:** `models.OtelSettings` (JSON key `otel`), with `(*Settings).IsOtelCollectorEnabled() bool`.
 - **Plan 06** adds `bool access_roles_enabled` to `OtelSettings`, `ChangeOtelSettings` (optional) and `ReadOnlySettings`, at the next free numbers, with `OtelAccessRolesEnabledDefault = false`. It can be turned on only while access control is enabled. It has no effect while access control is disabled.
 
 | Default | Value |
 |---|---|
-| `OtelCollectorEnabledDefault` | `false`: upgrades stay off (ADR-25) |
-| `OtelOnForNewInstalls` | `true` if PMM-15592 passed by code freeze, else `false`; stored by `seedOtelDefault` in `migrateDB` on a new install, except on an external ClickHouse with the default OTEL passwords, which gets `false` (D76) |
+| `OtelCollectorEnabledDefault` | `false`: what an unset flag means before the seed runs (D80) |
+| `seedOtelDefault` | at every start, stores `collector_enabled` while unset: `true`, or `false` with unusable OTEL passwords (D80, D86) |
 | `OtelLogsRetentionDaysDefault` | `7` |
 | `OtelTracesRetentionDaysDefault` | `7` |
-| `OtelMaxDiskGBDefault` | `10` (provisional until PMM-15592) |
+| `OtelMaxDiskGBDefault` | `100` (D83) |
+| `OtelDiskPausePercent`, `OtelDiskResumePercent` | `80` and `75` (D84; the resume value is proposed) |
 
 - **Env:** `PMM_ENABLE_OTEL`, and `PMM_OTEL_LOGS_RETENTION_DAYS` and `PMM_OTEL_MAX_DISK_GB`; each one set locks its setting in the UI and API, as `PMM_ENABLE_OTEL` does, and accepts a request that repeats its value; in HA the two are refused at runtime whenever a request differs from the stored value, as data retention is (D67). Helm: `otel.enabled`, with no default, and `otel.logsRetentionDays` and `otel.maxDiskGB`; the chart renders a variable only when its value is set.
 
@@ -294,7 +295,7 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
   - nginx body limit 10 MB, and 4 MiB on `/otlp/`, where the server's receiver also refuses a body over 4 MiB after decompression (D58);
   - the server exporter batches up to 10,000 records or 5 s, after the disk queue, and it retries a batch without a time limit, so no batch is dropped for age (D41, D70); the queue is 1 GiB on PMM Server's `/srv`, independent of `max_disk_gb` (D66);
   - client sending queue on disk, 1024 MiB by default;
-  - retention 7 d; `max_disk_gb` 10, provisional until PMM-15592.
+  - retention 7 d; `max_disk_gb` 100 (D83); ingest pauses at 80% of the volume (D84).
 - **Supply chain:** the collector is built with OCB from pinned versions, each module at the version v0.167.0 pairs it with (plan 01, Task 1; D73), with only these components:
   - receivers `file_log`, `journald`, `otlp`;
   - processors `resource`, `memory_limiter`, `transform`, `filter` (D55), `redaction` (D57), `probabilistic_sampler`, `tail_sampling`; `batch`, which ADR-09 also lists, is built in only if plan 01, Task 1's spike shows the exporter can't batch after the queue (D41);
@@ -305,4 +306,4 @@ Every task follows `AGENTS.md`; the rules agents most often miss are repeated he
 - **Contract tests** need the real collector or a real ClickHouse. They are named `TestContract…` and skip when their variable is unset. `.github/workflows/otelcol.yml` builds the collector with `build/otelcol/build.sh`, sets `PMM_OTEL_CONTRACT_BINARY` and `PMM_OTEL_CONTRACT_CLICKHOUSE` (an admin DSN, `clickhouse://default:clickhouse@127.0.0.1:19000/default`), runs `-run '^TestContract'`, and fails on any skipped test. That job has no shared `otel` database and no built-in `otel_*` user: every test gets its own through `oteltest.NewContractDB(t)` (package `managed/services/otel/oteltest`, plan 01), which migrates a database with a random name, creates a writer and a reader with the shipped profiles and grants, and exposes `AdminDSN`, `WriterDSN`, `ReaderDSN` and `Database`. Plans 02, 05, 06 and 08 add their packages to the workflow. The collector's version is pinned in `build/otelcol/manifest.yaml` and `build/otelcol/build.sh` only; `build/otelcol/go.mod` is generated from the manifest.
 - **Database name:** no SQL and no query builder writes `otel.` literally; the name comes from `--clickhouse-otel-name` (D46).
 - **UI:** the app's package is named `ui`. Run `cd ui && make test`, `make lint`, `make format-check` and `make check-types` before a UI task is called done.
-- **Product:** OTEL is labelled **Technical Preview** in the UI. It is off after upgrade, and on for new installs only if PMM-15592 passed (ADR-25).
+- **Product:** OTEL is labelled **Technical Preview** in the UI. It is on by default for new installs and after upgrade (D80).

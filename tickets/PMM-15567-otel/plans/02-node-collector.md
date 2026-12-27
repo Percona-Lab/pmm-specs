@@ -108,7 +108,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `models.PMMAgentMinVersionForOtelCollector = version.Must(version.NewVersion("3.14.0-0"))`, a hashicorp `*version.Version` next to the other `PMMAgentMinVersionFor…` values, because `models.PMMAgentSupported` (`managed/models/agentversion.go:48`) takes that type (Task 3b);
   - `version.OtelCollectorSupportVersion`, the shared-contract `FeatureVersion`, for `state.go` (Task 4).
 - Produces the shared-contract enum, message and model constant, and `func (s *AgentsService) ChangeOtelCollector(ctx context.Context, agentID string, p *inventoryv1.ChangeOtelCollectorParams) (*inventoryv1.ChangeAgentResponse, error)`.
-- Produces `AgentFilters.IgnoreOtelCollector bool`. While OTEL is off, collector rows are hidden from inventory, the management lists, the inventory metrics and `SetStateRequest`, as Nomad agents are while Nomad is off: PMM Server's own collector row exists on every install (Task 8), and an upgraded install starts with OTEL off (ADR-25).
+- Produces `AgentFilters.IgnoreOtelCollector bool`. While OTEL is off, collector rows are hidden from inventory, the management lists, the inventory metrics and `SetStateRequest`, as Nomad agents are while Nomad is off: PMM Server's own collector row exists on every install (Task 8), and an Admin can turn OTEL off (D80).
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestToAPIAgentOtelCollector`: a `models.Agent{AgentType: models.OtelCollectorType, ...}` converts to `*inventoryv1.OtelCollector` with every field.
@@ -126,6 +126,8 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   ```
 
 ### Task 2: Built-in presets, the operator rules, the validator, and a preset test harness
+
+> Proposed (D99): a test checks each built-in against the operator table of its `min_agent_version`.
 
 **Files:**
 - Create:
@@ -460,6 +462,8 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
 ### Task 5: pmm-agent config: binary path, data dir, allow-list
 
+> Proposed (D96): add `/var/lib/pgsql/data/log` to the default paths, and move `/pgsql/data/log/a.log` out of the refused cases. Proposed (D98): the defaults are applied on read and never saved to `pmm-agent.yaml`; test load, save, load.
+
 **Files:**
 - Modify:
   - `agent/config/config.go`:
@@ -623,6 +627,8 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
 ### Task 7: Run the collector under pmm-agent's user
 
+> Proposed (D92): spike an OS-level read-only restriction to the allow-listed paths.
+
 **Files:**
 - Create:
   - `agent/agents/otelcollector/readable.go`
@@ -755,6 +761,8 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
 ### Task 8: PMM Server's own logs
 
+> D82: every source here is collected as soon as OTEL is on, after an upgrade too, `postgresql.log` included.
+
 **Files:**
 - Create:
   - `managed/services/otel/server_sources.go`
@@ -762,7 +770,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
   - `managed/models/server_log_source_seed_model.go`, its `_reform.go` file and its helpers in `managed/models/log_source_helpers.go`
 - Modify:
   - `managed/models/database.go`: a migration with the next free number at merge time, creating `server_log_source_seeds (otel_collector_agent_id VARCHAR PRIMARY KEY REFERENCES agents (agent_id) ON DELETE CASCADE, files TEXT NOT NULL, updated_at TIMESTAMP NOT NULL)`, with no column `DEFAULT`s. `files` is a JSON array, stored like `agents.custom_labels`.
-  - `managed/services/agents/registry.go`: in `authenticate` (:378-429), after `addNomadAgentToPMMAgent` (:412), call `ensureServerOtelCollector` for a pmm-agent whose node is a PMM Server node (`models.PMMServerNodeID`, or `Node.IsPMMServerNode` for an HA pod) on every connect, whatever the OTEL setting, as `addNomadAgentToPMMAgent` (:555-573) does for Nomad. Task 4's `IgnoreOtelCollector` withholds the collector while OTEL is off, so turning OTEL on at runtime only needs a state push, not a reconnect (ADR-25).
+  - `managed/services/agents/registry.go`: in `authenticate` (:378-429), after `addNomadAgentToPMMAgent` (:412), call `ensureServerOtelCollector` for a pmm-agent whose node is a PMM Server node (`models.PMMServerNodeID`, or `Node.IsPMMServerNode` for an HA pod) on every connect, whatever the OTEL setting, as `addNomadAgentToPMMAgent` (:555-573) does for Nomad. Task 4's `IgnoreOtelCollector` withholds the collector while OTEL is off, so turning OTEL on at runtime only needs a state push, not a reconnect (D80).
 
 **Interfaces:**
 - Consumes `models.EnsureOtelCollector`, `UpsertLogSource` and `RemoveLogSources` (Task 3b), and the `--otel-local-receiver` flag on the server's pmm-agent (Task 5).
