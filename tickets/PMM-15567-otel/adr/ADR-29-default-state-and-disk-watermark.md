@@ -22,7 +22,7 @@ Option 3.
 - PMM Server's own logs are collected from the start, the internal PostgreSQL log included. Database services monitored before the upgrade are collected only after an Admin accepts (D82).
 - On an external ClickHouse without both OTEL passwords, OTEL stays off and the UI says why (D86).
 - The size cap is 100 GB by default and is set in Settings (D83).
-- Log ingest pauses when the ClickHouse volume is 80% full, with a warning in the UI and an alert. A switch in Settings, on by default, turns this off (D84).
+- Log ingest pauses when the ClickHouse volume is 80% full, with a warning in the UI and an alert. A switch in Settings, on by default, turns this off (D84). While paused, the oldest log days are deleted when logs are a large share of what fills the volume (D101).
 - Ingest also pauses while the Grafana datasource user can read the logs, whatever the switch says (D89).
 - The cleaner does nothing while this server's OTEL is off (D94).
 

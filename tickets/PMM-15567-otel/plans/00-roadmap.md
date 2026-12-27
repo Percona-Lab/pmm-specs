@@ -22,6 +22,8 @@
 | [07](07-access-hardening.md) | Access hardening of existing surfaces found during research. Two parts shipped in 3.11.0 (PMM-15697, PMM-15339); the plan tracks the rest | private PMM Jira tickets | pmm, grafana | none: independent of 01–06; can start now |
 | [08](08-log-explorer.md) | Native Logs explorer in the PMM UI with peak-ui: the `LogsService` API (search, context, histogram, facets) and a page with filters, histogram, table, details pane, live tail, export and deep links. The only log UI (ADR-23). Task 7 (the Patterns view) follows in the release after 3.14.0 (D27) | PMM-15722 | pmm | 01 Tasks 2–4 and 8, 02; Task 3 also 04 Task 3 |
 
+**Order inside the release:** the preset backend (plan 02, Tasks 2, 2b and 3) merges before the rest of plan 02's collector work (Tasks 4 and later), and plan 04, Task 5 (database presets) before plan 04, Tasks 2–4.
+
 **Release gating** (D25, D29, D30 and D32, re-targeted at 3.14.0 by D36):
 - Phase 0, plans 01, 02, 03 and 08 (Tasks 1–6), and plan 04 Tasks 1–5 make up the **3.14.0** Technical Preview. 3.12.0 was branched on 2026-12-11 without OTel code, and 3.13.0 ships PMM-15320's node tokens, which `/otlp/` builds on (D79). Plan 08 is required: the native explorer is the only log UI (D26, ADR-23).
 - **Release criterion** (D29, D30): Add a MySQL, PostgreSQL or MongoDB service with `pmm-admin add` on the same host as its database; a line written to its log after that shows in the explorer within a few minutes, filtered to that service, with no log source configured by hand. It must also hold when the database is down at add time, which needs `--skip-connection-check`: once it is back, its log appears within one retry interval, at most 13 minutes for the first ten failures and 73 minutes after them (plan 04, Task 3). Packaged pmm-agent runs as root, and so does the collector (D35), so it reads every database log the allow-list covers (D47). When pmm-agent runs as a non-root user and can't read a log (D30), it passes when the request's reason and `pmm-admin` give the exact command, and the log appears within one retry interval after the user runs it.
@@ -216,6 +218,10 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 | `OtelTracesRetentionDaysDefault` | `7` |
 | `OtelMaxDiskGBDefault` | `100` (D83) |
 | `OtelDiskPausePercent`, `OtelDiskResumePercent` | `80` and `75` (D84; the resume value is proposed) |
+| `OtelMakeRoomSharePercent` | `50`: share of used bytes that logs must hold before old logs are deleted to resume (D101; the value is proposed) |
+| `otel_state` | one-row table: copy of the OTEL settings, `pause_reason`, `disk_used_percent`, `evaluated_at` (plan 01, Tasks 4 and 10) |
+| `SearchAttributes` | materialized column of searchable attribute values, with index `idx_attributes` (D85; plan 01, Task 3) |
+| `pmm.identity_verified`, `pmm.sent_node_id` | resource attributes set by the server collector (D91) |
 
 - **Env:** `PMM_ENABLE_OTEL`, and `PMM_OTEL_LOGS_RETENTION_DAYS` and `PMM_OTEL_MAX_DISK_GB`; each one set locks its setting in the UI and API, as `PMM_ENABLE_OTEL` does, and accepts a request that repeats its value; in HA the two are refused at runtime whenever a request differs from the stored value, as data retention is (D67). Helm: `otel.enabled`, with no default, and `otel.logsRetentionDays` and `otel.maxDiskGB`; the chart renders a variable only when its value is set.
 
@@ -237,7 +243,7 @@ Fixed across plans (plan 08, Task 1 holds the full messages):
 - Binary `/usr/local/percona/pmm/tools/otelcol`, from the pmm-client tarball (the Nomad precedent).
 - nginx `location /otlp/ → http://127.0.0.1:4318/`, with `client_max_body_size 4m`.
 
-**Identity attributes** (analysis §3): `pmm.node_id`, `pmm.agent_id`, `pmm.service_id`, `pmm.service_name`, `service.name`, `log.file.path`, and `pmm.log_source_id` on every record from a log source (D43, ADR-27). Plan 06 adds `pmm.identity_verified`, which only the server sets, by comparing the sender's `pmm.node_id` with the `X-PMM-Node-Id` header (it never overwrites `pmm.node_id`), and the column `nodes.service_account_id`, written only when PMM creates a new account.
+**Identity attributes** (analysis §3): `pmm.node_id`, `pmm.agent_id`, `pmm.service_id`, `pmm.service_name`, `service.name`, `log.file.path`, and `pmm.log_source_id` on every record from a log source (D43, ADR-27). Plan 06 adds `pmm.identity_verified`, which only the server sets, by comparing the sender's `pmm.node_id` with the `X-PMM-Node-Id` header (it never overwrites `pmm.node_id`), and the column `nodes.service_account_id`, written only when PMM creates a new account. The server collector adds `pmm.identity_verified`, and `pmm.sent_node_id` on a mismatch (D91).
 
 **Packages**
 
