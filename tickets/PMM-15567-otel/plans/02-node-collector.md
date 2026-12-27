@@ -127,7 +127,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
 ### Task 2: Built-in presets, the operator rules, the validator, and a preset test harness
 
-> Proposed (D99): a test checks each built-in against the operator table of its `min_agent_version`.
+> D99: CI checks each built-in preset against the operator table and the collector of its `min_agent_version`, not only the current ones. Keep each released version's table as test data; a built-in that uses a newer key with an older `min_agent_version` fails the test.
 
 **Files:**
 - Create:
@@ -462,7 +462,9 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
 ### Task 5: pmm-agent config: binary path, data dir, allow-list
 
-> Proposed (D96): add `/var/lib/pgsql/data/log` to the default paths, and move `/pgsql/data/log/a.log` out of the refused cases. Proposed (D98): the defaults are applied on read and never saved to `pmm-agent.yaml`; test load, save, load.
+> D96: the default paths include `/var/lib/pgsql/data/log`, used by RHEL's own PostgreSQL packages [I].
+>
+> D98: pmm-agent applies the default lists when it reads them and never writes them into `pmm-agent.yaml`, which it saves on every start. An absent key stays absent after load and save (test load, save, load), so a later fix to a default reaches existing nodes. This goes before any statement below that fills the field with its default.
 
 **Files:**
 - Modify:
@@ -587,7 +589,7 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
           assert.Equal(t, root+ok, resolved)
       }
       // "/mysql/../mysql/error.log" cleans to an allowed path, so only the ".." rule refuses it.
-      for _, bad := range []string{"/mysql/../mysql/error.log", "/mysqlx/x.log", "/mysql-x/y.log", "/mysqld.log.d/y", "/auth.log", "/pgsql/data/log/a.log", "/pgsql/16/x/data/log/a.log"} {
+      for _, bad := range []string{"/mysql/../mysql/error.log", "/mysqlx/x.log", "/mysql-x/y.log", "/mysqld.log.d/y", "/auth.log", "/pgsql/16/x/data/log/a.log"} {
           _, err := CheckAllowed(root+bad, allowed)
           require.Error(t, err, bad)
       }
@@ -627,7 +629,12 @@ The roadmap's **Shared contract** and **Global constraints** apply. In addition:
 
 ### Task 7: Run the collector under pmm-agent's user
 
-> Proposed (D92): spike an OS-level read-only restriction to the allow-listed paths.
+> D92: restrict the collector with Landlock where the kernel supports it. The collector keeps pmm-agent's user. Not a release blocker: if the spike fails, record why on PMM-15572 and ship without it.
+>
+> - **Spike first** [I]: which supported distributions and kernels have Landlock enabled; how to apply it to the child only, for example with a pmm-agent wrapper subcommand that restricts itself and then execs the collector; what `journalctl`, globs, rotation and directories created later need.
+> - **Behaviour:** read access to the allow-listed paths, the journal when units are collected, the collector's binary, config and the libraries it needs; write access to its data directory only. Without Landlock the collector starts unrestricted and pmm-agent logs it once.
+> - **Status:** pmm-agent reports it in a new `StateChangedRequest` field, `collector_unrestricted = 8`; pmm-managed keeps it with the collector's agent row, and Settings → OTEL and `pmm-admin list` show it.
+> - **Tests:** on a kernel with Landlock, a collector config that names a file outside the allow-list gets permission denied and a listed one is read; on one without it, the collector runs and the status says unrestricted.
 
 **Files:**
 - Create:

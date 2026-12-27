@@ -21,7 +21,7 @@
 
 ## Decision
 
-Option 2. A leader-only job in pmm-managed runs every 2 minutes (revised on 2026-11-09 from 10, because a burst can fill much of a disk in 10 minutes; the queries are cheap). On a ClickHouse cluster it reads part sizes from every replica and takes, for each partition, the largest size any replica reports: The same job pauses log ingest when the volume is 80% full, while the switch in Settings is on (D84).
+Option 2. A leader-only job in pmm-managed runs every 2 minutes (revised on 2026-11-09 from 10, because a burst can fill much of a disk in 10 minutes; the queries are cheap). On a ClickHouse cluster it reads part sizes from every replica and takes, for each partition, the largest size any replica reports: The same job pauses log ingest when the volume is 80% full, while the switch in Settings is on (D84). The job does nothing while this server's OTEL is off (D94).
 1. It drops each `otel` partition older than its signal's retention, or dated more than one day ahead: `logs_retention_days` for `logs`, and `traces_retention_days` for the trace tables (`traces` and its helpers, Phase 2). Each table's signal comes from an explicit list in pmm-managed, not from its name.
 2. While `otel` uses more than `max_disk_gb`, it drops the oldest remaining partition dated before today; today's is never dropped. If today's partition, with tomorrow's if a clock runs ahead, still exceeds the cap, it raises an alert and ingest goes on (D69).
 

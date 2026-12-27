@@ -82,7 +82,11 @@ The roadmap's **Shared contract** and **Global constraints** apply, together wit
 > - while ingest is paused, a warning on this tab and on the Logs page: "Log collection is paused because the disk is N% full", with what to do (free space, raise the volume, or turn the switch off). `GET /v1/otel/status` carries `ingestPaused` and the reason;
 > - the D86 notice when the passwords are unusable.
 >
-> Tests: `shows the paused warning`, `saves the disk pause switch`, `shows the missing passwords notice`.
+> While ingest is paused because the Grafana datasource user can read the logs (D89), the warning says so and links to the grant instructions.
+>
+> Where a node's collector runs without the Landlock restriction (D92), the sources table says so.
+>
+> Tests: `shows the datasource pause reason`, `shows the paused warning`, `saves the disk pause switch`, `shows the missing passwords notice`.
 
 **Files:**
 - Create, under `ui/apps/pmm/src/pages/settings/components/otel/`: `OtelTab.tsx`, `OtelSettingsForm.tsx`, `OtelSettingsForm.schema.ts`, `OtelSettingsForm.utils.ts`, `OtelStatusCard.tsx`, `OtelTab.messages.ts`, `OtelTab.test.tsx` and `OtelSettingsForm.wire.test.tsx`
@@ -217,13 +221,14 @@ Needs plan 04, Task 3 (`CollectDefaultLogs`, `DiscoverLogSources`).
   - `ui/apps/pmm/src/pages/inventory/services/Services.tsx` (`renderRowActionMenuItems`) and its test
 
 **Interfaces:**
-- **The offer.** Whenever the tab loads with OTEL on, and after an Apply that turns `collectorEnabled` on succeeds, the form calls `collectDefaultLogs({ dryRun: true })`, so the offer also appears when OTEL was turned on with `PMM_ENABLE_OTEL` or the Helm value `otel.enabled`. When `answered` is false and `serviceIds` isn't empty, `CollectDefaultLogsDialog` asks "Collect the error logs of N existing database services?", lists their names (from the inventory hook), and says that slow and general logs stay off and that `pmm-admin update … --collect-logs=none` stops a service later. When `skippedServiceIds` isn't empty, it names those services too, and says that their pmm-agent is older than 3.14.0 and that the Inventory action collects their logs once it is upgraded. "Collect" calls `collectDefaultLogs({})`, "Not now" calls `collectDefaultLogs({ decline: true })`; either way the dialog doesn't come back (proposed D93: the answer is per service, so services that become eligible later are offered again, with a banner). Closing it without a choice asks again the next time the tab loads.
+- **The offer.** Whenever the tab loads with OTEL on, and after an Apply that turns `collectorEnabled` on succeeds, the form calls `collectDefaultLogs({ dryRun: true })`, so the offer also appears when OTEL was turned on with `PMM_ENABLE_OTEL` or the Helm value `otel.enabled`. When `serviceIds` isn't empty, `CollectDefaultLogsDialog` asks "Collect the error logs of N existing database services?", lists their names (from the inventory hook), and says that slow and general logs stay off and that `pmm-admin update … --collect-logs=none` stops a service later. When `skippedServiceIds` isn't empty, it names those services too, and says that their pmm-agent is older than 3.14.0 and that the Inventory action collects their logs once it is upgraded. "Collect" calls `collectDefaultLogs({})`, "Not now" calls `collectDefaultLogs({ decline: true })`. The answer is per service (D93), so the dialog doesn't return for these, and returns for services that become eligible later. While a dry run returns services, the Logs and Inventory pages show a banner that opens the dialog. Closing it without a choice asks again the next time the tab loads.
 - **The per-service action.** For a MySQL, PostgreSQL or MongoDB service, the Inventory row menu has "Collect logs", which calls `discoverLogSources({ serviceId, kinds })` with D2's default kinds (MySQL `error`, the others `log`) and shows the returned request's state and reason in a toast. It is hidden while OTEL is off.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `offers default logs once`: turning OTEL on with a dry run that returns two services and `answered: false` shows the dialog with both names; "Collect" sends `{}`; with `answered: true` no dialog opens.
+  - `offers default logs once`: turning OTEL on with a dry run that returns two services shows the dialog with both names; "Collect" sends `{}`; a dry run with no `serviceIds` opens none.
   - `declines the offer`: "Not now" sends `{ decline: true }` and closes the dialog.
-  - `offers when OTEL was turned on elsewhere`: loading the tab with `collectorEnabled` already true and `answered: false` opens the dialog with no Apply.
+  - `offers when OTEL was turned on elsewhere`: loading the tab with `collectorEnabled` already true and a non-empty dry run opens the dialog with no Apply.
+  - `shows the pending offer banner` (D93): the Logs and Inventory pages show it while a dry run returns services, and not after an answer.
   - `names skipped services`: a dry run with one skipped service shows its name and the pmm-agent message.
   - `collects one service's logs` (`Services.test.tsx`): the action on a MySQL row sends `kinds: ['error']`, on a PostgreSQL row `['log']`; it isn't offered on a ProxySQL row, nor while OTEL is off.
 - [ ] **Step 2: Run them.** `cd ui/apps/pmm && pnpm exec vitest run src/pages/settings/components/otel src/pages/inventory src/hooks/api/useOtel.test.tsx`. Expected: FAIL.
