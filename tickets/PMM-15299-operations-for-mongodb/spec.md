@@ -608,7 +608,7 @@ Functional limits of what is on main.
 Designs that will change what this document describes. They are not on main. [D]
 
 - **Managed clusters**, [PMM-15859](https://perconadev.atlassian.net/browse/PMM-15859): [`../PMM-15859-managed-clusters/`](../PMM-15859-managed-clusters/).
-- **MongoDB backup**, [PMM-15383](https://perconadev.atlassian.net/browse/PMM-15383): proposed in [Percona-Lab/pmm-specs pull request 34](https://github.com/Percona-Lab/pmm-specs/pull/34), folder `PMM-15383-backup/`.
+- **MongoDB backup**, [PMM-15383](https://perconadev.atlassian.net/browse/PMM-15383): [`../PMM-15383-backup/`](../PMM-15383-backup/).
 - **Script runs in pmm-agent, and the removal of Nomad**, [PMM-15976](https://perconadev.atlassian.net/browse/PMM-15976): [`../PMM-15976-script-runs/`](../PMM-15976-script-runs/README.md). It replaces the Nomad path of [§8](#8-how-work-runs-on-hosts).
 
 When one of them merges, this folder is updated in the same window ([README.md](README.md)).
